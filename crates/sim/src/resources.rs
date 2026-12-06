@@ -1,0 +1,275 @@
+//! Reflected ECS resources for the headless Spacegame simulation.
+
+use bevy::prelude::*;
+use domain::config::{
+    ALIEN_BASE_DAMAGE, ALIEN_DETECTION_RANGE, ALIEN_INITIAL_COUNT, ALIEN_MAX_JUGGERNAUT_COUNT,
+    ALIEN_RESPAWN_DELAY_MS, ALIEN_SHOOT_DELAY_MS, AUTO_REPAIR_DELAY_MS, AUTO_REPAIR_HP_REGEN_RATE,
+    AUTO_REPAIR_SHIELD_REGEN_RATE, BASE_PLAYER_DAMAGE, BASE_SAFE_ZONE, LASER_SPEED,
+    MICRO_WARP_DASH_COOLDOWN_MS, MICRO_WARP_DASH_DISTANCE, MICRO_WARP_DASH_DURATION_MS,
+    PLAYER_BASE_MOVEMENT_SPEED, PLAYER_SHOOT_DELAY_MS, ROCKET_DEFAULT_COUNT, ROCKET_MAX_CAPACITY,
+    SHOOTING_RANGE, WORLD_BOUNDS, default_ammo_capacity, default_ammo_quantity,
+};
+use domain::models::{LaserAmmoType, Rect, WorldBounds};
+
+/// Abstract player input intent populated by `crates/app` or synthetic headless tests.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Resource)]
+pub struct PlayerInput {
+    pub move_axis: Vec2,
+    pub aim_world_pos: Vec2,
+    pub fire_primary: bool,
+    pub dash_pressed: bool,
+    #[reflect(ignore)]
+    pub selected_ammo: LaserAmmoType,
+}
+
+impl Default for PlayerInput {
+    fn default() -> Self {
+        Self {
+            move_axis: Vec2::ZERO,
+            aim_world_pos: Vec2::ZERO,
+            fire_primary: false,
+            dash_pressed: false,
+            selected_ammo: LaserAmmoType::Plasma,
+        }
+    }
+}
+
+/// Player progression counters.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq, Reflect)]
+#[reflect(Resource)]
+pub struct PlayerProgression {
+    pub xp: u32,
+    pub credits: u32,
+    pub scrap: u32,
+    pub aliens_defeated: u32,
+}
+
+/// Player ammunition stock and capacities for X1–X5 lasers and rockets.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Reflect)]
+#[reflect(Resource)]
+pub struct AmmoStock {
+    pub plasma: u32,
+    pub cryo: u32,
+    pub acid: u32,
+    pub arc: u32,
+    pub sab: u32,
+    pub rockets: u32,
+
+    pub plasma_capacity: u32,
+    pub cryo_capacity: u32,
+    pub acid_capacity: u32,
+    pub arc_capacity: u32,
+    pub sab_capacity: u32,
+    pub rockets_capacity: u32,
+}
+
+impl Default for AmmoStock {
+    fn default() -> Self {
+        Self {
+            plasma: default_ammo_quantity(LaserAmmoType::Plasma),
+            cryo: default_ammo_quantity(LaserAmmoType::Cryo),
+            acid: default_ammo_quantity(LaserAmmoType::Acid),
+            arc: default_ammo_quantity(LaserAmmoType::Arc),
+            sab: default_ammo_quantity(LaserAmmoType::Sab),
+            rockets: ROCKET_DEFAULT_COUNT,
+
+            plasma_capacity: default_ammo_capacity(LaserAmmoType::Plasma),
+            cryo_capacity: default_ammo_capacity(LaserAmmoType::Cryo),
+            acid_capacity: default_ammo_capacity(LaserAmmoType::Acid),
+            arc_capacity: default_ammo_capacity(LaserAmmoType::Arc),
+            sab_capacity: default_ammo_capacity(LaserAmmoType::Sab),
+            rockets_capacity: ROCKET_MAX_CAPACITY,
+        }
+    }
+}
+
+impl AmmoStock {
+    #[must_use]
+    pub const fn quantity(&self, ammo: LaserAmmoType) -> u32 {
+        match ammo {
+            LaserAmmoType::Plasma => self.plasma,
+            LaserAmmoType::Cryo => self.cryo,
+            LaserAmmoType::Acid => self.acid,
+            LaserAmmoType::Arc => self.arc,
+            LaserAmmoType::Sab => self.sab,
+        }
+    }
+
+    #[must_use]
+    pub const fn capacity(&self, ammo: LaserAmmoType) -> u32 {
+        match ammo {
+            LaserAmmoType::Plasma => self.plasma_capacity,
+            LaserAmmoType::Cryo => self.cryo_capacity,
+            LaserAmmoType::Acid => self.acid_capacity,
+            LaserAmmoType::Arc => self.arc_capacity,
+            LaserAmmoType::Sab => self.sab_capacity,
+        }
+    }
+
+    /// Consumes `amount` rounds of `ammo` if available. Returns `true` on success.
+    pub fn consume(&mut self, ammo: LaserAmmoType, amount: u32) -> bool {
+        let slot = match ammo {
+            LaserAmmoType::Plasma => &mut self.plasma,
+            LaserAmmoType::Cryo => &mut self.cryo,
+            LaserAmmoType::Acid => &mut self.acid,
+            LaserAmmoType::Arc => &mut self.arc,
+            LaserAmmoType::Sab => &mut self.sab,
+        };
+        if *slot >= amount {
+            *slot -= amount;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Adds `amount` rounds of `ammo`, clamped to capacity.
+    pub fn add(&mut self, ammo: LaserAmmoType, amount: u32) {
+        let cap = self.capacity(ammo);
+        let slot = match ammo {
+            LaserAmmoType::Plasma => &mut self.plasma,
+            LaserAmmoType::Cryo => &mut self.cryo,
+            LaserAmmoType::Acid => &mut self.acid,
+            LaserAmmoType::Arc => &mut self.arc,
+            LaserAmmoType::Sab => &mut self.sab,
+        };
+        *slot = slot.saturating_add(amount).min(cap);
+    }
+}
+
+/// Runtime world & balance configuration resource.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Resource)]
+pub struct WorldConfig {
+    pub width: f32,
+    pub height: f32,
+    pub safe_zone_x: f32,
+    pub safe_zone_y: f32,
+    pub safe_zone_width: f32,
+    pub safe_zone_height: f32,
+    pub player_speed_per_60hz: f32,
+    pub dash_distance: f32,
+    pub dash_duration_secs: f32,
+    pub dash_cooldown_secs: f32,
+    pub shooting_range: f32,
+    pub laser_speed: f32,
+    pub base_player_damage: f32,
+    pub alien_damage: f32,
+    pub player_shoot_delay_secs: f32,
+    pub alien_shoot_delay_secs: f32,
+    pub alien_detection_range: f32,
+    pub alien_initial_count: usize,
+    pub alien_max_juggernauts: usize,
+    pub alien_respawn_delay_secs: f32,
+    pub auto_repair_delay_secs: f32,
+    pub auto_repair_hp_per_tick: f32,
+    pub auto_repair_shield_rate: f32,
+}
+
+impl Default for WorldConfig {
+    fn default() -> Self {
+        Self {
+            width: WORLD_BOUNDS.max_x,
+            height: WORLD_BOUNDS.max_y,
+            safe_zone_x: BASE_SAFE_ZONE.x,
+            safe_zone_y: BASE_SAFE_ZONE.y,
+            safe_zone_width: BASE_SAFE_ZONE.width,
+            safe_zone_height: BASE_SAFE_ZONE.height,
+            player_speed_per_60hz: PLAYER_BASE_MOVEMENT_SPEED,
+            dash_distance: MICRO_WARP_DASH_DISTANCE,
+            dash_duration_secs: MICRO_WARP_DASH_DURATION_MS / 1000.0,
+            dash_cooldown_secs: MICRO_WARP_DASH_COOLDOWN_MS / 1000.0,
+            shooting_range: SHOOTING_RANGE,
+            laser_speed: LASER_SPEED,
+            base_player_damage: BASE_PLAYER_DAMAGE,
+            alien_damage: ALIEN_BASE_DAMAGE,
+            player_shoot_delay_secs: PLAYER_SHOOT_DELAY_MS / 1000.0,
+            alien_shoot_delay_secs: ALIEN_SHOOT_DELAY_MS / 1000.0,
+            alien_detection_range: ALIEN_DETECTION_RANGE,
+            alien_initial_count: ALIEN_INITIAL_COUNT,
+            alien_max_juggernauts: ALIEN_MAX_JUGGERNAUT_COUNT,
+            alien_respawn_delay_secs: ALIEN_RESPAWN_DELAY_MS / 1000.0,
+            auto_repair_delay_secs: AUTO_REPAIR_DELAY_MS / 1000.0,
+            auto_repair_hp_per_tick: AUTO_REPAIR_HP_REGEN_RATE,
+            auto_repair_shield_rate: AUTO_REPAIR_SHIELD_REGEN_RATE,
+        }
+    }
+}
+
+impl WorldConfig {
+    #[must_use]
+    pub const fn world_bounds(&self) -> WorldBounds {
+        WorldBounds::new(0.0, self.width, 0.0, self.height)
+    }
+
+    #[must_use]
+    pub const fn safe_zone_rect(&self) -> Rect {
+        Rect::new(
+            self.safe_zone_x,
+            self.safe_zone_y,
+            self.safe_zone_width,
+            self.safe_zone_height,
+        )
+    }
+}
+
+/// Deterministic lightweight PRNG (SplitMix64) for reproducible headless tests.
+#[derive(Resource, Debug, Clone, Copy, Reflect)]
+#[reflect(Resource)]
+pub struct SimRng {
+    state: u64,
+}
+
+impl Default for SimRng {
+    fn default() -> Self {
+        Self::new(0x5A6E_C0DE_2026_0001)
+    }
+}
+
+impl SimRng {
+    #[must_use]
+    pub const fn new(seed: u64) -> Self {
+        Self { state: seed }
+    }
+
+    pub fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Uniform `f32` in `[0.0, 1.0)`.
+    pub fn next_f32(&mut self) -> f32 {
+        let bits = (self.next_u64() >> 40) as u32;
+        (bits as f32) / ((1u32 << 24) as f32)
+    }
+}
+
+/// Monotonically increasing alien ID allocator.
+#[derive(Resource, Debug, Default, Clone, Copy, Reflect)]
+#[reflect(Resource)]
+pub struct NextAlienId(pub u64);
+
+impl NextAlienId {
+    pub fn allocate(&mut self) -> u64 {
+        self.0 += 1;
+        self.0
+    }
+}
+
+/// Queue of pending alien respawn countdown timers (seconds).
+#[derive(Resource, Debug, Default, Clone, Reflect)]
+#[reflect(Resource)]
+pub struct PendingAlienRespawns {
+    pub timers: Vec<f32>,
+}
+
+/// Counts how many simulation `FixedUpdate` ticks have elapsed.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq, Reflect)]
+#[reflect(Resource)]
+pub struct SimTickCounter {
+    pub ticks: u64,
+}

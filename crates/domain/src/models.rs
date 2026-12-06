@@ -1,0 +1,278 @@
+//! Pure Rust domain data models for Spacegame.
+//!
+//! Coordinate convention: Bevy 2D Cartesian space (`+X` right, `+Y` up,
+//! angles counter-clockwise in radians from `+X`, `0.0` facing right).
+
+use serde::{Deserialize, Serialize};
+
+/// 2D vector / point in `f32` precision.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Vec2D {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Backward-compatible alias for [`Vec2D`].
+pub type Vec2d = Vec2D;
+
+/// 2D world position.
+pub type Position = Vec2D;
+
+/// 2D velocity vector.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Velocity {
+    pub dx: f32,
+    pub dy: f32,
+}
+
+impl Vec2D {
+    pub const ZERO: Self = Self { x: 0.0, y: 0.0 };
+
+    #[must_use]
+    pub const fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+
+    #[must_use]
+    pub fn length_sq(self) -> f32 {
+        self.x * self.x + self.y * self.y
+    }
+
+    #[must_use]
+    pub fn length(self) -> f32 {
+        self.length_sq().sqrt()
+    }
+}
+
+impl Velocity {
+    pub const ZERO: Self = Self { dx: 0.0, dy: 0.0 };
+
+    #[must_use]
+    pub const fn new(dx: f32, dy: f32) -> Self {
+        Self { dx, dy }
+    }
+
+    #[must_use]
+    pub fn speed(self) -> f32 {
+        (self.dx * self.dx + self.dy * self.dy).sqrt()
+    }
+}
+
+/// Axis-aligned rectangle with bottom-left origin `(x, y)` in Bevy 2D space (`+Y` up).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Rect {
+    #[must_use]
+    pub const fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[must_use]
+    pub fn contains(&self, pos: Position) -> bool {
+        pos.x >= self.x
+            && pos.x <= self.x + self.width
+            && pos.y >= self.y
+            && pos.y <= self.y + self.height
+    }
+
+    #[must_use]
+    pub fn center(&self) -> Position {
+        Position::new(self.x + self.width * 0.5, self.y + self.height * 0.5)
+    }
+}
+
+/// Axis-aligned world boundaries.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WorldBounds {
+    pub min_x: f32,
+    pub max_x: f32,
+    pub min_y: f32,
+    pub max_y: f32,
+}
+
+impl WorldBounds {
+    #[must_use]
+    pub const fn new(min_x: f32, max_x: f32, min_y: f32, max_y: f32) -> Self {
+        Self {
+            min_x,
+            max_x,
+            min_y,
+            max_y,
+        }
+    }
+
+    #[must_use]
+    pub fn contains(&self, pos: Position) -> bool {
+        pos.x >= self.min_x && pos.x <= self.max_x && pos.y >= self.min_y && pos.y <= self.max_y
+    }
+}
+
+/// Laser ammunition types (X1–X5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum LaserAmmoType {
+    /// X1 — Standard red plasma laser (1x damage).
+    #[default]
+    Plasma,
+    /// X2 — Cryo blue laser (2x damage, applies Chill slow).
+    Cryo,
+    /// X3 — Acid green laser (3x damage, applies Corrode DoT).
+    Acid,
+    /// X4 — Arc white laser (4x damage, Chain Lightning bounce).
+    Arc,
+    /// X5 — SAB purple laser (2x damage, drains enemy shield to player).
+    Sab,
+}
+
+/// Static properties for a [`LaserAmmoType`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LaserAmmoStats {
+    pub code: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub color: u32,
+    pub damage_multiplier: f32,
+    pub shield_drain: bool,
+}
+
+/// Equipment category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ItemType {
+    Laser,
+    ShieldGenerator,
+    SpeedGenerator,
+}
+
+/// Weapon firing archetype derived from equipped lasers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum WeaponArchetype {
+    #[default]
+    Pulse,
+    Flak,
+    Railgun,
+    Mortar,
+}
+
+/// Shield generator archetype affecting recharge delay and reactive thorns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ShieldArchetype {
+    #[default]
+    Deflector,
+    Bulwark,
+    Reactive,
+}
+
+/// Per-item stat block.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct ItemStats {
+    pub damage: Option<f32>,
+    pub shield: Option<f32>,
+    /// Percentage speed increase (e.g., `0.02` = +2%).
+    pub speed_bonus: Option<f32>,
+    /// Reactor power draw in MW.
+    pub power_draw: f32,
+    pub weapon_archetype: Option<WeaponArchetype>,
+    pub shield_archetype: Option<ShieldArchetype>,
+    /// Optional shield regen delay override/reduction in ms (e.g., Deflector).
+    pub regen_delay_reduction_ms: Option<f32>,
+    /// Optional reactive thorns ratio (0.0..=1.0) reflected to attackers.
+    pub thorns_ratio: Option<f32>,
+}
+
+/// Shop catalog item definition.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShopItem {
+    pub id: String,
+    pub name: String,
+    pub item_type: ItemType,
+    pub tier: u8,
+    pub price: u32,
+    pub description: String,
+    pub stats: ItemStats,
+}
+
+/// Player-owned item in inventory (may be upgraded up to Tier 5).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InventoryItem {
+    pub id: String,
+    pub name: String,
+    pub item_type: ItemType,
+    pub tier: u8,
+    pub price: u32,
+    pub description: String,
+    pub stats: ItemStats,
+    pub equipped: bool,
+}
+
+impl From<ShopItem> for InventoryItem {
+    fn from(shop: ShopItem) -> Self {
+        Self {
+            id: shop.id,
+            name: shop.name,
+            item_type: shop.item_type,
+            tier: shop.tier,
+            price: shop.price,
+            description: shop.description,
+            stats: shop.stats,
+            equipped: false,
+        }
+    }
+}
+
+/// Aggregated player stats derived from equipped items + reactor budget.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CalculatedStats {
+    pub total_damage_bonus: f32,
+    pub total_shield_bonus: f32,
+    pub total_speed_multiplier: f32,
+    pub ammo_consumption: u32,
+    pub total_power_draw: f32,
+    pub max_power_capacity: f32,
+    pub dominant_weapon_archetype: WeaponArchetype,
+    pub effective_regen_delay_ms: f32,
+    pub thorns_damage_ratio: f32,
+}
+
+/// Alien enemy classes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum AlienType {
+    /// Fast basic enemy (legacy Basic, 3000 HP / 3000 Shield).
+    #[default]
+    Swarmer,
+    /// Mid-tier agile orbiter (legacy Medium, 5000 HP / 5000 Shield).
+    Skirmisher,
+    /// Boss-tier heavy tank (legacy Advanced, 25000 HP / 20000 Shield).
+    Juggernaut,
+    /// Long-range kiting marksman.
+    Sniper,
+}
+
+/// Static balance stats and kill rewards for an [`AlienType`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AlienStats {
+    pub hp: f32,
+    pub shield: f32,
+    pub chase_speed: f32,
+    pub preferred_range: f32,
+    pub experience_reward: u32,
+    pub credits_reward: u32,
+    pub scrap_reward: u32,
+}
+
+/// Alien AI high-level state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum AlienBehavior {
+    Chasing,
+    #[default]
+    Wandering,
+}
