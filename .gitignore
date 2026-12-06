@@ -1,0 +1,4 @@
+/target
+legacy/
+.DS_Store
+*.swp

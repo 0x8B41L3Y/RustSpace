@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/domain",
+    "crates/sim",
+    "crates/app",
+]
+
+[workspace.package]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+domain = { path = "crates/domain" }
+sim = { path = "crates/sim" }
+serde = { version = "1", features = ["derive"] }
+
+# Fast dev builds: light optimization for our crates, full optimization for Bevy & dependencies.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

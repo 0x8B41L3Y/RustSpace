@@ -1,0 +1,33 @@
+---
+description: Strict Rust + Bevy 0.20.1 architecture, legacy read-only policy, and verification gate for Spacegame
+globs:
+  - "**/*.rs"
+  - "**/Cargo.toml"
+  - "scripts/**"
+alwaysApply: true
+---
+
+# Spacegame Rust + Bevy 0.20.1 Rules
+
+## Legacy Reference Policy
+- `./legacy/` is a **READ-ONLY** reference for the previous TypeScript/Phaser game (formulas, item stats, prices, mechanics, edge cases).
+- NEVER modify, lint, format, or run `npm`/`npx`/`yarn`/`pnpm` inside `./legacy/`.
+- Translate mechanics into idiomatic Rust + Bevy 0.20 ECS patterns rather than copying TypeScript idioms.
+
+## Bevy 0.20.1 API Discipline
+- Target `bevy = "0.20.1"` strictly.
+- NEVER use deprecated Bevy 0.12–0.16 APIs (e.g. `*Bundle` structs like `Camera2dBundle`, `SpriteBundle`). Use Bevy 0.20 required components (`Camera2d`, `Sprite`, `Transform`, etc.).
+- If unsure about an API signature, check `~/.cargo/registry/src/` or run `cargo check` immediately.
+
+## 3-Crate Workspace Separation
+1. `crates/domain`: Pure Rust rules, math, formulas, economy, and config structs. **ZERO `bevy` dependencies.** High unit test coverage required.
+2. `crates/sim`: Headless ECS Components, Resources, Messages/Events, States, and Systems. Minimal `bevy` (`default-features = false`, no windowing or GPU rendering). Must have multi-frame headless `App` tests in `cargo test -p sim` with schedule randomization enabled.
+3. `crates/app`: Thin shell for windowing, cameras, sprites, 2D materials/bloom, particles, audio, UI, and OS input mapping into `sim` intents.
+
+## Mandatory Verification Gate
+Before finishing any task, run `./scripts/verify.sh` (which runs inside the `rust-dev` Distrobox container):
+1. `cargo fmt --all -- --check`
+2. `cargo clippy --workspace --all-targets -- -D warnings`
+3. `cargo test -p domain`
+4. `cargo test -p sim`
+5. `cargo check -p app`
