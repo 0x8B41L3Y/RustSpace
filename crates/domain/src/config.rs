@@ -4,8 +4,9 @@
 //! and extended with reactor power draw, archetypes, status effects, and upgrades.
 
 use crate::models::{
-    AlienStats, AlienType, ItemStats, ItemType, LaserAmmoStats, LaserAmmoType, Position, Rect,
-    ShieldArchetype, ShopItem, WeaponArchetype, WorldBounds,
+    AlienStats, AlienType, AmmoPack, AmmoPackKind, ItemStats, ItemType, LaserAmmoStats,
+    LaserAmmoType, Position, ReactorCore, Rect, ShieldArchetype, ShopItem, WeaponArchetype,
+    WorldBounds,
 };
 
 // ---------------------------------------------------------------------------
@@ -79,24 +80,26 @@ pub const ROCKET_MAX_CAPACITY: u32 = 50;
 pub const ROCKET_DAMAGE: f32 = 2_500.0;
 pub const ROCKET_SPEED: f32 = 600.0;
 pub const ROCKET_TURN_RATE_RAD_PER_SEC: f32 = 4.0;
-pub const ROCKET_COOLDOWN_MS: f32 = 2_000.0;
+pub const ROCKET_COOLDOWN_MS: f32 = 4_000.0;
+pub const ROCKET_LIFETIME_SECS: f32 = 2.5;
+pub const ROCKET_HIT_RADIUS: f32 = 40.0;
 
 pub const EMP_RADIUS: f32 = 450.0;
-pub const EMP_SHIELD_STRIP_RATIO: f32 = 0.5;
-pub const EMP_COOLDOWN_MS: f32 = 15_000.0;
+pub const EMP_SHIELD_STRIP_RATIO: f32 = 0.35;
+pub const EMP_COOLDOWN_MS: f32 = 8_000.0;
 
 // ---------------------------------------------------------------------------
 // Status Effects
 // ---------------------------------------------------------------------------
 
-pub const CHILL_DURATION_MS: f32 = 3_000.0;
-pub const CHILL_SLOW_FACTOR: f32 = 0.35;
+pub const CHILL_DURATION_MS: f32 = 4_000.0;
+pub const CHILL_SLOW_FACTOR: f32 = 0.45;
 
 pub const CORRODE_DURATION_MS: f32 = 4_000.0;
-pub const CORRODE_DPS: f32 = 250.0;
+pub const CORRODE_DPS: f32 = 400.0;
 
 pub const CHAIN_LIGHTNING_MAX_JUMPS: usize = 2;
-pub const CHAIN_LIGHTNING_RADIUS: f32 = 260.0;
+pub const CHAIN_LIGHTNING_RADIUS: f32 = 300.0;
 pub const CHAIN_LIGHTNING_DAMAGE_FALLOFF: f32 = 0.5;
 
 // ---------------------------------------------------------------------------
@@ -111,7 +114,8 @@ pub const SELL_BACK_RATE: f32 = 0.5;
 pub const MAX_UPGRADE_TIER: u8 = 5;
 pub const UPGRADE_STAT_MULTIPLIER: f32 = 1.15;
 pub const UPGRADE_BASE_SCRAP_COST: u32 = 25;
-pub const UPGRADE_BASE_CREDIT_COST_RATIO: f32 = 0.25;
+pub const UPGRADE_BASE_CREDIT_COST: u32 = 5_000;
+pub const THORNS_RETALIATION_RANGE: f32 = 600.0;
 
 // ---------------------------------------------------------------------------
 // Aliens & Spawning
@@ -634,6 +638,95 @@ pub fn item_catalog() -> Vec<ShopItem> {
             },
         },
     ]
+}
+
+/// Purchasable Reactor Core upgrades expanding `max_power_capacity` above base `100 MW`.
+#[must_use]
+pub fn reactor_core_catalog() -> Vec<ReactorCore> {
+    vec![
+        ReactorCore {
+            id: "reactor_1".to_string(),
+            name: "Reactor Core Mk-I".to_string(),
+            tier: 1,
+            bonus_mw: 25.0,
+            price: 25_000,
+            description: "Auxiliary fusion bus expanding reactor grid by +25 MW".to_string(),
+        },
+        ReactorCore {
+            id: "reactor_2".to_string(),
+            name: "Reactor Core Mk-II".to_string(),
+            tier: 2,
+            bonus_mw: 50.0,
+            price: 75_000,
+            description: "Dual-chamber plasma core expanding reactor grid by +50 MW".to_string(),
+        },
+        ReactorCore {
+            id: "reactor_3".to_string(),
+            name: "Reactor Core Mk-III".to_string(),
+            tier: 3,
+            bonus_mw: 100.0,
+            price: 200_000,
+            description: "Antimatter singularity core expanding reactor grid by +100 MW"
+                .to_string(),
+        },
+    ]
+}
+
+/// Repeatable ammunition & rocket supply packs available in the Station Shop.
+#[must_use]
+pub const fn ammo_pack_catalog() -> [AmmoPack; 6] {
+    [
+        AmmoPack {
+            kind: AmmoPackKind::Plasma,
+            name: "Plasma X1 Pack",
+            amount: 500,
+            price: 1_000,
+        },
+        AmmoPack {
+            kind: AmmoPackKind::Cryo,
+            name: "Cryo X2 Pack",
+            amount: 100,
+            price: 2_500,
+        },
+        AmmoPack {
+            kind: AmmoPackKind::Acid,
+            name: "Acid X3 Pack",
+            amount: 50,
+            price: 4_000,
+        },
+        AmmoPack {
+            kind: AmmoPackKind::Arc,
+            name: "Arc X4 Pack",
+            amount: 25,
+            price: 6_000,
+        },
+        AmmoPack {
+            kind: AmmoPackKind::Sab,
+            name: "SAB X5 Pack",
+            amount: 200,
+            price: 3_500,
+        },
+        AmmoPack {
+            kind: AmmoPackKind::Rockets,
+            name: "Homing Rockets Pack",
+            amount: 25,
+            price: 3_000,
+        },
+    ]
+}
+
+/// Returns the [`AmmoPack`] definition for `kind`.
+#[must_use]
+pub const fn ammo_pack_for(kind: AmmoPackKind) -> AmmoPack {
+    let packs = ammo_pack_catalog();
+    match kind {
+        AmmoPackKind::Plasma => packs[0],
+        AmmoPackKind::Cryo => packs[1],
+        AmmoPackKind::Acid => packs[2],
+        AmmoPackKind::Arc => packs[3],
+        AmmoPackKind::Sab => packs[4],
+        AmmoPackKind::Rockets => packs[5],
+    }
 }
 
 #[cfg(test)]

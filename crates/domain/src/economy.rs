@@ -2,7 +2,7 @@
 //! and credit formatting.
 
 use crate::config::{
-    MAX_UPGRADE_TIER, SELL_BACK_RATE, UPGRADE_BASE_CREDIT_COST_RATIO, UPGRADE_BASE_SCRAP_COST,
+    MAX_UPGRADE_TIER, SELL_BACK_RATE, UPGRADE_BASE_CREDIT_COST, UPGRADE_BASE_SCRAP_COST,
     UPGRADE_STAT_MULTIPLIER, item_catalog,
 };
 use crate::models::{InventoryItem, ItemType, ShopItem};
@@ -87,14 +87,13 @@ pub const fn process_sale(player_credits: u32, sell_price: u32) -> u32 {
     player_credits.saturating_add(sell_price)
 }
 
-/// Computes the Credit and Scrap cost to upgrade `item` to `item.tier + 1`.
+/// Computes the Credit and Scrap cost to upgrade `item` to `item.tier + 1` (`25 Scrap + 5,000 Credits`).
 #[must_use]
-pub fn calculate_upgrade_cost(item: &InventoryItem) -> UpgradeCost {
-    let tier_factor = u32::from(item.tier.max(1));
-    let credits = ((item.price as f32) * UPGRADE_BASE_CREDIT_COST_RATIO * (tier_factor as f32))
-        .round() as u32;
-    let scrap = UPGRADE_BASE_SCRAP_COST * tier_factor;
-    UpgradeCost { credits, scrap }
+pub const fn calculate_upgrade_cost(_item: &InventoryItem) -> UpgradeCost {
+    UpgradeCost {
+        credits: UPGRADE_BASE_CREDIT_COST,
+        scrap: UPGRADE_BASE_SCRAP_COST,
+    }
 }
 
 /// Returns `true` if `item` is below [`MAX_UPGRADE_TIER`] and the player has enough credits & scrap.

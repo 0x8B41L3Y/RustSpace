@@ -2,6 +2,7 @@
 
 use bevy::prelude::*;
 use domain::models::{AlienBehavior, AlienType, LaserAmmoType};
+use domain::status_effects::ActiveStatusEffect;
 
 /// Marker component for the player ship entity.
 #[derive(Component, Debug, Default, Clone, Copy, Reflect)]
@@ -76,7 +77,6 @@ pub struct DashState {
 impl Default for DashState {
     fn default() -> Self {
         Self {
-            // Ready immediately at t = 0.0.
             last_dash_time: -100.0,
             active_timer: 0.0,
             start: Vec2::ZERO,
@@ -92,12 +92,20 @@ impl DashState {
     }
 }
 
-/// Remaining weapon fire cooldown in seconds.
+/// Player secondary ability cooldowns (homing rocket salvo & EMP shockwave).
+#[derive(Component, Debug, Default, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct AbilityCooldowns {
+    pub rocket_remaining: f32,
+    pub emp_remaining: f32,
+}
+
+/// Remaining primary weapon fire cooldown in seconds.
 #[derive(Component, Debug, Default, Clone, Copy, PartialEq, Reflect)]
 #[reflect(Component)]
 pub struct FireCooldown(pub f32);
 
-/// Active laser projectile traveling through world space.
+/// Active laser or mortar projectile traveling through world space.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
 #[reflect(Component)]
 pub struct LaserProjectile {
@@ -109,6 +117,39 @@ pub struct LaserProjectile {
     pub traveled: f32,
     pub max_range: f32,
     pub damage: f32,
+    /// When `true`, detonates on impact or max range for AoE splash damage (`Mortar`).
+    pub is_mortar: bool,
+    pub splash_radius: f32,
+}
+
+/// Active homing rocket projectile launched by the player.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct HomingRocket {
+    pub angle: f32,
+    pub speed: f32,
+    pub turn_rate: f32,
+    pub damage: f32,
+    pub remaining_lifetime: f32,
+    pub impact_radius: f32,
+}
+
+/// Elemental status effects attached to an alien entity.
+#[derive(Component, Debug, Default, Clone, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct StatusEffects {
+    #[reflect(ignore)]
+    pub active: Vec<ActiveStatusEffect>,
+    /// Accumulator (seconds) for periodic 1.0s Acid corrosion ticks.
+    pub corrosion_tick_timer: f32,
+}
+
+/// Active charge/telegraph state on a `Sniper` alien before firing its high-damage shot.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct SniperTelegraph {
+    pub target_pos: Vec2,
+    pub timer: f32,
 }
 
 /// Simple wandering state for idle aliens.

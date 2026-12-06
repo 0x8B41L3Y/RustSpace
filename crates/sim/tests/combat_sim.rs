@@ -1,22 +1,28 @@
 //! Headless multi-frame "Bot Play" integration tests for `crates/sim`.
 //!
 //! Runs a real Bevy 0.20.1 `App` (`MinimalPlugins` + `SimPlugin`, zero window/GPU)
-//! with `SingleThreadedExecutor`, strict ambiguity detection, and `shuffle_seed`
-//! schedule randomization enabled.
+//! with `TimeUpdateStrategy::ManualDuration`, `SingleThreadedExecutor`, strict
+//! ambiguity detection, and `shuffle_seed` schedule randomization enabled.
 
 use std::time::Duration;
 
 use bevy::ecs::schedule::{LogLevel, ScheduleBuildSettings, SingleThreadedExecutor};
 use bevy::prelude::*;
-use domain::models::{AlienBehavior, AlienType, LaserAmmoType};
+use bevy::time::TimeUpdateStrategy;
+use domain::models::{AlienBehavior, AlienType, LaserAmmoType, WeaponArchetype};
 use sim::{
-    Alien, AmmoStock, Health, LaserProjectile, LastHitTime, Player, PlayerInput, PlayerProgression,
-    Position2D, SIM_FIXED_HZ, Shield, SimPlugin, WorldConfig,
+    Alien, AlienWander, AmmoStock, FireCooldown, Health, HomingRocket, LaserProjectile,
+    LastHitTime, Player, PlayerInput, PlayerProgression, Position2D, SIM_FIXED_HZ, Shield,
+    SimPlugin, StatusEffects, WorldConfig,
 };
 
 fn build_headless_sim_app(shuffle_seed: u64) -> App {
     let mut app = App::new();
-    app.add_plugins(MinimalPlugins).add_plugins(SimPlugin);
+    app.add_plugins(MinimalPlugins)
+        .add_plugins(SimPlugin)
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+            1.0 / SIM_FIXED_HZ,
+        )));
 
     app.edit_schedule(FixedUpdate, |schedule| {
         schedule.set_executor(SingleThreadedExecutor::new());
@@ -33,9 +39,7 @@ fn build_headless_sim_app(shuffle_seed: u64) -> App {
 }
 
 fn step_fixed_ticks(app: &mut App, ticks: usize) {
-    let dt = Duration::from_secs_f64(1.0 / SIM_FIXED_HZ);
     for _ in 0..ticks {
-        app.world_mut().resource_mut::<Time<()>>().advance_by(dt);
         app.update();
     }
 }
@@ -45,6 +49,52 @@ fn player_position(app: &mut App) -> Vec2 {
         .world_mut()
         .query_filtered::<&Position2D, With<Player>>();
     q.single(app.world()).expect("player entity exists").0
+}
+
+fn clear_all_aliens(app: &mut App) {
+    let entities: Vec<Entity> = {
+        let mut q = app.world_mut().query_filtered::<Entity, With<Alien>>();
+        q.iter(app.world()).collect()
+    };
+    for e in entities {
+        app.world_mut().despawn(e);
+    }
+}
+
+fn spawn_test_alien(
+    app: &mut App,
+    id: u64,
+    alien_type: AlienType,
+    pos: Vec2,
+    hp: f32,
+    shield: f32,
+) -> Entity {
+    app.world_mut()
+        .spawn((
+            Alien {
+                id,
+                alien_type,
+                behavior: AlienBehavior::Wandering,
+                orbit_direction: 1.0,
+            },
+            Position2D(pos),
+            Transform::from_xyz(pos.x, pos.y, 5.0),
+            Health {
+                current: hp,
+                max: hp,
+            },
+            Shield {
+                current: shield,
+                max: shield,
+            },
+            FireCooldown(10.0),
+            StatusEffects::default(),
+            AlienWander {
+                heading: 0.0,
+                retarget_timer: 10.0,
+            },
+        ))
+        .id()
 }
 
 #[test]
@@ -95,7 +145,6 @@ fn test_wasd_flight_and_micro_warp_dash() {
         input.dash_pressed = true;
     }
 
-    // Step across 120ms dash (8 ticks = 133ms) with move_axis zeroed after trigger
     step_fixed_ticks(&mut app, 1);
     app.world_mut().resource_mut::<PlayerInput>().move_axis = Vec2::ZERO;
     step_fixed_ticks(&mut app, 8);
@@ -129,7 +178,6 @@ fn test_headless_bot_dogfight_kills_alien() {
         .resource::<AmmoStock>()
         .quantity(LaserAmmoType::Plasma);
 
-    // Pick the nearest non-Juggernaut alien so a 10-second dogfight reliably destroys it
     let start_pos = player_position(&mut app);
     let target_entity = {
         let mut q = app.world_mut().query::<(Entity, &Alien, &Position2D)>();
@@ -143,7 +191,6 @@ fn test_headless_bot_dogfight_kills_alien() {
             .0
     };
 
-    // Place player within approach distance of the target alien so the bot engages immediately
     let target_start = app.world().get::<Position2D>(target_entity).unwrap().0;
     let initial_target_hp = app.world().get::<Health>(target_entity).unwrap().current;
     let initial_target_shield = app.world().get::<Shield>(target_entity).unwrap().current;
@@ -151,7 +198,12 @@ fn test_headless_bot_dogfight_kills_alien() {
         let mut q = app
             .world_mut()
             .query_filtered::<&mut Position2D, With<Player>>();
-        q.single_mut(app.world_mut()).unwrap().0 = target_start + Vec2::new(-550.0, 0.0);
+        let approach_x = if target_start.x > 600.0 {
+            target_start.x - 420.0
+        } else {
+            target_start.x + 420.0
+        };
+        q.single_mut(app.world_mut()).unwrap().0 = Vec2::new(approach_x, target_start.y);
     }
 
     let mut saw_projectile = false;
@@ -168,8 +220,18 @@ fn test_headless_bot_dogfight_kills_alien() {
             input.aim_world_pos = a_pos;
             input.selected_ammo = LaserAmmoType::Plasma;
 
-            if dist > 320.0 {
-                input.move_axis = Vec2::new(delta.x.signum(), delta.y.signum());
+            if dist > 260.0 {
+                let mx = if delta.x.abs() > 16.0 {
+                    delta.x.signum()
+                } else {
+                    0.0
+                };
+                let my = if delta.y.abs() > 16.0 {
+                    delta.y.signum()
+                } else {
+                    0.0
+                };
+                input.move_axis = Vec2::new(mx, my);
             } else {
                 input.move_axis = Vec2::ZERO;
             }
@@ -233,7 +295,6 @@ fn test_safe_zone_retreat_and_auto_repair() {
     let safe_zone = app.world().resource::<WorldConfig>().safe_zone_rect();
     let safe_center = Vec2::new(safe_zone.center().x, safe_zone.center().y);
 
-    // Damage player and place inside Base Safe Zone
     let now_secs = app.world().resource::<Time<Fixed>>().elapsed_secs_f64();
     {
         let mut q = app
@@ -246,7 +307,6 @@ fn test_safe_zone_retreat_and_auto_repair() {
         last_hit.0 = now_secs;
     }
 
-    // Place an alien just outside the Base Safe Zone (within detection range)
     let guard_alien = {
         let mut q = app
             .world_mut()
@@ -257,10 +317,8 @@ fn test_safe_zone_retreat_and_auto_repair() {
         entity
     };
 
-    // Step past the 5.0s auto-repair delay (300 ticks) + 2.0s of active repair (120 ticks)
     step_fixed_ticks(&mut app, 420);
 
-    // Verify alien retreated to Wandering and did not enter safe zone
     let alien_state = app.world().get::<Alien>(guard_alien).unwrap();
     let alien_pos = app.world().get::<Position2D>(guard_alien).unwrap().0;
     assert_eq!(alien_state.behavior, AlienBehavior::Wandering);
@@ -269,19 +327,385 @@ fn test_safe_zone_retreat_and_auto_repair() {
         "Aliens must not chase into the Base Safe Zone"
     );
 
-    // Verify player HP and shield regenerated
     let mut pq = app
         .world_mut()
         .query_filtered::<(&Health, &Shield), With<Player>>();
     let (hp, sh) = pq.single(app.world()).unwrap();
-    assert!(
-        hp.current > 5_000.0,
-        "Expected player HP to regenerate above 5000, got {}",
-        hp.current
+    assert!(hp.current > 5_000.0);
+    assert!(sh.current > 2_000.0);
+}
+
+#[test]
+fn test_homing_rockets_and_emp_shockwave() {
+    let mut app = build_headless_sim_app(0x7777_8888);
+    clear_all_aliens(&mut app);
+
+    {
+        let mut q = app
+            .world_mut()
+            .query_filtered::<&mut Position2D, With<Player>>();
+        q.single_mut(app.world_mut()).unwrap().0 = Vec2::new(2000.0, 2000.0);
+    }
+    let alien = spawn_test_alien(
+        &mut app,
+        101,
+        AlienType::Juggernaut,
+        Vec2::new(2300.0, 2060.0),
+        25_000.0,
+        20_000.0,
     );
+
+    // 1. Trigger EMP within 450px -> alien shield drops by 35% (20,000 -> 13,000)
+    app.world_mut().resource_mut::<PlayerInput>().emp_pressed = true;
+    step_fixed_ticks(&mut app, 1);
+
+    let shield_after_emp = app.world().get::<Shield>(alien).unwrap().current;
     assert!(
-        sh.current > 2_000.0,
-        "Expected player shield to regenerate above 2000, got {}",
-        sh.current
+        (shield_after_emp - 13_000.0).abs() < 1.0,
+        "Expected EMP to strip 35% shield (13000), got {shield_after_emp}"
     );
+
+    // 2. Launch homing rocket salvo -> consumes 3 rockets, spawns 3 HomingRockets, curves & deals damage
+    let rockets_before = app.world().resource::<AmmoStock>().rockets;
+    {
+        let mut input = app.world_mut().resource_mut::<PlayerInput>();
+        input.aim_world_pos = Vec2::new(2300.0, 2060.0);
+        input.launch_rockets_pressed = true;
+    }
+    step_fixed_ticks(&mut app, 1);
+
+    let rockets_after = app.world().resource::<AmmoStock>().rockets;
+    assert_eq!(rockets_before - rockets_after, 3);
+
+    let active_rockets = {
+        let mut rq = app.world_mut().query::<&HomingRocket>();
+        rq.iter(app.world()).count()
+    };
+    assert_eq!(active_rockets, 3);
+
+    // Step 60 ticks (1.0s) so rockets curve into the alien and detonate
+    step_fixed_ticks(&mut app, 60);
+    let hp_after = app.world().get::<Health>(alien).unwrap().current;
+    let shield_after = app.world().get::<Shield>(alien).unwrap().current;
+    assert!(
+        hp_after < 25_000.0 || shield_after < shield_after_emp,
+        "Homing rockets should have curved and damaged the alien"
+    );
+}
+
+#[test]
+fn test_elemental_ammo_status_effects_and_chain_lightning() {
+    // --- A. X2 Cryo slows alien movement speed by ~45% ---
+    {
+        let mut app = build_headless_sim_app(0x9999_0001);
+        clear_all_aliens(&mut app);
+        {
+            let mut q = app
+                .world_mut()
+                .query_filtered::<&mut Position2D, With<Player>>();
+            q.single_mut(app.world_mut()).unwrap().0 = Vec2::new(1000.0, 1000.0);
+        }
+        let target = spawn_test_alien(
+            &mut app,
+            201,
+            AlienType::Swarmer,
+            Vec2::new(1350.0, 1000.0),
+            10_000.0,
+            10_000.0,
+        );
+
+        // Measure unchilled chase speed over 10 ticks
+        let pos_before_normal = app.world().get::<Position2D>(target).unwrap().0;
+        step_fixed_ticks(&mut app, 10);
+        let normal_step =
+            pos_before_normal.distance(app.world().get::<Position2D>(target).unwrap().0);
+
+        // Fire X2 Cryo shot at target and wait for impact
+        {
+            let a_pos = app.world().get::<Position2D>(target).unwrap().0;
+            let mut input = app.world_mut().resource_mut::<PlayerInput>();
+            input.aim_world_pos = a_pos;
+            input.selected_ammo = LaserAmmoType::Cryo;
+            input.fire_primary = true;
+        }
+        step_fixed_ticks(&mut app, 1);
+        app.world_mut().resource_mut::<PlayerInput>().fire_primary = false;
+        step_fixed_ticks(&mut app, 25);
+
+        let pos_before_chill = app.world().get::<Position2D>(target).unwrap().0;
+        step_fixed_ticks(&mut app, 10);
+        let chilled_step =
+            pos_before_chill.distance(app.world().get::<Position2D>(target).unwrap().0);
+
+        let ratio = chilled_step / normal_step;
+        assert!(
+            (ratio - 0.55).abs() < 0.08,
+            "Expected Cryo Chill to reduce speed to ~55% (45% slow), got {:.2}%",
+            ratio * 100.0
+        );
+    }
+
+    // --- B. X3 Acid applies Corrode DoT tick after 1.0s ---
+    {
+        let mut app = build_headless_sim_app(0x9999_0002);
+        clear_all_aliens(&mut app);
+        {
+            let mut q = app
+                .world_mut()
+                .query_filtered::<&mut Position2D, With<Player>>();
+            q.single_mut(app.world_mut()).unwrap().0 = Vec2::new(1000.0, 1000.0);
+        }
+        let target = spawn_test_alien(
+            &mut app,
+            202,
+            AlienType::Juggernaut,
+            Vec2::new(1120.0, 1000.0),
+            25_000.0,
+            20_000.0,
+        );
+
+        {
+            let mut input = app.world_mut().resource_mut::<PlayerInput>();
+            input.aim_world_pos = Vec2::new(1120.0, 1000.0);
+            input.selected_ammo = LaserAmmoType::Acid;
+            input.fire_primary = true;
+        }
+        step_fixed_ticks(&mut app, 1);
+        app.world_mut().resource_mut::<PlayerInput>().fire_primary = false;
+        step_fixed_ticks(&mut app, 15); // let bolt impact
+
+        let hp_after_hit = app.world().get::<Health>(target).unwrap().current;
+        let sh_after_hit = app.world().get::<Shield>(target).unwrap().current;
+
+        // Step 90 ticks (1.5s) -> corrosion tick reduces shield/HP
+        step_fixed_ticks(&mut app, 90);
+        let hp_after_dot = app.world().get::<Health>(target).unwrap().current;
+        let sh_after_dot = app.world().get::<Shield>(target).unwrap().current;
+        assert!(
+            hp_after_dot < hp_after_hit && sh_after_dot < sh_after_hit,
+            "Acid Corrode DoT should reduce both shield and HP after 1.5s"
+        );
+    }
+
+    // --- C. X4 Arc chains 50% damage to 2 nearby aliens ---
+    {
+        let mut app = build_headless_sim_app(0x9999_0003);
+        clear_all_aliens(&mut app);
+        {
+            let mut q = app
+                .world_mut()
+                .query_filtered::<&mut Position2D, With<Player>>();
+            q.single_mut(app.world_mut()).unwrap().0 = Vec2::new(1000.0, 1000.0);
+        }
+        let primary = spawn_test_alien(
+            &mut app,
+            301,
+            AlienType::Juggernaut,
+            Vec2::new(1140.0, 1000.0),
+            25_000.0,
+            20_000.0,
+        );
+        let neighbor1 = spawn_test_alien(
+            &mut app,
+            302,
+            AlienType::Juggernaut,
+            Vec2::new(1240.0, 1050.0),
+            25_000.0,
+            20_000.0,
+        );
+        let neighbor2 = spawn_test_alien(
+            &mut app,
+            303,
+            AlienType::Juggernaut,
+            Vec2::new(1340.0, 1050.0),
+            25_000.0,
+            20_000.0,
+        );
+
+        {
+            let mut input = app.world_mut().resource_mut::<PlayerInput>();
+            input.aim_world_pos = Vec2::new(1140.0, 1000.0);
+            input.selected_ammo = LaserAmmoType::Arc;
+            input.fire_primary = true;
+        }
+        step_fixed_ticks(&mut app, 1);
+        app.world_mut().resource_mut::<PlayerInput>().fire_primary = false;
+        step_fixed_ticks(&mut app, 15);
+
+        // Primary took 4000 dmg (2400 shield, 1600 hp); each neighbor took 2000 dmg (1200 shield, 800 hp)
+        assert!(app.world().get::<Health>(primary).unwrap().current < 24_000.0);
+        let n1_lost = 25_000.0 - app.world().get::<Health>(neighbor1).unwrap().current
+            + (20_000.0 - app.world().get::<Shield>(neighbor1).unwrap().current);
+        let n2_lost = 25_000.0 - app.world().get::<Health>(neighbor2).unwrap().current
+            + (20_000.0 - app.world().get::<Shield>(neighbor2).unwrap().current);
+        assert!(
+            (n1_lost - 2_000.0).abs() < 1.0 && (n2_lost - 2_000.0).abs() < 1.0,
+            "Expected both neighbors to take 2000 chained damage (50%), got {n1_lost} and {n2_lost}"
+        );
+    }
+
+    // --- D. X5 SAB drains alien shield and restores player shield (no hull damage) ---
+    {
+        let mut app = build_headless_sim_app(0x9999_0004);
+        clear_all_aliens(&mut app);
+        let now_secs = app.world().resource::<Time<Fixed>>().elapsed_secs_f64();
+        {
+            let mut q = app
+                .world_mut()
+                .query_filtered::<(&mut Position2D, &mut Shield, &mut LastHitTime), With<Player>>();
+            let (mut pos, mut sh, mut last_hit) = q.single_mut(app.world_mut()).unwrap();
+            pos.0 = Vec2::new(1000.0, 1000.0);
+            sh.current = 1_000.0;
+            // Suppress auto-repair during this 15-tick SAB assertion
+            last_hit.0 = now_secs;
+        }
+        let target = spawn_test_alien(
+            &mut app,
+            401,
+            AlienType::Juggernaut,
+            Vec2::new(1140.0, 1000.0),
+            25_000.0,
+            10_000.0,
+        );
+
+        {
+            let mut input = app.world_mut().resource_mut::<PlayerInput>();
+            input.aim_world_pos = Vec2::new(1140.0, 1000.0);
+            input.selected_ammo = LaserAmmoType::Sab;
+            input.fire_primary = true;
+        }
+        step_fixed_ticks(&mut app, 1);
+        app.world_mut().resource_mut::<PlayerInput>().fire_primary = false;
+        step_fixed_ticks(&mut app, 15);
+
+        assert_eq!(app.world().get::<Health>(target).unwrap().current, 25_000.0);
+        assert_eq!(app.world().get::<Shield>(target).unwrap().current, 8_000.0);
+        let mut pq = app.world_mut().query_filtered::<&Shield, With<Player>>();
+        assert_eq!(pq.single(app.world()).unwrap().current, 3_000.0);
+    }
+}
+
+#[test]
+fn test_weapon_archetypes_flak_railgun_mortar() {
+    // --- 1. Flak spawns 5 projectiles ---
+    {
+        let mut app = build_headless_sim_app(0xAAAA_0001);
+        clear_all_aliens(&mut app);
+        {
+            let mut q = app
+                .world_mut()
+                .query_filtered::<&mut Position2D, With<Player>>();
+            q.single_mut(app.world_mut()).unwrap().0 = Vec2::new(2000.0, 2000.0);
+        }
+        {
+            let mut input = app.world_mut().resource_mut::<PlayerInput>();
+            input.aim_world_pos = Vec2::new(2500.0, 2000.0);
+            input.weapon_archetype_override = Some(WeaponArchetype::Flak);
+            input.fire_primary = true;
+        }
+        step_fixed_ticks(&mut app, 1);
+        let bolts = {
+            let mut pq = app.world_mut().query::<&LaserProjectile>();
+            pq.iter(app.world()).filter(|p| p.owner_is_player).count()
+        };
+        assert_eq!(bolts, 5, "Flak must spawn 5 bolts per shot");
+    }
+
+    // --- 2. Railgun pierces two lined-up aliens and applies 12px backward recoil ---
+    {
+        let mut app = build_headless_sim_app(0xAAAA_0002);
+        clear_all_aliens(&mut app);
+        {
+            let mut q = app
+                .world_mut()
+                .query_filtered::<&mut Position2D, With<Player>>();
+            q.single_mut(app.world_mut()).unwrap().0 = Vec2::new(2000.0, 2000.0);
+        }
+        let a1 = spawn_test_alien(
+            &mut app,
+            501,
+            AlienType::Juggernaut,
+            Vec2::new(2200.0, 2000.0),
+            25_000.0,
+            20_000.0,
+        );
+        let a2 = spawn_test_alien(
+            &mut app,
+            502,
+            AlienType::Juggernaut,
+            Vec2::new(2400.0, 2000.0),
+            25_000.0,
+            20_000.0,
+        );
+
+        {
+            let mut input = app.world_mut().resource_mut::<PlayerInput>();
+            input.aim_world_pos = Vec2::new(2500.0, 2000.0);
+            input.weapon_archetype_override = Some(WeaponArchetype::Railgun);
+            input.fire_primary = true;
+        }
+        step_fixed_ticks(&mut app, 1);
+
+        assert!(app.world().get::<Health>(a1).unwrap().current < 25_000.0);
+        assert!(app.world().get::<Health>(a2).unwrap().current < 25_000.0);
+
+        let after_recoil = player_position(&mut app);
+        assert!(
+            (after_recoil.x - 1988.0).abs() < 1.0,
+            "Expected 12px backward recoil to x=1988, got {}",
+            after_recoil.x
+        );
+    }
+
+    // --- 3. Mortar deals 100% direct + 50% AoE splash damage to nearby second alien ---
+    {
+        let mut app = build_headless_sim_app(0xAAAA_0003);
+        clear_all_aliens(&mut app);
+        {
+            let mut q = app
+                .world_mut()
+                .query_filtered::<&mut Position2D, With<Player>>();
+            q.single_mut(app.world_mut()).unwrap().0 = Vec2::new(2000.0, 2000.0);
+        }
+        let direct = spawn_test_alien(
+            &mut app,
+            601,
+            AlienType::Juggernaut,
+            Vec2::new(2160.0, 2000.0),
+            25_000.0,
+            20_000.0,
+        );
+        let splash = spawn_test_alien(
+            &mut app,
+            602,
+            AlienType::Juggernaut,
+            Vec2::new(2160.0, 2080.0), // 80px away, within 120px splash radius
+            25_000.0,
+            20_000.0,
+        );
+
+        {
+            let mut input = app.world_mut().resource_mut::<PlayerInput>();
+            input.aim_world_pos = Vec2::new(2160.0, 2000.0);
+            input.weapon_archetype_override = Some(WeaponArchetype::Mortar);
+            input.fire_primary = true;
+        }
+        step_fixed_ticks(&mut app, 1);
+        app.world_mut().resource_mut::<PlayerInput>().fire_primary = false;
+        step_fixed_ticks(&mut app, 25);
+
+        let direct_lost = (25_000.0 - app.world().get::<Health>(direct).unwrap().current)
+            + (20_000.0 - app.world().get::<Shield>(direct).unwrap().current);
+        let splash_lost = (25_000.0 - app.world().get::<Health>(splash).unwrap().current)
+            + (20_000.0 - app.world().get::<Shield>(splash).unwrap().current);
+
+        assert!(
+            (direct_lost - 1_000.0).abs() < 1.0,
+            "Expected 1000 direct mortar damage, got {direct_lost}"
+        );
+        assert!(
+            (splash_lost - 500.0).abs() < 1.0,
+            "Expected 500 splash mortar damage (50%), got {splash_lost}"
+        );
+    }
 }

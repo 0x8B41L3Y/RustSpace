@@ -230,7 +230,7 @@ impl From<ShopItem> for InventoryItem {
 }
 
 /// Aggregated player stats derived from equipped items + reactor budget.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct CalculatedStats {
     pub total_damage_bonus: f32,
     pub total_shield_bonus: f32,
@@ -241,6 +241,38 @@ pub struct CalculatedStats {
     pub dominant_weapon_archetype: WeaponArchetype,
     pub effective_regen_delay_ms: f32,
     pub thorns_damage_ratio: f32,
+}
+
+/// Purchasable Reactor Core upgrade that permanently expands max reactor capacity (MW).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReactorCore {
+    pub id: String,
+    pub name: String,
+    pub tier: u8,
+    pub bonus_mw: f32,
+    pub price: u32,
+    pub description: String,
+}
+
+/// Repeatable ammunition / rocket supply pack identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum AmmoPackKind {
+    #[default]
+    Plasma,
+    Cryo,
+    Acid,
+    Arc,
+    Sab,
+    Rockets,
+}
+
+/// Repeatable shop supply pack definition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AmmoPack {
+    pub kind: AmmoPackKind,
+    pub name: &'static str,
+    pub amount: u32,
+    pub price: u32,
 }
 
 /// Alien enemy classes.

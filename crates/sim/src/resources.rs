@@ -4,12 +4,23 @@ use bevy::prelude::*;
 use domain::config::{
     ALIEN_BASE_DAMAGE, ALIEN_DETECTION_RANGE, ALIEN_INITIAL_COUNT, ALIEN_MAX_JUGGERNAUT_COUNT,
     ALIEN_RESPAWN_DELAY_MS, ALIEN_SHOOT_DELAY_MS, AUTO_REPAIR_DELAY_MS, AUTO_REPAIR_HP_REGEN_RATE,
-    AUTO_REPAIR_SHIELD_REGEN_RATE, BASE_PLAYER_DAMAGE, BASE_SAFE_ZONE, LASER_SPEED,
+    AUTO_REPAIR_SHIELD_REGEN_RATE, BASE_PLAYER_DAMAGE, BASE_SAFE_ZONE, EMP_COOLDOWN_MS, EMP_RADIUS,
+    EMP_SHIELD_STRIP_RATIO, LASER_SPEED, MAX_GENERATOR_SLOTS, MAX_LASER_SLOTS,
     MICRO_WARP_DASH_COOLDOWN_MS, MICRO_WARP_DASH_DISTANCE, MICRO_WARP_DASH_DURATION_MS,
-    PLAYER_BASE_MOVEMENT_SPEED, PLAYER_SHOOT_DELAY_MS, ROCKET_DEFAULT_COUNT, ROCKET_MAX_CAPACITY,
+    PLAYER_BASE_MOVEMENT_SPEED, PLAYER_BASE_REACTOR_POWER_MW, PLAYER_SHOOT_DELAY_MS,
+    ROCKET_COOLDOWN_MS, ROCKET_DAMAGE, ROCKET_DEFAULT_COUNT, ROCKET_HIT_RADIUS,
+    ROCKET_LIFETIME_SECS, ROCKET_MAX_CAPACITY, ROCKET_SPEED, ROCKET_TURN_RATE_RAD_PER_SEC,
     SHOOTING_RANGE, WORLD_BOUNDS, default_ammo_capacity, default_ammo_quantity,
 };
-use domain::models::{LaserAmmoType, Rect, WorldBounds};
+use domain::equipment::{calculate_equipment_bonuses, can_equip_item};
+use domain::models::{
+    AmmoPackKind, CalculatedStats, InventoryItem, LaserAmmoType, Rect, WeaponArchetype, WorldBounds,
+};
+
+/// Pauses simulation ticks (movement, AI, cooldowns, combat) while Shop/Hangar modals are open.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq, Reflect)]
+#[reflect(Resource)]
+pub struct SimPaused(pub bool);
 
 /// Abstract player input intent populated by `crates/app` or synthetic headless tests.
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Reflect)]
@@ -19,8 +30,13 @@ pub struct PlayerInput {
     pub aim_world_pos: Vec2,
     pub fire_primary: bool,
     pub dash_pressed: bool,
+    pub launch_rockets_pressed: bool,
+    pub emp_pressed: bool,
     #[reflect(ignore)]
     pub selected_ammo: LaserAmmoType,
+    /// Optional debug/test override for active weapon archetype (overrides `PlayerLoadout`).
+    #[reflect(ignore)]
+    pub weapon_archetype_override: Option<WeaponArchetype>,
 }
 
 impl Default for PlayerInput {
@@ -30,8 +46,97 @@ impl Default for PlayerInput {
             aim_world_pos: Vec2::ZERO,
             fire_primary: false,
             dash_pressed: false,
+            launch_rockets_pressed: false,
+            emp_pressed: false,
             selected_ammo: LaserAmmoType::Plasma,
+            weapon_archetype_override: None,
         }
+    }
+}
+
+/// Active player inventory, equipped slots, reactor cores, and derived stats.
+#[derive(Resource, Debug, Clone, PartialEq, Reflect)]
+#[reflect(Resource)]
+pub struct PlayerLoadout {
+    #[reflect(ignore)]
+    pub inventory: Vec<InventoryItem>,
+    pub equipped_lasers: Vec<String>,
+    pub equipped_generators: Vec<String>,
+    pub purchased_reactors: Vec<String>,
+    pub reactor_bonus_mw: f32,
+    #[reflect(ignore)]
+    pub stats: CalculatedStats,
+}
+
+impl Default for PlayerLoadout {
+    fn default() -> Self {
+        let mut loadout = Self {
+            inventory: Vec::new(),
+            equipped_lasers: Vec::new(),
+            equipped_generators: Vec::new(),
+            purchased_reactors: Vec::new(),
+            reactor_bonus_mw: 0.0,
+            stats: CalculatedStats {
+                total_damage_bonus: 0.0,
+                total_shield_bonus: 0.0,
+                total_speed_multiplier: 1.0,
+                ammo_consumption: 1,
+                total_power_draw: 0.0,
+                max_power_capacity: PLAYER_BASE_REACTOR_POWER_MW,
+                dominant_weapon_archetype: WeaponArchetype::Pulse,
+                effective_regen_delay_ms: AUTO_REPAIR_DELAY_MS,
+                thorns_damage_ratio: 0.0,
+            },
+        };
+        loadout.recalculate_stats();
+        loadout
+    }
+}
+
+impl PlayerLoadout {
+    #[must_use]
+    pub fn max_power_capacity(&self) -> f32 {
+        PLAYER_BASE_REACTOR_POWER_MW + self.reactor_bonus_mw
+    }
+
+    pub fn recalculate_stats(&mut self) {
+        self.stats = calculate_equipment_bonuses(
+            &self.inventory,
+            &self.equipped_lasers,
+            &self.equipped_generators,
+            self.max_power_capacity(),
+        );
+        for item in &mut self.inventory {
+            item.equipped = self.equipped_lasers.contains(&item.id)
+                || self.equipped_generators.contains(&item.id);
+        }
+    }
+
+    #[must_use]
+    pub fn owns_item(&self, item_id: &str) -> bool {
+        self.inventory.iter().any(|i| i.id == item_id)
+    }
+
+    #[must_use]
+    pub fn is_equipped(&self, item_id: &str) -> bool {
+        self.equipped_lasers.iter().any(|id| id == item_id)
+            || self.equipped_generators.iter().any(|id| id == item_id)
+    }
+
+    #[must_use]
+    pub fn can_equip_owned(&self, item_id: &str) -> bool {
+        let Some(item) = self.inventory.iter().find(|i| i.id == item_id) else {
+            return false;
+        };
+        can_equip_item(
+            item,
+            &self.inventory,
+            &self.equipped_lasers,
+            &self.equipped_generators,
+            MAX_LASER_SLOTS,
+            MAX_GENERATOR_SLOTS,
+            self.max_power_capacity(),
+        )
     }
 }
 
@@ -124,6 +229,13 @@ impl AmmoStock {
         }
     }
 
+    /// Consumes up to `max_count` rockets and returns the actual count consumed (`0..=max_count`).
+    pub fn consume_rockets_up_to(&mut self, max_count: u32) -> u32 {
+        let taken = self.rockets.min(max_count);
+        self.rockets -= taken;
+        taken
+    }
+
     /// Adds `amount` rounds of `ammo`, clamped to capacity.
     pub fn add(&mut self, ammo: LaserAmmoType, amount: u32) {
         let cap = self.capacity(ammo);
@@ -135,6 +247,50 @@ impl AmmoStock {
             LaserAmmoType::Sab => &mut self.sab,
         };
         *slot = slot.saturating_add(amount).min(cap);
+    }
+
+    /// Adds `amount` homing rockets, clamped to rocket capacity.
+    pub fn add_rockets(&mut self, amount: u32) {
+        self.rockets = self
+            .rockets
+            .saturating_add(amount)
+            .min(self.rockets_capacity);
+    }
+
+    /// Refills X1–X5 laser ammo and homing rockets to maximum capacity.
+    pub fn refill_all(&mut self) {
+        self.plasma = self.plasma_capacity;
+        self.cryo = self.cryo_capacity;
+        self.acid = self.acid_capacity;
+        self.arc = self.arc_capacity;
+        self.sab = self.sab_capacity;
+        self.rockets = self.rockets_capacity;
+    }
+
+    /// Returns `true` if the reserve for `kind` is already at maximum capacity.
+    #[must_use]
+    pub const fn is_pack_full(&self, kind: AmmoPackKind) -> bool {
+        match kind {
+            AmmoPackKind::Plasma => self.plasma >= self.plasma_capacity,
+            AmmoPackKind::Cryo => self.cryo >= self.cryo_capacity,
+            AmmoPackKind::Acid => self.acid >= self.acid_capacity,
+            AmmoPackKind::Arc => self.arc >= self.arc_capacity,
+            AmmoPackKind::Sab => self.sab >= self.sab_capacity,
+            AmmoPackKind::Rockets => self.rockets >= self.rockets_capacity,
+        }
+    }
+
+    /// Returns `(current, capacity)` for `kind`.
+    #[must_use]
+    pub const fn pack_reserves(&self, kind: AmmoPackKind) -> (u32, u32) {
+        match kind {
+            AmmoPackKind::Plasma => (self.plasma, self.plasma_capacity),
+            AmmoPackKind::Cryo => (self.cryo, self.cryo_capacity),
+            AmmoPackKind::Acid => (self.acid, self.acid_capacity),
+            AmmoPackKind::Arc => (self.arc, self.arc_capacity),
+            AmmoPackKind::Sab => (self.sab, self.sab_capacity),
+            AmmoPackKind::Rockets => (self.rockets, self.rockets_capacity),
+        }
     }
 }
 
@@ -158,6 +314,15 @@ pub struct WorldConfig {
     pub alien_damage: f32,
     pub player_shoot_delay_secs: f32,
     pub alien_shoot_delay_secs: f32,
+    pub rocket_cooldown_secs: f32,
+    pub rocket_damage: f32,
+    pub rocket_speed: f32,
+    pub rocket_turn_rate: f32,
+    pub rocket_lifetime_secs: f32,
+    pub rocket_impact_radius: f32,
+    pub emp_cooldown_secs: f32,
+    pub emp_radius: f32,
+    pub emp_strip_ratio: f32,
     pub alien_detection_range: f32,
     pub alien_initial_count: usize,
     pub alien_max_juggernauts: usize,
@@ -186,6 +351,15 @@ impl Default for WorldConfig {
             alien_damage: ALIEN_BASE_DAMAGE,
             player_shoot_delay_secs: PLAYER_SHOOT_DELAY_MS / 1000.0,
             alien_shoot_delay_secs: ALIEN_SHOOT_DELAY_MS / 1000.0,
+            rocket_cooldown_secs: ROCKET_COOLDOWN_MS / 1000.0,
+            rocket_damage: ROCKET_DAMAGE,
+            rocket_speed: ROCKET_SPEED,
+            rocket_turn_rate: ROCKET_TURN_RATE_RAD_PER_SEC,
+            rocket_lifetime_secs: ROCKET_LIFETIME_SECS,
+            rocket_impact_radius: ROCKET_HIT_RADIUS,
+            emp_cooldown_secs: EMP_COOLDOWN_MS / 1000.0,
+            emp_radius: EMP_RADIUS,
+            emp_strip_ratio: EMP_SHIELD_STRIP_RATIO,
             alien_detection_range: ALIEN_DETECTION_RANGE,
             alien_initial_count: ALIEN_INITIAL_COUNT,
             alien_max_juggernauts: ALIEN_MAX_JUGGERNAUT_COUNT,

@@ -12,15 +12,20 @@ use bevy::prelude::*;
 use domain::Vec2d;
 
 pub use components::{
-    AimState, Alien, AlienWander, BaseSafeZone, DashState, FireCooldown, Health, LaserProjectile,
-    LastHitTime, Player, Position2D, Shield,
+    AbilityCooldowns, AimState, Alien, AlienWander, BaseSafeZone, DashState, FireCooldown, Health,
+    HomingRocket, LaserProjectile, LastHitTime, Player, Position2D, Shield, SniperTelegraph,
+    StatusEffects,
 };
 pub use messages::{
-    AlienDestroyedMessage, AlienHitMessage, PlayerDashMessage, PlayerHitMessage, PlayerShotMessage,
+    AlienDestroyedMessage, AlienHitMessage, ChainLightningMessage, DevCommandMessage,
+    EmpBurstMessage, MortarExplodedMessage, PlayerDashMessage, PlayerHitMessage, PlayerShotMessage,
+    PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage, RailgunFiredMessage,
+    RocketExplodedMessage, ShieldDrainMessage, ThornsArcMessage, ToggleEquipMessage,
+    UpgradeItemMessage,
 };
 pub use resources::{
-    AmmoStock, NextAlienId, PendingAlienRespawns, PlayerInput, PlayerProgression, SimRng,
-    SimTickCounter, WorldConfig,
+    AmmoStock, NextAlienId, PendingAlienRespawns, PlayerInput, PlayerLoadout, PlayerProgression,
+    SimPaused, SimRng, SimTickCounter, WorldConfig,
 };
 pub use systems::SimSet;
 
@@ -33,7 +38,9 @@ pub struct SimPlugin;
 impl Plugin for SimPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Time::<Fixed>::from_hz(SIM_FIXED_HZ))
+            .init_resource::<SimPaused>()
             .init_resource::<PlayerInput>()
+            .init_resource::<PlayerLoadout>()
             .init_resource::<PlayerProgression>()
             .init_resource::<AmmoStock>()
             .init_resource::<WorldConfig>()
@@ -51,10 +58,16 @@ impl Plugin for SimPlugin {
             .register_type::<Shield>()
             .register_type::<LastHitTime>()
             .register_type::<DashState>()
+            .register_type::<AbilityCooldowns>()
             .register_type::<FireCooldown>()
             .register_type::<LaserProjectile>()
+            .register_type::<HomingRocket>()
+            .register_type::<StatusEffects>()
+            .register_type::<SniperTelegraph>()
             .register_type::<AlienWander>()
+            .register_type::<SimPaused>()
             .register_type::<PlayerInput>()
+            .register_type::<PlayerLoadout>()
             .register_type::<PlayerProgression>()
             .register_type::<AmmoStock>()
             .register_type::<WorldConfig>()
@@ -68,6 +81,19 @@ impl Plugin for SimPlugin {
             .add_message::<AlienDestroyedMessage>()
             .add_message::<PlayerHitMessage>()
             .add_message::<PlayerDashMessage>()
+            .add_message::<RocketExplodedMessage>()
+            .add_message::<EmpBurstMessage>()
+            .add_message::<RailgunFiredMessage>()
+            .add_message::<MortarExplodedMessage>()
+            .add_message::<ChainLightningMessage>()
+            .add_message::<ShieldDrainMessage>()
+            .add_message::<ThornsArcMessage>()
+            .add_message::<PurchaseItemMessage>()
+            .add_message::<PurchaseReactorMessage>()
+            .add_message::<PurchaseAmmoPackMessage>()
+            .add_message::<ToggleEquipMessage>()
+            .add_message::<UpgradeItemMessage>()
+            .add_message::<DevCommandMessage>()
             // Explicit deterministic system set chain in FixedUpdate
             .configure_sets(
                 FixedUpdate,
@@ -88,19 +114,47 @@ impl Plugin for SimPlugin {
             .add_systems(
                 FixedUpdate,
                 (
-                    systems::increment_sim_tick.in_set(SimSet::Input),
-                    systems::player_movement_and_dash_system.in_set(SimSet::Movement),
-                    systems::player_aiming_system.in_set(SimSet::Aiming),
-                    systems::player_weapons_system.in_set(SimSet::Weapons),
-                    systems::step_projectiles_system.in_set(SimSet::Projectiles),
-                    systems::alien_ai_system.in_set(SimSet::Ai),
-                    systems::alien_destruction_system.in_set(SimSet::Combat),
-                    systems::player_auto_repair_system.in_set(SimSet::Repair),
+                    (
+                        systems::process_economy_and_loadout_system,
+                        systems::increment_sim_tick.run_if(systems::sim_is_playing),
+                    )
+                        .chain()
+                        .in_set(SimSet::Input),
+                    systems::player_movement_and_dash_system
+                        .run_if(systems::sim_is_playing)
+                        .in_set(SimSet::Movement),
+                    systems::player_aiming_system
+                        .run_if(systems::sim_is_playing)
+                        .in_set(SimSet::Aiming),
+                    systems::player_weapons_and_abilities_system
+                        .run_if(systems::sim_is_playing)
+                        .in_set(SimSet::Weapons),
+                    (
+                        systems::step_projectiles_system,
+                        systems::step_homing_rockets_system,
+                    )
+                        .chain()
+                        .run_if(systems::sim_is_playing)
+                        .in_set(SimSet::Projectiles),
+                    (
+                        systems::tick_status_effects_system,
+                        systems::alien_ai_system,
+                    )
+                        .chain()
+                        .run_if(systems::sim_is_playing)
+                        .in_set(SimSet::Ai),
+                    systems::alien_destruction_system
+                        .run_if(systems::sim_is_playing)
+                        .in_set(SimSet::Combat),
+                    systems::player_auto_repair_system
+                        .run_if(systems::sim_is_playing)
+                        .in_set(SimSet::Repair),
                     (
                         systems::alien_respawn_system,
                         systems::sync_position_to_transform_system,
                     )
                         .chain()
+                        .run_if(systems::sim_is_playing)
                         .in_set(SimSet::Cleanup),
                 ),
             );

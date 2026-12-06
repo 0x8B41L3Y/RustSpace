@@ -31,7 +31,8 @@ This repository is a clean, high-performance **Rust + Bevy 0.20.1** port of a pr
    - Must remain 100% runnable headless inside `cargo test -p sim`, including multi-frame simulation tests with synthetic input (`ButtonInput<KeyCode>`, pointer aim) and Bevy 0.20 schedule randomization enabled.
 3. **`crates/app` (thin binary shell):**
    - Depends on `domain`, `sim`, and `bevy = "0.20.1"` (with `bevy_remote` enabled, and `dev` feature enabling `bevy/dynamic_linking`).
-   - Responsible ONLY for windowing, cameras, sprites, 2D materials/bloom, particle visuals, audio, UI overlays, and mapping raw OS input into `sim` intents.
+   - Responsible ONLY for windowing, cameras, procedural 2D vector meshes, 2D materials/HDR bloom, particle visuals, audio, UI overlays, and mapping raw OS input into `sim` intents.
+   - **Procedural-Only Visual Policy:** This project uses **100% procedural 2D vector meshes (`Mesh2d` + HDR `ColorMaterial`) and `Gizmos` with HDR Bloom**—do NOT load external raster sprite PNGs.
    - Keep gameplay logic out of `crates/app`.
 
 ## 5. Mandatory Verification Gate
