@@ -113,6 +113,18 @@ impl UiButtonStyle {
     }
 
     #[must_use]
+    pub(super) const fn danger() -> Self {
+        Self {
+            normal_bg: Color::srgba(0.24, 0.08, 0.10, 0.95),
+            hover_bg: Color::srgba(0.38, 0.12, 0.14, 0.98),
+            pressed_bg: Color::srgba(0.55, 0.16, 0.18, 1.0),
+            normal_border: FLASH_RED,
+            hover_border: Color::srgba(1.0, 0.48, 0.50, 1.0),
+            disabled: false,
+        }
+    }
+
+    #[must_use]
     pub(super) fn ammo_slot(accent: Color, selected: bool) -> Self {
         Self {
             normal_bg: if selected { BTN_ACTIVE } else { BTN_NORMAL },

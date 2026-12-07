@@ -7,7 +7,7 @@ use domain::config::laser_ammo_stats;
 use domain::sector::sector_definition;
 use sim::{LootCollectedMessage, PlayerDestroyedMessage, SectorChangedMessage};
 
-use super::theme::{FLASH_AMBER, FLASH_GREEN, FLASH_RED, PANEL_BG};
+use super::theme::{FLASH_AMBER, FLASH_CYAN, FLASH_GREEN, FLASH_RED, PANEL_BG};
 
 const MAX_VISIBLE_TOASTS: usize = 4;
 const TOAST_FADE_IN_SECS: f32 = 0.16;
@@ -16,8 +16,9 @@ const TOAST_FADE_OUT_SECS: f32 = 0.28;
 const TOAST_TOTAL_SECS: f32 = TOAST_FADE_IN_SECS + TOAST_HOLD_SECS + TOAST_FADE_OUT_SECS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ToastKind {
+pub(crate) enum ToastKind {
     Success,
+    Info,
     Warning,
     Error,
 }
@@ -26,6 +27,7 @@ impl ToastKind {
     const fn accent_color(self) -> Color {
         match self {
             Self::Success => FLASH_GREEN,
+            Self::Info => FLASH_CYAN,
             Self::Warning => FLASH_AMBER,
             Self::Error => FLASH_RED,
         }
@@ -34,7 +36,7 @@ impl ToastKind {
 
 /// Buffered Bevy 0.20.1 message to enqueue a sci-fi toast notification pill.
 #[derive(Message, Debug, Clone)]
-pub(super) struct UiToastMessage {
+pub(crate) struct UiToastMessage {
     pub kind: ToastKind,
     pub text: String,
 }

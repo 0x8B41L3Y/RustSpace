@@ -1,4 +1,5 @@
 /target
 legacy/
+saves/
 .DS_Store
 *.swp

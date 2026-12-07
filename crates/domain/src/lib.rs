@@ -14,6 +14,7 @@ pub mod movement;
 pub mod progression;
 pub mod projectile;
 pub mod repair;
+pub mod save;
 pub mod sector;
 pub mod settings;
 pub mod spawn;

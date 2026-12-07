@@ -1,0 +1,546 @@
+//! Pure save file format, deterministic FNV-1a checksum, and strict corruption/schema validator.
+//!
+//! Zero `bevy` dependencies. Safe to call on untrusted or user-imported JSON files.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::{MAX_UPGRADE_TIER, item_catalog, reactor_core_catalog};
+use crate::equipment::{calculate_equipment_bonuses, trim_loadout_for_hull};
+use crate::models::{InventoryItem, Position};
+use crate::movement::clamp_to_world_bounds;
+use crate::progression::{
+    MAX_SHIP_UPGRADE_TIER, ShipHullId, ShipSystemUpgrades, calculate_hull_and_perk_stats,
+    ship_hull_def,
+};
+use crate::sector::{SectorId, sector_definition};
+
+/// Current save file schema version.
+pub const SAVE_FORMAT_VERSION: u32 = 1;
+
+/// Maximum accepted raw JSON size (1 MiB) to guard against oversized/corrupt inputs.
+pub const MAX_SAVE_JSON_BYTES: usize = 1024 * 1024;
+
+const FNV1A_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV1A_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+/// Versioned, checksum-protected save file envelope written to disk.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SaveFileEnvelope {
+    pub version: u32,
+    pub checksum: u64,
+    pub saved_at_unix: u64,
+    pub data: SaveData,
+}
+
+/// Complete persistent game state snapshot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SaveData {
+    pub sector: SectorId,
+    pub player_pos: Position,
+    pub player_hp: f32,
+    pub player_shield: f32,
+    pub xp: u32,
+    pub credits: u32,
+    pub scrap: u32,
+    pub aliens_defeated: u32,
+    pub active_hull: ShipHullId,
+    pub owned_hulls: Vec<ShipHullId>,
+    pub inventory: Vec<InventoryItem>,
+    pub equipped_lasers: Vec<String>,
+    pub equipped_generators: Vec<String>,
+    pub purchased_reactors: Vec<String>,
+    pub system_upgrades: ShipSystemUpgrades,
+    pub ammo_plasma: u32,
+    pub ammo_cryo: u32,
+    pub ammo_acid: u32,
+    pub ammo_arc: u32,
+    pub ammo_sab: u32,
+    pub ammo_rockets: u32,
+}
+
+/// Strict validation error returned when decoding or verifying a save file fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveValidationError {
+    MalformedJson(String),
+    UnsupportedVersion { found: u32, expected: u32 },
+    ChecksumMismatch,
+    NonFiniteOrNegativeStat(&'static str),
+    UnknownItemId(String),
+    UnknownReactorId(String),
+    InvalidUpgradeTier { item_or_system: String, tier: u8 },
+    ActiveHullNotOwned,
+    EquippedItemNotInInventory(String),
+}
+
+impl fmt::Display for SaveValidationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MalformedJson(reason) => write!(f, "Malformed JSON: {reason}"),
+            Self::UnsupportedVersion { found, expected } => {
+                write!(f, "Unsupported save version {found} (expected {expected})")
+            }
+            Self::ChecksumMismatch => write!(f, "Checksum mismatch (file corrupted or tampered)"),
+            Self::NonFiniteOrNegativeStat(field) => {
+                write!(f, "Invalid non-finite or negative stat: {field}")
+            }
+            Self::UnknownItemId(id) => write!(f, "Unknown equipment item ID: {id}"),
+            Self::UnknownReactorId(id) => write!(f, "Unknown reactor core ID: {id}"),
+            Self::InvalidUpgradeTier {
+                item_or_system,
+                tier,
+            } => write!(f, "Invalid upgrade tier {tier} for {item_or_system}"),
+            Self::ActiveHullNotOwned => write!(f, "Active ship hull is not in owned hulls list"),
+            Self::EquippedItemNotInInventory(id) => {
+                write!(f, "Equipped item '{id}' is missing from inventory")
+            }
+        }
+    }
+}
+
+impl std::error::Error for SaveValidationError {}
+
+/// Deterministic 64-bit FNV-1a hash over raw bytes.
+#[must_use]
+pub fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash = FNV1A_OFFSET_BASIS;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(FNV1A_PRIME);
+    }
+    hash
+}
+
+/// Computes the canonical checksum for a [`SaveData`] payload.
+fn compute_save_checksum(data: &SaveData) -> Result<u64, String> {
+    let canonical = serde_json::to_vec(data).map_err(|e| e.to_string())?;
+    Ok(fnv1a_64(&canonical))
+}
+
+/// Serializes `data` into a checksum-protected, pretty-printed [`SaveFileEnvelope`] JSON string.
+pub fn encode_save(data: &SaveData, saved_at_unix: u64) -> Result<String, String> {
+    let checksum = compute_save_checksum(data)?;
+    let envelope = SaveFileEnvelope {
+        version: SAVE_FORMAT_VERSION,
+        checksum,
+        saved_at_unix,
+        data: data.clone(),
+    };
+    serde_json::to_string_pretty(&envelope).map_err(|e| e.to_string())
+}
+
+/// Parses, checksum-verifies, validates, and normalizes a raw save JSON string.
+pub fn decode_and_validate_save(raw_json: &str) -> Result<SaveData, SaveValidationError> {
+    if raw_json.trim().is_empty() {
+        return Err(SaveValidationError::MalformedJson(
+            "empty save file".to_string(),
+        ));
+    }
+    if raw_json.len() > MAX_SAVE_JSON_BYTES {
+        return Err(SaveValidationError::MalformedJson(format!(
+            "save file exceeds {} byte limit",
+            MAX_SAVE_JSON_BYTES
+        )));
+    }
+
+    let envelope: SaveFileEnvelope = serde_json::from_str(raw_json)
+        .map_err(|err| SaveValidationError::MalformedJson(err.to_string()))?;
+
+    if envelope.version != SAVE_FORMAT_VERSION {
+        return Err(SaveValidationError::UnsupportedVersion {
+            found: envelope.version,
+            expected: SAVE_FORMAT_VERSION,
+        });
+    }
+
+    let expected_checksum =
+        compute_save_checksum(&envelope.data).map_err(SaveValidationError::MalformedJson)?;
+    if envelope.checksum != expected_checksum {
+        return Err(SaveValidationError::ChecksumMismatch);
+    }
+
+    validate_and_normalize_save_data(envelope.data)
+}
+
+fn check_non_negative_finite(val: f32, field: &'static str) -> Result<(), SaveValidationError> {
+    if !val.is_finite() || val < 0.0 {
+        return Err(SaveValidationError::NonFiniteOrNegativeStat(field));
+    }
+    Ok(())
+}
+
+/// Validates every invariant on a [`SaveData`] payload and normalizes/clamps coordinates & loadout.
+pub fn validate_and_normalize_save_data(
+    mut data: SaveData,
+) -> Result<SaveData, SaveValidationError> {
+    // 1. Validate floats are finite and non-negative
+    check_non_negative_finite(data.player_hp, "player_hp")?;
+    check_non_negative_finite(data.player_shield, "player_shield")?;
+    check_non_negative_finite(data.player_pos.x, "player_pos.x")?;
+    check_non_negative_finite(data.player_pos.y, "player_pos.y")?;
+
+    // 2. Validate catalog item IDs, item tiers, and item stats
+    let catalog = item_catalog();
+    for item in &data.inventory {
+        if !catalog.iter().any(|c| c.id == item.id) {
+            return Err(SaveValidationError::UnknownItemId(item.id.clone()));
+        }
+        if item.tier < 1 || item.tier > MAX_UPGRADE_TIER {
+            return Err(SaveValidationError::InvalidUpgradeTier {
+                item_or_system: item.id.clone(),
+                tier: item.tier,
+            });
+        }
+        check_non_negative_finite(item.stats.power_draw, "item.stats.power_draw")?;
+        if let Some(dmg) = item.stats.damage {
+            check_non_negative_finite(dmg, "item.stats.damage")?;
+        }
+        if let Some(shield) = item.stats.shield {
+            check_non_negative_finite(shield, "item.stats.shield")?;
+        }
+        if let Some(speed) = item.stats.speed_bonus {
+            check_non_negative_finite(speed, "item.stats.speed_bonus")?;
+        }
+        if let Some(regen_red) = item.stats.regen_delay_reduction_ms {
+            check_non_negative_finite(regen_red, "item.stats.regen_delay_reduction_ms")?;
+        }
+        if let Some(thorns) = item.stats.thorns_ratio {
+            check_non_negative_finite(thorns, "item.stats.thorns_ratio")?;
+        }
+    }
+
+    // 3. Validate purchased reactor core IDs
+    let reactors = reactor_core_catalog();
+    for reactor_id in &data.purchased_reactors {
+        if !reactors.iter().any(|r| r.id == *reactor_id) {
+            return Err(SaveValidationError::UnknownReactorId(reactor_id.clone()));
+        }
+    }
+
+    // 4. Validate permanent system upgrade tiers (0..=4)
+    let system_tiers = [
+        ("munitions_bay", data.system_upgrades.munitions_bay),
+        ("missile_silo", data.system_upgrades.missile_silo),
+        ("tractor_beam", data.system_upgrades.tractor_beam),
+        ("nanite_repair", data.system_upgrades.nanite_repair),
+        ("hull_plating", data.system_upgrades.hull_plating),
+    ];
+    for (name, tier) in system_tiers {
+        if tier > MAX_SHIP_UPGRADE_TIER {
+            return Err(SaveValidationError::InvalidUpgradeTier {
+                item_or_system: name.to_string(),
+                tier,
+            });
+        }
+    }
+
+    // 5. Validate hull ownership
+    if !data.owned_hulls.contains(&data.active_hull) {
+        return Err(SaveValidationError::ActiveHullNotOwned);
+    }
+
+    // 6. Validate every equipped laser/generator exists in inventory
+    for id in data
+        .equipped_lasers
+        .iter()
+        .chain(data.equipped_generators.iter())
+    {
+        if !data.inventory.iter().any(|item| item.id == *id) {
+            return Err(SaveValidationError::EquippedItemNotInInventory(id.clone()));
+        }
+    }
+
+    // 7. Normalize: clamp player_pos to sector bounds, deduplicate reactors/hulls, trim loadout
+    let sector_def = sector_definition(data.sector);
+    data.player_pos = clamp_to_world_bounds(data.player_pos, sector_def.world_bounds);
+
+    let mut unique_hulls = Vec::with_capacity(data.owned_hulls.len());
+    for hull in data.owned_hulls {
+        if !unique_hulls.contains(&hull) {
+            unique_hulls.push(hull);
+        }
+    }
+    data.owned_hulls = unique_hulls;
+
+    let mut unique_reactors = Vec::with_capacity(data.purchased_reactors.len());
+    let mut reactor_bonus_mw = 0.0_f32;
+    for reactor_id in data.purchased_reactors {
+        if !unique_reactors.contains(&reactor_id) {
+            if let Some(core) = reactors.iter().find(|r| r.id == reactor_id) {
+                reactor_bonus_mw += core.bonus_mw;
+            }
+            unique_reactors.push(reactor_id);
+        }
+    }
+    data.purchased_reactors = unique_reactors;
+
+    let hull_def = ship_hull_def(data.active_hull);
+    let max_power_mw = hull_def.base_reactor_mw + reactor_bonus_mw;
+    trim_loadout_for_hull(
+        &data.inventory,
+        &mut data.equipped_lasers,
+        &mut data.equipped_generators,
+        hull_def.laser_slots,
+        hull_def.generator_slots,
+        max_power_mw,
+    );
+
+    for item in &mut data.inventory {
+        item.equipped =
+            data.equipped_lasers.contains(&item.id) || data.equipped_generators.contains(&item.id);
+    }
+
+    let hull_stats = calculate_hull_and_perk_stats(data.active_hull, &data.system_upgrades);
+    let eq_stats = calculate_equipment_bonuses(
+        &data.inventory,
+        &data.equipped_lasers,
+        &data.equipped_generators,
+        max_power_mw,
+    );
+    data.player_hp = data.player_hp.min(hull_stats.max_hp);
+    data.player_shield = data
+        .player_shield
+        .min(hull_stats.base_shield + eq_stats.total_shield_bonus);
+
+    Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::PLAYER_SPAWN_POSITION;
+
+    fn sample_save_data() -> SaveData {
+        let catalog = item_catalog();
+        let laser = InventoryItem::from(catalog.iter().find(|i| i.id == "las_1").unwrap().clone());
+        let shield = InventoryItem::from(catalog.iter().find(|i| i.id == "shd_1").unwrap().clone());
+
+        SaveData {
+            sector: SectorId::AmberBelt,
+            player_pos: Position::new(1_500.0, 2_200.0),
+            player_hp: 18_500.0,
+            player_shield: 9_200.0,
+            xp: 12_340,
+            credits: 85_000,
+            scrap: 140,
+            aliens_defeated: 42,
+            active_hull: ShipHullId::Bastion,
+            owned_hulls: vec![ShipHullId::DartMk1, ShipHullId::Bastion],
+            inventory: vec![laser, shield],
+            equipped_lasers: vec!["las_1".to_string()],
+            equipped_generators: vec!["shd_1".to_string()],
+            purchased_reactors: vec!["reactor_1".to_string()],
+            system_upgrades: ShipSystemUpgrades {
+                munitions_bay: 2,
+                missile_silo: 1,
+                tractor_beam: 3,
+                nanite_repair: 1,
+                hull_plating: 2,
+            },
+            ammo_plasma: 1_800,
+            ammo_cryo: 120,
+            ammo_acid: 60,
+            ammo_arc: 25,
+            ammo_sab: 900,
+            ammo_rockets: 45,
+        }
+    }
+
+    #[test]
+    fn encode_decode_round_trip_succeeds() {
+        let mut original = sample_save_data();
+        // Ensure equipped flags match normalized form
+        for item in &mut original.inventory {
+            item.equipped = true;
+        }
+        let encoded = encode_save(&original, 1_700_000_000).expect("encode must succeed");
+        let decoded = decode_and_validate_save(&encoded).expect("decode must succeed");
+        assert_eq!(decoded, original);
+    }
+
+    #[test]
+    fn rejects_empty_and_truncated_json() {
+        assert!(matches!(
+            decode_and_validate_save(""),
+            Err(SaveValidationError::MalformedJson(_))
+        ));
+        assert!(matches!(
+            decode_and_validate_save("   \n\t "),
+            Err(SaveValidationError::MalformedJson(_))
+        ));
+
+        let encoded = encode_save(&sample_save_data(), 100).unwrap();
+        let truncated = &encoded[..encoded.len() / 2];
+        assert!(matches!(
+            decode_and_validate_save(truncated),
+            Err(SaveValidationError::MalformedJson(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_tampered_credits_via_checksum_mismatch() {
+        let encoded = encode_save(&sample_save_data(), 100).unwrap();
+        let tampered = encoded.replace("85000", "999999");
+        assert_ne!(encoded, tampered);
+        assert_eq!(
+            decode_and_validate_save(&tampered),
+            Err(SaveValidationError::ChecksumMismatch)
+        );
+    }
+
+    #[test]
+    fn rejects_unsupported_version() {
+        let data = sample_save_data();
+        let envelope = SaveFileEnvelope {
+            version: SAVE_FORMAT_VERSION + 1,
+            checksum: compute_save_checksum(&data).unwrap(),
+            saved_at_unix: 100,
+            data,
+        };
+        let raw = serde_json::to_string_pretty(&envelope).unwrap();
+        assert_eq!(
+            decode_and_validate_save(&raw),
+            Err(SaveValidationError::UnsupportedVersion {
+                found: SAVE_FORMAT_VERSION + 1,
+                expected: SAVE_FORMAT_VERSION,
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_nan_and_negative_stats() {
+        let mut nan_data = sample_save_data();
+        nan_data.player_hp = f32::NAN;
+        assert_eq!(
+            validate_and_normalize_save_data(nan_data),
+            Err(SaveValidationError::NonFiniteOrNegativeStat("player_hp"))
+        );
+
+        let mut neg_data = sample_save_data();
+        neg_data.player_shield = -10.0;
+        let encoded = encode_save(&neg_data, 100).unwrap();
+        assert_eq!(
+            decode_and_validate_save(&encoded),
+            Err(SaveValidationError::NonFiniteOrNegativeStat(
+                "player_shield"
+            ))
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_item_and_reactor_ids() {
+        let mut bad_item = sample_save_data();
+        bad_item.inventory[0].id = "las_999_fake".to_string();
+        bad_item.equipped_lasers = vec!["las_999_fake".to_string()];
+        let encoded = encode_save(&bad_item, 100).unwrap();
+        assert_eq!(
+            decode_and_validate_save(&encoded),
+            Err(SaveValidationError::UnknownItemId(
+                "las_999_fake".to_string()
+            ))
+        );
+
+        let mut bad_reactor = sample_save_data();
+        bad_reactor
+            .purchased_reactors
+            .push("reactor_illegal".to_string());
+        let encoded = encode_save(&bad_reactor, 100).unwrap();
+        assert_eq!(
+            decode_and_validate_save(&encoded),
+            Err(SaveValidationError::UnknownReactorId(
+                "reactor_illegal".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn rejects_unowned_active_hull_and_unowned_equipped_item() {
+        let mut unowned_hull = sample_save_data();
+        unowned_hull.active_hull = ShipHullId::AegisTitan;
+        let encoded = encode_save(&unowned_hull, 100).unwrap();
+        assert_eq!(
+            decode_and_validate_save(&encoded),
+            Err(SaveValidationError::ActiveHullNotOwned)
+        );
+
+        let mut missing_eq = sample_save_data();
+        missing_eq.equipped_lasers.push("las_9".to_string());
+        let encoded = encode_save(&missing_eq, 100).unwrap();
+        assert_eq!(
+            decode_and_validate_save(&encoded),
+            Err(SaveValidationError::EquippedItemNotInInventory(
+                "las_9".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn rejects_out_of_range_upgrade_tiers() {
+        let mut bad_item_tier = sample_save_data();
+        bad_item_tier.inventory[0].tier = MAX_UPGRADE_TIER + 1;
+        let encoded = encode_save(&bad_item_tier, 100).unwrap();
+        assert_eq!(
+            decode_and_validate_save(&encoded),
+            Err(SaveValidationError::InvalidUpgradeTier {
+                item_or_system: "las_1".to_string(),
+                tier: MAX_UPGRADE_TIER + 1,
+            })
+        );
+
+        let mut bad_sys_tier = sample_save_data();
+        bad_sys_tier.system_upgrades.tractor_beam = MAX_SHIP_UPGRADE_TIER + 1;
+        let encoded = encode_save(&bad_sys_tier, 100).unwrap();
+        assert_eq!(
+            decode_and_validate_save(&encoded),
+            Err(SaveValidationError::InvalidUpgradeTier {
+                item_or_system: "tractor_beam".to_string(),
+                tier: MAX_SHIP_UPGRADE_TIER + 1,
+            })
+        );
+    }
+
+    #[test]
+    fn normalizes_out_of_bounds_position_and_overflow_loadout() {
+        let catalog = item_catalog();
+        let all_lasers: Vec<InventoryItem> = catalog
+            .iter()
+            .filter(|i| i.id.starts_with("las_"))
+            .cloned()
+            .map(InventoryItem::from)
+            .collect();
+        let laser_ids: Vec<String> = all_lasers.iter().map(|i| i.id.clone()).collect();
+
+        let data = SaveData {
+            sector: SectorId::FrontierBay,
+            player_pos: Position::new(99_999.0, 99_999.0),
+            player_hp: 999_999.0,
+            player_shield: 999_999.0,
+            xp: 0,
+            credits: 0,
+            scrap: 0,
+            aliens_defeated: 0,
+            active_hull: ShipHullId::DartMk1,
+            owned_hulls: vec![ShipHullId::DartMk1],
+            inventory: all_lasers,
+            equipped_lasers: laser_ids,
+            equipped_generators: vec![],
+            purchased_reactors: vec![],
+            system_upgrades: ShipSystemUpgrades::default(),
+            ammo_plasma: 500,
+            ammo_cryo: 0,
+            ammo_acid: 0,
+            ammo_arc: 0,
+            ammo_sab: 0,
+            ammo_rockets: 10,
+        };
+
+        let encoded = encode_save(&data, 123).unwrap();
+        let decoded = decode_and_validate_save(&encoded).unwrap();
+        let bounds = sector_definition(SectorId::FrontierBay).world_bounds;
+        assert!(bounds.contains(decoded.player_pos));
+        assert!(decoded.equipped_lasers.len() <= ship_hull_def(ShipHullId::DartMk1).laser_slots);
+        assert!(decoded.player_hp <= ship_hull_def(ShipHullId::DartMk1).base_hp);
+        assert_ne!(decoded.player_pos, PLAYER_SPAWN_POSITION);
+    }
+}

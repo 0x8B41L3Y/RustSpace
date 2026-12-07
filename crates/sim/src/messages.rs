@@ -4,6 +4,7 @@ use bevy::prelude::*;
 use domain::loot::{LootKind, LootReward};
 use domain::models::{AlienType, AmmoPackKind, LaserAmmoType};
 use domain::progression::{ShipHullId, ShipUpgradeKind};
+use domain::save::SaveData;
 use domain::sector::SectorId;
 
 /// Emitted whenever the player fires a primary laser shot.
@@ -198,3 +199,13 @@ pub struct PurchaseSystemUpgradeMessage {
 pub struct ShipHullChangedMessage {
     pub hull: ShipHullId,
 }
+
+/// Request to restore the entire simulation state from a validated [`SaveData`] snapshot.
+#[derive(Message, Debug, Clone, PartialEq)]
+pub struct LoadSaveDataMessage {
+    pub data: SaveData,
+}
+
+/// Request to reset all progression, loadout, ammo, and sector state back to a fresh start.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResetProgressMessage;

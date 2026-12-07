@@ -6,6 +6,7 @@ pub mod economy;
 pub mod npc_roles;
 pub mod player;
 pub mod projectiles;
+pub mod save_load;
 pub mod sectors;
 pub mod weapons;
 
@@ -20,6 +21,7 @@ pub use player::{
     player_aiming_system, player_auto_repair_system, player_movement_and_dash_system,
 };
 pub use projectiles::{step_homing_rockets_system, step_projectiles_system};
+pub use save_load::{extract_save_data, extract_save_data_from_world, save_load_system};
 pub use sectors::{jump_gate_system, step_loot_and_tractor_system};
 pub use weapons::player_weapons_and_abilities_system;
 

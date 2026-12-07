@@ -5,6 +5,7 @@
 
 mod backdrop;
 mod meshes;
+mod save_io;
 mod settings;
 mod ui;
 
@@ -153,6 +154,7 @@ fn main() {
             DisplaySettingsPlugin {
                 initial: initial_settings,
             },
+            save_io::SavePersistencePlugin,
             GameUiPlugin,
         ))
         .add_systems(

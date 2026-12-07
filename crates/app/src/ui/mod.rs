@@ -8,7 +8,7 @@ mod minimap;
 mod settings_modal;
 mod shop;
 mod theme;
-mod toast;
+pub(crate) mod toast;
 
 use bevy::ecs::system::SystemParam;
 use bevy::picking::events::PointerClick;
@@ -33,6 +33,7 @@ use sim::{
     UpgradeItemMessage,
 };
 
+use crate::save_io::{SaveRuntimeState, SaveUiCommand, list_save_files};
 use crate::settings::AppSettings;
 
 use theme::{
@@ -66,10 +67,18 @@ pub enum ShopTab {
     Ammo,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    Display,
+    SaveData,
+}
+
 #[derive(Resource, Default)]
 pub struct UiState {
     pub active_modal: ActiveModal,
     pub shop_tab: ShopTab,
+    pub settings_tab: SettingsTab,
     pub show_controls: bool,
     pub show_dev_bar: bool,
     pub modal_dirty: bool,
@@ -100,6 +109,12 @@ pub(super) enum UiAction {
     SetScreenShake(bool),
     SetShowFpsOverlay(bool),
     ResetSettings,
+    SelectSettingsTab(SettingsTab),
+    SaveNow,
+    ExportSave,
+    RefreshSaveList,
+    ImportSaveFile(String),
+    ResetProgressClick,
     Dev(DevCommandMessage),
 }
 
@@ -184,11 +199,13 @@ pub(super) fn spawn_small_button(parent: &mut ChildSpawnerCommands, label: &str,
 fn handle_ui_hotkeys(
     keys: Res<ButtonInput<KeyCode>>,
     mut ui_state: ResMut<UiState>,
+    mut save_state: ResMut<SaveRuntimeState>,
     mut controls_q: Query<&mut Node, (With<hud::ControlsPanel>, Without<dev_bar::DevBarPanel>)>,
     mut dev_q: Query<&mut Node, (With<dev_bar::DevBarPanel>, Without<hud::ControlsPanel>)>,
 ) {
     if keys.just_pressed(KeyCode::Escape) && ui_state.active_modal != ActiveModal::None {
         ui_state.active_modal = ActiveModal::None;
+        save_state.reset_confirm_armed = false;
         ui_state.modal_dirty = true;
     }
 
@@ -214,8 +231,10 @@ fn handle_ui_hotkeys(
         ui_state.active_modal = if ui_state.active_modal == ActiveModal::Settings {
             ActiveModal::None
         } else {
+            save_state.cached_save_files = list_save_files();
             ActiveModal::Settings
         };
+        save_state.reset_confirm_armed = false;
         ui_state.modal_dirty = true;
     }
 
@@ -250,6 +269,7 @@ struct UiActionMessages<'w> {
     toggle_equip: MessageWriter<'w, ToggleEquipMessage>,
     upgrade_item: MessageWriter<'w, UpgradeItemMessage>,
     dev_cmd: MessageWriter<'w, DevCommandMessage>,
+    save_cmd: MessageWriter<'w, SaveUiCommand>,
     toasts: MessageWriter<'w, UiToastMessage>,
 }
 
@@ -259,6 +279,7 @@ fn handle_ui_button_clicks(
     mut commands: Commands,
     mut ui_state: ResMut<UiState>,
     mut settings: ResMut<AppSettings>,
+    mut save_state: ResMut<SaveRuntimeState>,
     mut player_input: ResMut<PlayerInput>,
     progression: Res<PlayerProgression>,
     loadout: Res<PlayerLoadout>,
@@ -294,13 +315,16 @@ fn handle_ui_button_clicks(
             ui_state.active_modal = if ui_state.active_modal == ActiveModal::Settings {
                 ActiveModal::None
             } else {
+                save_state.cached_save_files = list_save_files();
                 ActiveModal::Settings
             };
+            save_state.reset_confirm_armed = false;
             ui_state.modal_dirty = true;
             FLASH_CYAN
         }
         UiAction::CloseModal => {
             ui_state.active_modal = ActiveModal::None;
+            save_state.reset_confirm_armed = false;
             ui_state.modal_dirty = true;
             FLASH_CYAN
         }
@@ -588,6 +612,42 @@ fn handle_ui_button_clicks(
             });
             FLASH_AMBER
         }
+        UiAction::SelectSettingsTab(tab) => {
+            ui_state.settings_tab = *tab;
+            save_state.reset_confirm_armed = false;
+            if *tab == SettingsTab::SaveData {
+                save_state.cached_save_files = list_save_files();
+            }
+            ui_state.modal_dirty = true;
+            FLASH_CYAN
+        }
+        UiAction::SaveNow => {
+            msgs.save_cmd.write(SaveUiCommand::SaveNow);
+            FLASH_GREEN
+        }
+        UiAction::ExportSave => {
+            msgs.save_cmd.write(SaveUiCommand::ExportSave);
+            FLASH_CYAN
+        }
+        UiAction::RefreshSaveList => {
+            msgs.save_cmd.write(SaveUiCommand::RefreshList);
+            FLASH_CYAN
+        }
+        UiAction::ImportSaveFile(filename) => {
+            msgs.save_cmd
+                .write(SaveUiCommand::ImportFile(filename.clone()));
+            FLASH_CYAN
+        }
+        UiAction::ResetProgressClick => {
+            if !save_state.reset_confirm_armed {
+                save_state.reset_confirm_armed = true;
+                ui_state.modal_dirty = true;
+                FLASH_AMBER
+            } else {
+                msgs.save_cmd.write(SaveUiCommand::ConfirmResetProgress);
+                FLASH_RED
+            }
+        }
         UiAction::Dev(cmd) => {
             msgs.dev_cmd.write(*cmd);
             let msg = match *cmd {
@@ -621,6 +681,7 @@ fn rebuild_modal_if_dirty(
     mut commands: Commands,
     mut ui_state: ResMut<UiState>,
     settings: Res<AppSettings>,
+    save_state: Res<SaveRuntimeState>,
     progression: Res<PlayerProgression>,
     loadout: Res<PlayerLoadout>,
     ammo: Res<AmmoStock>,
@@ -659,7 +720,12 @@ fn rebuild_modal_if_dirty(
             hangar::spawn_hangar_modal(&mut commands, &progression, &loadout);
         }
         ActiveModal::Settings => {
-            settings_modal::spawn_settings_modal(&mut commands, &settings.0);
+            settings_modal::spawn_settings_modal(
+                &mut commands,
+                ui_state.settings_tab,
+                &settings.0,
+                &save_state,
+            );
         }
     }
 }

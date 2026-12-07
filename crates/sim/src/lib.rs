@@ -19,18 +19,19 @@ pub use components::{
 };
 pub use messages::{
     AlienDestroyedMessage, AlienHitMessage, ChainLightningMessage, DevCommandMessage,
-    EmpBurstMessage, LootCollectedMessage, MineDetonatedMessage, MiteSpawnedMessage,
-    MortarExplodedMessage, PlayerDashMessage, PlayerDestroyedMessage, PlayerHitMessage,
-    PlayerShotMessage, PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage,
-    PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, RailgunFiredMessage,
-    RocketExplodedMessage, SectorChangedMessage, SelectShipHullMessage, ShieldDrainMessage,
-    ShipHullChangedMessage, ThornsArcMessage, ToggleEquipMessage, UpgradeItemMessage,
+    EmpBurstMessage, LoadSaveDataMessage, LootCollectedMessage, MineDetonatedMessage,
+    MiteSpawnedMessage, MortarExplodedMessage, PlayerDashMessage, PlayerDestroyedMessage,
+    PlayerHitMessage, PlayerShotMessage, PurchaseAmmoPackMessage, PurchaseItemMessage,
+    PurchaseReactorMessage, PurchaseShipHullMessage, PurchaseSystemUpgradeMessage,
+    RailgunFiredMessage, ResetProgressMessage, RocketExplodedMessage, SectorChangedMessage,
+    SelectShipHullMessage, ShieldDrainMessage, ShipHullChangedMessage, ThornsArcMessage,
+    ToggleEquipMessage, UpgradeItemMessage,
 };
 pub use resources::{
     ActiveSector, AmmoStock, NextAlienId, PendingAlienRespawns, PendingBonusBoxRespawns,
     PlayerInput, PlayerLoadout, PlayerProgression, SimPaused, SimRng, SimTickCounter, WorldConfig,
 };
-pub use systems::SimSet;
+pub use systems::{SimSet, extract_save_data, extract_save_data_from_world};
 
 /// Fixed simulation timestep rate (60 Hz).
 pub const SIM_FIXED_HZ: f64 = 60.0;
@@ -119,6 +120,8 @@ impl Plugin for SimPlugin {
             .add_message::<SelectShipHullMessage>()
             .add_message::<PurchaseSystemUpgradeMessage>()
             .add_message::<ShipHullChangedMessage>()
+            .add_message::<LoadSaveDataMessage>()
+            .add_message::<ResetProgressMessage>()
             // Explicit deterministic system set chain in FixedUpdate
             .configure_sets(
                 FixedUpdate,
@@ -136,7 +139,14 @@ impl Plugin for SimPlugin {
                     .chain(),
             )
             .add_systems(Startup, systems::spawn_initial_world)
-            .add_systems(Update, systems::process_economy_and_loadout_system)
+            .add_systems(
+                Update,
+                (
+                    systems::process_economy_and_loadout_system,
+                    systems::save_load_system,
+                )
+                    .chain(),
+            )
             .add_systems(
                 FixedUpdate,
                 (
