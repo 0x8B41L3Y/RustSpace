@@ -13,6 +13,7 @@ use sim::{
     SimPaused, extract_save_data,
 };
 
+use crate::audio::UiSoundEvent;
 use crate::ui::toast::{ToastKind, UiToastMessage};
 use crate::ui::{ActiveModal, UiState};
 
@@ -222,6 +223,7 @@ fn handle_save_ui_commands_system(
     mut load_msgs: MessageWriter<LoadSaveDataMessage>,
     mut reset_msgs: MessageWriter<ResetProgressMessage>,
     mut toasts: MessageWriter<UiToastMessage>,
+    mut ui_sound: MessageWriter<UiSoundEvent>,
 ) {
     let cmds: Vec<SaveUiCommand> = commands_reader.read().cloned().collect();
     if cmds.is_empty() {
@@ -245,12 +247,14 @@ fn handle_save_ui_commands_system(
                                 kind: ToastKind::Success,
                                 text: "Game Saved".to_string(),
                             });
+                            ui_sound.write(UiSoundEvent::Success);
                         }
                         Err(err) => {
                             toasts.write(UiToastMessage {
                                 kind: ToastKind::Error,
                                 text: format!("Save Failed: {err}"),
                             });
+                            ui_sound.write(UiSoundEvent::Error);
                         }
                     }
                 }
@@ -265,12 +269,14 @@ fn handle_save_ui_commands_system(
                                 kind: ToastKind::Success,
                                 text: format!("Exported: {path}"),
                             });
+                            ui_sound.write(UiSoundEvent::Success);
                         }
                         Err(err) => {
                             toasts.write(UiToastMessage {
                                 kind: ToastKind::Error,
                                 text: format!("Export Failed: {err}"),
                             });
+                            ui_sound.write(UiSoundEvent::Error);
                         }
                     }
                 }
@@ -286,6 +292,7 @@ fn handle_save_ui_commands_system(
                             kind: ToastKind::Info,
                             text: format!("Imported: {filename}"),
                         });
+                        ui_sound.write(UiSoundEvent::Success);
                         ui_state.modal_dirty = true;
                     }
                     Err(err) => {
@@ -293,6 +300,7 @@ fn handle_save_ui_commands_system(
                             kind: ToastKind::Error,
                             text: format!("Import Rejected: {err}"),
                         });
+                        ui_sound.write(UiSoundEvent::Error);
                     }
                 }
             }

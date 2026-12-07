@@ -33,6 +33,7 @@ use sim::{
     UpgradeItemMessage,
 };
 
+use crate::audio::{AudioCategory, UiSoundEvent};
 use crate::save_io::{SaveRuntimeState, SaveUiCommand, list_save_files};
 use crate::settings::AppSettings;
 
@@ -71,6 +72,7 @@ pub enum ShopTab {
 pub enum SettingsTab {
     #[default]
     Display,
+    Audio,
     SaveData,
 }
 
@@ -108,6 +110,13 @@ pub(super) enum UiAction {
     SetBloomPreset(BloomPreset),
     SetScreenShake(bool),
     SetShowFpsOverlay(bool),
+    SetShowDamageNumbers(bool),
+    SetAudioMasterEnabled(bool),
+    SetAudioMasterVolume(f32),
+    SetAudioCategory {
+        category: AudioCategory,
+        enabled: bool,
+    },
     ResetSettings,
     SelectSettingsTab(SettingsTab),
     SaveNow,
@@ -158,6 +167,7 @@ impl Plugin for GameUiPlugin {
                     handle_toast_messages_system,
                     animate_toasts_system,
                     animate_ui_buttons_system,
+                    play_ui_hover_sound_system,
                     sync_ui_cursor_system,
                 )
                     .chain()
@@ -271,6 +281,7 @@ struct UiActionMessages<'w> {
     dev_cmd: MessageWriter<'w, DevCommandMessage>,
     save_cmd: MessageWriter<'w, SaveUiCommand>,
     toasts: MessageWriter<'w, UiToastMessage>,
+    ui_sound: MessageWriter<'w, UiSoundEvent>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -292,24 +303,24 @@ fn handle_ui_button_clicks(
     };
     click.propagate(false);
 
-    let flash_color = match action {
+    let (flash_color, sound_event) = match action {
         UiAction::ToggleControls => {
             ui_state.show_controls = !ui_state.show_controls;
-            FLASH_CYAN
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::ToggleDevBar => {
             ui_state.show_dev_bar = !ui_state.show_dev_bar;
-            FLASH_AMBER
+            (FLASH_AMBER, Some(UiSoundEvent::Click))
         }
         UiAction::OpenShop => {
             ui_state.active_modal = ActiveModal::Shop;
             ui_state.modal_dirty = true;
-            FLASH_GREEN
+            (FLASH_GREEN, Some(UiSoundEvent::Click))
         }
         UiAction::OpenHangar => {
             ui_state.active_modal = ActiveModal::Hangar;
             ui_state.modal_dirty = true;
-            FLASH_CYAN
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::OpenSettings => {
             ui_state.active_modal = if ui_state.active_modal == ActiveModal::Settings {
@@ -320,22 +331,22 @@ fn handle_ui_button_clicks(
             };
             save_state.reset_confirm_armed = false;
             ui_state.modal_dirty = true;
-            FLASH_CYAN
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::CloseModal => {
             ui_state.active_modal = ActiveModal::None;
             save_state.reset_confirm_armed = false;
             ui_state.modal_dirty = true;
-            FLASH_CYAN
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::SelectShopTab(tab) => {
             ui_state.shop_tab = *tab;
             ui_state.modal_dirty = true;
-            FLASH_CYAN
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::SelectAmmo(ammo_type) => {
             player_input.selected_ammo = *ammo_type;
-            FLASH_CYAN
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::BuyItem(id) => {
             let catalog = item_catalog();
@@ -343,13 +354,13 @@ fn handle_ui_button_clicks(
                 let owned_ids: Vec<String> =
                     loadout.inventory.iter().map(|i| i.id.clone()).collect();
                 if owned_ids.iter().any(|o| o == id) {
-                    FLASH_RED
+                    (FLASH_RED, Some(UiSoundEvent::Error))
                 } else if !can_purchase_item(progression.credits, shop_item, &owned_ids) {
                     msgs.toasts.write(UiToastMessage {
                         kind: ToastKind::Error,
                         text: format!("Insufficient Credits for {}", shop_item.name),
                     });
-                    FLASH_RED
+                    (FLASH_RED, Some(UiSoundEvent::Error))
                 } else {
                     msgs.buy_item.write(PurchaseItemMessage {
                         item_id: id.clone(),
@@ -380,10 +391,10 @@ fn handle_ui_button_clicks(
                             ),
                         });
                     }
-                    FLASH_GREEN
+                    (FLASH_GREEN, Some(UiSoundEvent::Success))
                 }
             } else {
-                FLASH_RED
+                (FLASH_RED, Some(UiSoundEvent::Error))
             }
         }
         UiAction::BuyReactor(id) => {
@@ -394,13 +405,13 @@ fn handle_ui_button_clicks(
                         kind: ToastKind::Warning,
                         text: format!("{} Already Installed", core.name),
                     });
-                    FLASH_RED
+                    (FLASH_RED, Some(UiSoundEvent::Error))
                 } else if !can_afford(progression.credits, core.price) {
                     msgs.toasts.write(UiToastMessage {
                         kind: ToastKind::Error,
                         text: format!("Insufficient Credits for {}", core.name),
                     });
-                    FLASH_RED
+                    (FLASH_RED, Some(UiSoundEvent::Error))
                 } else {
                     msgs.buy_reactor.write(PurchaseReactorMessage {
                         reactor_id: id.clone(),
@@ -409,10 +420,10 @@ fn handle_ui_button_clicks(
                         kind: ToastKind::Success,
                         text: format!("Reactor Expanded: +{} MW", core.bonus_mw as u32),
                     });
-                    FLASH_AMBER
+                    (FLASH_AMBER, Some(UiSoundEvent::Success))
                 }
             } else {
-                FLASH_RED
+                (FLASH_RED, Some(UiSoundEvent::Error))
             }
         }
         UiAction::BuyAmmo(pack_kind) => {
@@ -422,13 +433,13 @@ fn handle_ui_button_clicks(
                     kind: ToastKind::Warning,
                     text: format!("{} Ammo Full", pack.name),
                 });
-                FLASH_RED
+                (FLASH_RED, Some(UiSoundEvent::Error))
             } else if !can_afford(progression.credits, pack.price) {
                 msgs.toasts.write(UiToastMessage {
                     kind: ToastKind::Error,
                     text: "Insufficient Credits".to_string(),
                 });
-                FLASH_RED
+                (FLASH_RED, Some(UiSoundEvent::Error))
             } else {
                 msgs.buy_ammo
                     .write(PurchaseAmmoPackMessage { pack: *pack_kind });
@@ -436,7 +447,7 @@ fn handle_ui_button_clicks(
                     kind: ToastKind::Success,
                     text: format!("+{} {}", pack.amount, pack.name),
                 });
-                FLASH_GREEN
+                (FLASH_GREEN, Some(UiSoundEvent::Success))
             }
         }
         UiAction::BuyShipHull(hull) => {
@@ -449,23 +460,23 @@ fn handle_ui_button_clicks(
                         kind: ToastKind::Success,
                         text: format!("Switched Hull: {}", def.name),
                     });
-                    FLASH_CYAN
+                    (FLASH_CYAN, Some(UiSoundEvent::Success))
                 } else {
-                    FLASH_RED
+                    (FLASH_RED, Some(UiSoundEvent::Error))
                 }
             } else if !can_afford(progression.credits, def.price) {
                 msgs.toasts.write(UiToastMessage {
                     kind: ToastKind::Error,
                     text: format!("Insufficient Credits for {}", def.name),
                 });
-                FLASH_RED
+                (FLASH_RED, Some(UiSoundEvent::Error))
             } else {
                 msgs.buy_hull.write(PurchaseShipHullMessage { hull: *hull });
                 msgs.toasts.write(UiToastMessage {
                     kind: ToastKind::Success,
                     text: format!("Commissioned: {}", def.name),
                 });
-                FLASH_GREEN
+                (FLASH_GREEN, Some(UiSoundEvent::Success))
             }
         }
         UiAction::SelectShipHull(hull) => {
@@ -477,9 +488,9 @@ fn handle_ui_button_clicks(
                     kind: ToastKind::Success,
                     text: format!("Switched Hull: {}", def.name),
                 });
-                FLASH_CYAN
+                (FLASH_CYAN, Some(UiSoundEvent::Success))
             } else {
-                FLASH_RED
+                (FLASH_RED, Some(UiSoundEvent::Error))
             }
         }
         UiAction::BuySystemUpgrade(kind) => {
@@ -490,7 +501,7 @@ fn handle_ui_button_clicks(
                     kind: ToastKind::Warning,
                     text: format!("{name} is Already Max Tier"),
                 });
-                FLASH_RED
+                (FLASH_RED, Some(UiSoundEvent::Error))
             } else {
                 let next_tier = cur + 1;
                 let cost = ship_upgrade_cost(*kind, next_tier);
@@ -501,13 +512,13 @@ fn handle_ui_button_clicks(
                         kind: ToastKind::Success,
                         text: format!("{name} Upgraded (Tier {next_tier}/{MAX_SHIP_UPGRADE_TIER})"),
                     });
-                    FLASH_AMBER
+                    (FLASH_AMBER, Some(UiSoundEvent::Success))
                 } else {
                     msgs.toasts.write(UiToastMessage {
                         kind: ToastKind::Error,
                         text: "Insufficient Credits or Scrap".to_string(),
                     });
-                    FLASH_RED
+                    (FLASH_RED, Some(UiSoundEvent::Error))
                 }
             }
         }
@@ -525,7 +536,7 @@ fn handle_ui_button_clicks(
                     kind: ToastKind::Success,
                     text: format!("Unequipped {name}"),
                 });
-                FLASH_CYAN
+                (FLASH_CYAN, Some(UiSoundEvent::Click))
             } else if loadout.can_equip_owned(id) {
                 msgs.toggle_equip.write(ToggleEquipMessage {
                     item_id: id.clone(),
@@ -534,13 +545,13 @@ fn handle_ui_button_clicks(
                     kind: ToastKind::Success,
                     text: format!("Equipped {name}"),
                 });
-                FLASH_CYAN
+                (FLASH_CYAN, Some(UiSoundEvent::Success))
             } else {
                 msgs.toasts.write(UiToastMessage {
                     kind: ToastKind::Error,
                     text: "Reactor Power or Slot Limit Exceeded".to_string(),
                 });
-                FLASH_RED
+                (FLASH_RED, Some(UiSoundEvent::Error))
             }
         }
         UiAction::UpgradeItem(id) => {
@@ -550,7 +561,7 @@ fn handle_ui_button_clicks(
                         kind: ToastKind::Warning,
                         text: format!("{} is Already Max Tier", item.name),
                     });
-                    FLASH_RED
+                    (FLASH_RED, Some(UiSoundEvent::Error))
                 } else if can_upgrade_item(item, progression.credits, progression.scrap) {
                     msgs.upgrade_item.write(UpgradeItemMessage {
                         item_id: id.clone(),
@@ -559,49 +570,82 @@ fn handle_ui_button_clicks(
                         kind: ToastKind::Success,
                         text: format!("Upgraded {} to Tier {} (+15%)", item.name, item.tier + 1),
                     });
-                    FLASH_AMBER
+                    (FLASH_AMBER, Some(UiSoundEvent::Success))
                 } else {
                     msgs.toasts.write(UiToastMessage {
                         kind: ToastKind::Error,
                         text: "Insufficient Scrap or Credits".to_string(),
                     });
-                    FLASH_RED
+                    (FLASH_RED, Some(UiSoundEvent::Error))
                 }
             } else {
-                FLASH_RED
+                (FLASH_RED, Some(UiSoundEvent::Error))
             }
         }
         UiAction::SetUiScale(scale) => {
             settings.ui_scale = *scale;
             settings.0 = settings.0.sanitized();
             ui_state.modal_dirty = true;
-            FLASH_CYAN
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::SetCameraZoom(zoom) => {
             settings.camera_zoom = *zoom;
             settings.0 = settings.0.sanitized();
             ui_state.modal_dirty = true;
-            FLASH_CYAN
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::SetFpsLimit(limit) => {
             settings.fps_limit = *limit;
             ui_state.modal_dirty = true;
-            FLASH_CYAN
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::SetBloomPreset(preset) => {
             settings.bloom_preset = *preset;
             ui_state.modal_dirty = true;
-            FLASH_CYAN
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::SetScreenShake(enabled) => {
             settings.screen_shake = *enabled;
             ui_state.modal_dirty = true;
-            FLASH_CYAN
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::SetShowFpsOverlay(enabled) => {
             settings.show_fps_overlay = *enabled;
             ui_state.modal_dirty = true;
-            FLASH_CYAN
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::SetShowDamageNumbers(enabled) => {
+            settings.show_damage_numbers = *enabled;
+            ui_state.modal_dirty = true;
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::SetAudioMasterEnabled(enabled) => {
+            settings.audio.master_enabled = *enabled;
+            ui_state.modal_dirty = true;
+            (FLASH_CYAN, (*enabled).then_some(UiSoundEvent::Success))
+        }
+        UiAction::SetAudioMasterVolume(vol) => {
+            settings.audio.master_volume = *vol;
+            settings.0 = settings.0.sanitized();
+            ui_state.modal_dirty = true;
+            (FLASH_CYAN, (*vol > 0.0).then_some(UiSoundEvent::Success))
+        }
+        UiAction::SetAudioCategory { category, enabled } => {
+            match *category {
+                AudioCategory::Weapons => settings.audio.weapons_sfx = *enabled,
+                AudioCategory::Explosions => settings.audio.explosions_sfx = *enabled,
+                AudioCategory::Abilities => settings.audio.abilities_sfx = *enabled,
+                AudioCategory::LootAndWarp => settings.audio.loot_and_warp_sfx = *enabled,
+                AudioCategory::DamageAlerts => settings.audio.damage_alerts_sfx = *enabled,
+                AudioCategory::Ui => settings.audio.ui_sfx = *enabled,
+            }
+            ui_state.modal_dirty = true;
+            let sound = if *enabled {
+                Some(UiSoundEvent::PreviewCategory(*category))
+            } else {
+                Some(UiSoundEvent::Click)
+            };
+            (FLASH_CYAN, sound)
         }
         UiAction::ResetSettings => {
             settings.0 = DisplaySettings::default();
@@ -610,7 +654,7 @@ fn handle_ui_button_clicks(
                 kind: ToastKind::Success,
                 text: "Settings Reset to Defaults".to_string(),
             });
-            FLASH_AMBER
+            (FLASH_AMBER, Some(UiSoundEvent::Success))
         }
         UiAction::SelectSettingsTab(tab) => {
             ui_state.settings_tab = *tab;
@@ -619,33 +663,33 @@ fn handle_ui_button_clicks(
                 save_state.cached_save_files = list_save_files();
             }
             ui_state.modal_dirty = true;
-            FLASH_CYAN
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::SaveNow => {
             msgs.save_cmd.write(SaveUiCommand::SaveNow);
-            FLASH_GREEN
+            (FLASH_GREEN, None)
         }
         UiAction::ExportSave => {
             msgs.save_cmd.write(SaveUiCommand::ExportSave);
-            FLASH_CYAN
+            (FLASH_CYAN, None)
         }
         UiAction::RefreshSaveList => {
             msgs.save_cmd.write(SaveUiCommand::RefreshList);
-            FLASH_CYAN
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::ImportSaveFile(filename) => {
             msgs.save_cmd
                 .write(SaveUiCommand::ImportFile(filename.clone()));
-            FLASH_CYAN
+            (FLASH_CYAN, None)
         }
         UiAction::ResetProgressClick => {
             if !save_state.reset_confirm_armed {
                 save_state.reset_confirm_armed = true;
                 ui_state.modal_dirty = true;
-                FLASH_AMBER
+                (FLASH_AMBER, Some(UiSoundEvent::Click))
             } else {
                 msgs.save_cmd.write(SaveUiCommand::ConfirmResetProgress);
-                FLASH_RED
+                (FLASH_RED, Some(UiSoundEvent::Success))
             }
         }
         UiAction::Dev(cmd) => {
@@ -660,13 +704,31 @@ fn handle_ui_button_clicks(
                 kind: ToastKind::Success,
                 text: msg.to_string(),
             });
-            FLASH_AMBER
+            (FLASH_AMBER, Some(UiSoundEvent::Success))
         }
     };
+
+    if let Some(ev) = sound_event {
+        msgs.ui_sound.write(ev);
+    }
 
     commands
         .entity(click.entity)
         .try_insert(UiClickFlash::new(flash_color));
+}
+
+/// Emits a soft UI hover tick only on the newly-hovered rising edge of enabled buttons.
+#[allow(clippy::type_complexity)]
+fn play_ui_hover_sound_system(
+    hovered_q: Query<(Ref<Hovered>, &UiButtonStyle), (Changed<Hovered>, With<UiButton>)>,
+    mut ui_sound: MessageWriter<UiSoundEvent>,
+) {
+    if hovered_q
+        .iter()
+        .any(|(hovered, style)| hovered.get() && !hovered.is_added() && !style.disabled)
+    {
+        ui_sound.write(UiSoundEvent::Hover);
+    }
 }
 
 fn sync_sim_pause(ui_state: Res<UiState>, mut paused: ResMut<SimPaused>) {

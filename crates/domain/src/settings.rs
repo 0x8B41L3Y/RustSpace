@@ -12,6 +12,11 @@ pub const CAMERA_ZOOM_MAX: f32 = 1.6;
 pub const CAMERA_ZOOM_DEFAULT: f32 = 1.0;
 pub const CAMERA_ZOOM_PRESETS: [f32; 4] = [0.75, 1.0, 1.25, 1.5];
 
+pub const MASTER_VOLUME_MIN: f32 = 0.0;
+pub const MASTER_VOLUME_MAX: f32 = 1.0;
+pub const MASTER_VOLUME_DEFAULT: f32 = 0.65;
+pub const MASTER_VOLUME_PRESETS: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+
 /// Safe frame rate pacing / VSync preference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum FpsLimit {
@@ -83,7 +88,57 @@ impl BloomPreset {
     }
 }
 
-/// Safe, non-destructive display, scaling, and performance preferences.
+/// Granular procedural audio volume and per-category ON/OFF preferences.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioSettings {
+    pub master_enabled: bool,
+    pub master_volume: f32,
+    pub weapons_sfx: bool,
+    pub explosions_sfx: bool,
+    pub abilities_sfx: bool,
+    pub loot_and_warp_sfx: bool,
+    pub damage_alerts_sfx: bool,
+    pub ui_sfx: bool,
+}
+
+impl Default for AudioSettings {
+    fn default() -> Self {
+        Self {
+            master_enabled: true,
+            master_volume: MASTER_VOLUME_DEFAULT,
+            weapons_sfx: true,
+            explosions_sfx: true,
+            abilities_sfx: true,
+            loot_and_warp_sfx: true,
+            damage_alerts_sfx: true,
+            ui_sfx: true,
+        }
+    }
+}
+
+impl AudioSettings {
+    /// Clamps `master_volume` into `[0.0, 1.0]` and replaces `NaN`/infinite values with the default.
+    #[must_use]
+    pub fn sanitized(self) -> Self {
+        let master_volume = if self.master_volume.is_finite() {
+            self.master_volume
+                .clamp(MASTER_VOLUME_MIN, MASTER_VOLUME_MAX)
+        } else {
+            MASTER_VOLUME_DEFAULT
+        };
+        Self {
+            master_volume,
+            ..self
+        }
+    }
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+/// Safe, non-destructive display, scaling, performance, and audio preferences.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DisplaySettings {
@@ -93,6 +148,9 @@ pub struct DisplaySettings {
     pub bloom_preset: BloomPreset,
     pub screen_shake: bool,
     pub show_fps_overlay: bool,
+    #[serde(default = "default_true")]
+    pub show_damage_numbers: bool,
+    pub audio: AudioSettings,
 }
 
 impl Default for DisplaySettings {
@@ -104,6 +162,8 @@ impl Default for DisplaySettings {
             bloom_preset: BloomPreset::Normal,
             screen_shake: true,
             show_fps_overlay: false,
+            show_damage_numbers: true,
+            audio: AudioSettings::default(),
         }
     }
 }
@@ -129,6 +189,8 @@ impl DisplaySettings {
             bloom_preset: self.bloom_preset,
             screen_shake: self.screen_shake,
             show_fps_overlay: self.show_fps_overlay,
+            show_damage_numbers: self.show_damage_numbers,
+            audio: self.audio.sanitized(),
         }
     }
 }
@@ -146,6 +208,15 @@ mod tests {
         assert_eq!(d.bloom_preset, BloomPreset::Normal);
         assert!(d.screen_shake);
         assert!(!d.show_fps_overlay);
+        assert!(d.show_damage_numbers);
+        assert!(d.audio.master_enabled);
+        assert_eq!(d.audio.master_volume, MASTER_VOLUME_DEFAULT);
+        assert!(d.audio.weapons_sfx);
+        assert!(d.audio.explosions_sfx);
+        assert!(d.audio.abilities_sfx);
+        assert!(d.audio.loot_and_warp_sfx);
+        assert!(d.audio.damage_alerts_sfx);
+        assert!(d.audio.ui_sfx);
         assert_eq!(d.sanitized(), d);
     }
 
@@ -154,20 +225,30 @@ mod tests {
         let low = DisplaySettings {
             ui_scale: 0.1,
             camera_zoom: -5.0,
+            audio: AudioSettings {
+                master_volume: -0.5,
+                ..AudioSettings::default()
+            },
             ..DisplaySettings::default()
         }
         .sanitized();
         assert_eq!(low.ui_scale, UI_SCALE_MIN);
         assert_eq!(low.camera_zoom, CAMERA_ZOOM_MIN);
+        assert_eq!(low.audio.master_volume, MASTER_VOLUME_MIN);
 
         let high = DisplaySettings {
             ui_scale: 9.5,
             camera_zoom: 12.0,
+            audio: AudioSettings {
+                master_volume: 3.2,
+                ..AudioSettings::default()
+            },
             ..DisplaySettings::default()
         }
         .sanitized();
         assert_eq!(high.ui_scale, UI_SCALE_MAX);
         assert_eq!(high.camera_zoom, CAMERA_ZOOM_MAX);
+        assert_eq!(high.audio.master_volume, MASTER_VOLUME_MAX);
     }
 
     #[test]
@@ -175,20 +256,30 @@ mod tests {
         let bad_nan = DisplaySettings {
             ui_scale: f32::NAN,
             camera_zoom: f32::NAN,
+            audio: AudioSettings {
+                master_volume: f32::NAN,
+                ..AudioSettings::default()
+            },
             ..DisplaySettings::default()
         }
         .sanitized();
         assert_eq!(bad_nan.ui_scale, UI_SCALE_DEFAULT);
         assert_eq!(bad_nan.camera_zoom, CAMERA_ZOOM_DEFAULT);
+        assert_eq!(bad_nan.audio.master_volume, MASTER_VOLUME_DEFAULT);
 
         let bad_inf = DisplaySettings {
             ui_scale: f32::INFINITY,
             camera_zoom: f32::NEG_INFINITY,
+            audio: AudioSettings {
+                master_volume: f32::INFINITY,
+                ..AudioSettings::default()
+            },
             ..DisplaySettings::default()
         }
         .sanitized();
         assert_eq!(bad_inf.ui_scale, UI_SCALE_DEFAULT);
         assert_eq!(bad_inf.camera_zoom, CAMERA_ZOOM_DEFAULT);
+        assert_eq!(bad_inf.audio.master_volume, MASTER_VOLUME_DEFAULT);
     }
 
     #[test]
@@ -200,12 +291,24 @@ mod tests {
             bloom_preset: BloomPreset::High,
             screen_shake: false,
             show_fps_overlay: true,
+            show_damage_numbers: false,
+            audio: AudioSettings {
+                master_enabled: true,
+                master_volume: 0.75,
+                weapons_sfx: false,
+                explosions_sfx: true,
+                abilities_sfx: false,
+                loot_and_warp_sfx: true,
+                damage_alerts_sfx: false,
+                ui_sfx: true,
+            },
         };
         let json = serde_json::to_string(&custom).expect("serialize settings");
         let parsed: DisplaySettings = serde_json::from_str(&json).expect("deserialize settings");
         assert_eq!(parsed.sanitized(), custom);
 
-        // Partial JSON fills missing fields with defaults, out-of-range values are clamped.
+        // Legacy / partial JSON without `audio` fills missing fields with defaults,
+        // and out-of-range values are clamped.
         let partial_and_oob =
             r#"{"ui_scale": 99.0, "camera_zoom": 0.01, "show_fps_overlay": true}"#;
         let sanitized = serde_json::from_str::<DisplaySettings>(partial_and_oob)
@@ -217,6 +320,18 @@ mod tests {
         assert_eq!(sanitized.bloom_preset, BloomPreset::Normal);
         assert!(sanitized.screen_shake);
         assert!(sanitized.show_fps_overlay);
+        assert!(sanitized.show_damage_numbers);
+        assert_eq!(sanitized.audio, AudioSettings::default());
+
+        // Partial `audio` JSON fills missing category toggles with `true` and clamps volume.
+        let partial_audio = r#"{"audio": {"master_volume": 4.2, "ui_sfx": false}}"#;
+        let sanitized_audio = serde_json::from_str::<DisplaySettings>(partial_audio)
+            .expect("parse partial audio json")
+            .sanitized();
+        assert!(sanitized_audio.audio.master_enabled);
+        assert_eq!(sanitized_audio.audio.master_volume, MASTER_VOLUME_MAX);
+        assert!(sanitized_audio.audio.weapons_sfx);
+        assert!(!sanitized_audio.audio.ui_sfx);
     }
 
     #[test]

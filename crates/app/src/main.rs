@@ -3,11 +3,13 @@
 //! Responsible ONLY for windowing, HDR Bloom camera, procedural neon vector meshes,
 //! starfield, Gizmos overlays, transient combat VFX, and mapping raw OS input into `sim::PlayerInput`.
 
+mod audio;
 mod backdrop;
 mod meshes;
 mod save_io;
 mod settings;
 mod ui;
+mod vfx;
 
 use bevy::camera::{Hdr, ScalingMode};
 use bevy::picking::hover::Hovered;
@@ -29,14 +31,15 @@ use settings::{
     present_mode_for,
 };
 use sim::{
-    AimState, Alien, AlienHitMessage, AmbientShip, AmbientShipKind, ChainLightningMessage,
-    EmpBurstMessage, Health, HomingRocket, JumpGate, LaserProjectile, LootPickup,
-    MineDetonatedMessage, MortarExplodedMessage, Player, PlayerDashMessage, PlayerInput,
-    PlayerLoadout, Position2D, ProximityMine, RailgunFiredMessage, RocketExplodedMessage,
-    SectorChangedMessage, Shield, ShieldDrainMessage, ShieldTether, ShipHullChangedMessage,
-    SimPlugin, SniperTelegraph, StatusEffects, ThornsArcMessage, WorldConfig, to_bevy_vec2,
+    AimState, Alien, AmbientShip, AmbientShipKind, Health, HomingRocket, JumpGate, LaserProjectile,
+    LootPickup, Player, PlayerInput, PlayerLoadout, Position2D, ProximityMine,
+    SectorChangedMessage, Shield, ShieldTether, ShipHullChangedMessage, SimPlugin, SniperTelegraph,
+    StatusEffects, WorldConfig, to_bevy_vec2,
 };
 use ui::{GameUiPlugin, UiState, ui_blocks_world_input};
+use vfx::{
+    CameraShake, CombatVfxPlugin, ExpandingRingVfx, HitFlash, ParticleVfx, alien_class_hdr_color,
+};
 
 #[derive(Resource)]
 struct VectorAssets {
@@ -96,50 +99,14 @@ struct NpcNameplate {
 #[derive(Component)]
 struct HasNameplate;
 
-#[derive(Resource, Default)]
-struct CameraShake {
-    intensity: f32,
-}
-
 #[derive(Component)]
 struct BaseTint(Color);
-
-#[derive(Component)]
-struct HitFlash(f32);
-
-#[derive(Component)]
-struct ExpandingRingVfx {
-    origin: Vec2,
-    max_radius: f32,
-    elapsed: f32,
-    duration: f32,
-    color: Color,
-}
-
-#[derive(Component)]
-struct BeamVfx {
-    start: Vec2,
-    end: Vec2,
-    elapsed: f32,
-    duration: f32,
-    color: Color,
-    jagged: bool,
-}
-
-#[derive(Component)]
-struct ParticleVfx {
-    velocity: Vec2,
-    elapsed: f32,
-    duration: f32,
-    base_color: Color,
-}
 
 fn main() {
     let initial_settings = load_settings();
 
     App::new()
         .insert_resource(ClearColor(Color::srgb(0.015, 0.02, 0.05)))
-        .init_resource::<CameraShake>()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "Spacegame — Bevy 0.20 HDR".to_string(),
@@ -154,6 +121,8 @@ fn main() {
             DisplaySettingsPlugin {
                 initial: initial_settings,
             },
+            audio::ProceduralAudioPlugin,
+            CombatVfxPlugin,
             save_io::SavePersistencePlugin,
             GameUiPlugin,
         ))
@@ -190,10 +159,7 @@ fn main() {
                 animate_gates_and_loot_visuals.run_if(sim::systems::sim_is_playing),
                 animate_mines_and_weavers.run_if(sim::systems::sim_is_playing),
                 sync_npc_nameplates,
-                spawn_combat_vfx_from_messages,
-                spawn_rocket_ember_trails.run_if(sim::systems::sim_is_playing),
                 update_alien_tints_and_hit_flash.run_if(sim::systems::sim_is_playing),
-                tick_and_draw_vfx.run_if(sim::systems::sim_is_playing),
                 backdrop::draw_sector_grid_gizmos,
                 draw_world_gizmos,
             )
@@ -487,22 +453,17 @@ fn attach_alien_visuals(
     alien_q: Query<(Entity, &Alien), Without<Mesh2d>>,
 ) {
     for (entity, alien) in &alien_q {
-        let (mesh, tint) = match alien.alien_type {
-            AlienType::Swarmer => (assets.swarmer_mesh.clone(), Color::srgb(2.6, 0.75, 0.25)),
-            AlienType::Skirmisher => (assets.skirmisher_mesh.clone(), Color::srgb(2.5, 2.0, 0.35)),
-            AlienType::Sniper => (assets.sniper_mesh.clone(), Color::srgb(2.8, 0.25, 0.45)),
-            AlienType::Juggernaut => (assets.juggernaut_mesh.clone(), Color::srgb(2.2, 0.35, 2.6)),
-            AlienType::AegisWeaver => (
-                assets.aegis_weaver_mesh.clone(),
-                Color::srgb(0.25, 2.6, 2.5),
-            ),
-            AlienType::HiveCarrier => (
-                assets.hive_carrier_mesh.clone(),
-                Color::srgb(2.3, 0.35, 2.4),
-            ),
-            AlienType::Mite => (assets.mite_mesh.clone(), Color::srgb(3.0, 0.55, 0.20)),
-            AlienType::Sapper => (assets.sapper_mesh.clone(), Color::srgb(2.8, 1.35, 0.25)),
+        let mesh = match alien.alien_type {
+            AlienType::Swarmer => assets.swarmer_mesh.clone(),
+            AlienType::Skirmisher => assets.skirmisher_mesh.clone(),
+            AlienType::Sniper => assets.sniper_mesh.clone(),
+            AlienType::Juggernaut => assets.juggernaut_mesh.clone(),
+            AlienType::AegisWeaver => assets.aegis_weaver_mesh.clone(),
+            AlienType::HiveCarrier => assets.hive_carrier_mesh.clone(),
+            AlienType::Mite => assets.mite_mesh.clone(),
+            AlienType::Sapper => assets.sapper_mesh.clone(),
         };
+        let tint = alien_class_hdr_color(alien.alien_type);
 
         let mat = materials.add(ColorMaterial::from_color(tint));
         let mut cmd = commands.entity(entity);
@@ -831,166 +792,6 @@ fn sync_player_orientation_and_thrusters(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn spawn_combat_vfx_from_messages(
-    mut commands: Commands,
-    settings: Res<AppSettings>,
-    mut shake: ResMut<CameraShake>,
-    mut hit_msgs: MessageReader<AlienHitMessage>,
-    mut dash_msgs: MessageReader<PlayerDashMessage>,
-    mut rocket_msgs: MessageReader<RocketExplodedMessage>,
-    mut emp_msgs: MessageReader<EmpBurstMessage>,
-    mut railgun_msgs: MessageReader<RailgunFiredMessage>,
-    mut mortar_msgs: MessageReader<MortarExplodedMessage>,
-    mut chain_msgs: MessageReader<ChainLightningMessage>,
-    mut drain_msgs: MessageReader<ShieldDrainMessage>,
-    mut thorns_msgs: MessageReader<ThornsArcMessage>,
-    mut sector_msgs: MessageReader<SectorChangedMessage>,
-    mut mine_msgs: MessageReader<MineDetonatedMessage>,
-) {
-    for msg in hit_msgs.read() {
-        commands.entity(msg.alien_entity).try_insert(HitFlash(0.05));
-    }
-
-    for msg in dash_msgs.read() {
-        // Spawn cyan afterimage trail along the dash path
-        for i in 0..5 {
-            let t = i as f32 / 4.0;
-            let p = msg.start.lerp(msg.end, t);
-            commands.spawn((
-                Sprite::from_color(Color::srgba(0.3, 2.4, 3.2, 0.75), Vec2::splat(12.0)),
-                Transform::from_xyz(p.x, p.y, 6.0),
-                ParticleVfx {
-                    velocity: Vec2::ZERO,
-                    elapsed: 0.0,
-                    duration: 0.25,
-                    base_color: Color::srgb(0.3, 2.4, 3.2),
-                },
-            ));
-        }
-    }
-
-    for msg in rocket_msgs.read() {
-        commands.spawn(ExpandingRingVfx {
-            origin: msg.pos,
-            max_radius: 55.0,
-            elapsed: 0.0,
-            duration: 0.28,
-            color: Color::srgb(3.2, 1.3, 0.2),
-        });
-    }
-
-    for msg in emp_msgs.read() {
-        commands.spawn(ExpandingRingVfx {
-            origin: msg.pos,
-            max_radius: msg.radius,
-            elapsed: 0.0,
-            duration: 0.45,
-            color: Color::srgb(0.3, 2.6, 3.4),
-        });
-    }
-
-    for msg in railgun_msgs.read() {
-        commands.spawn(BeamVfx {
-            start: msg.start,
-            end: msg.end,
-            elapsed: 0.0,
-            duration: 0.22,
-            color: Color::srgb(1.4, 3.0, 3.6),
-            jagged: false,
-        });
-        if settings.screen_shake {
-            shake.intensity = shake.intensity.max(7.0);
-        }
-    }
-
-    for msg in mortar_msgs.read() {
-        commands.spawn(ExpandingRingVfx {
-            origin: msg.pos,
-            max_radius: msg.radius,
-            elapsed: 0.0,
-            duration: 0.35,
-            color: Color::srgb(3.2, 1.1, 0.2),
-        });
-    }
-
-    for msg in chain_msgs.read() {
-        commands.spawn(BeamVfx {
-            start: msg.from,
-            end: msg.to,
-            elapsed: 0.0,
-            duration: 0.2,
-            color: Color::srgb(3.2, 2.6, 0.4),
-            jagged: true,
-        });
-    }
-
-    for msg in drain_msgs.read() {
-        commands.spawn(BeamVfx {
-            start: msg.from,
-            end: msg.to,
-            elapsed: 0.0,
-            duration: 0.22,
-            color: Color::srgb(2.2, 0.4, 3.2),
-            jagged: false,
-        });
-    }
-
-    for msg in thorns_msgs.read() {
-        commands.spawn(BeamVfx {
-            start: msg.from,
-            end: msg.to,
-            elapsed: 0.0,
-            duration: 0.22,
-            color: Color::srgb(0.3, 2.8, 3.4),
-            jagged: true,
-        });
-    }
-
-    for msg in sector_msgs.read() {
-        commands.spawn(ExpandingRingVfx {
-            origin: msg.arrival_pos,
-            max_radius: 280.0,
-            elapsed: 0.0,
-            duration: 0.55,
-            color: Color::srgb(0.45, 2.8, 3.6),
-        });
-        commands.spawn(ExpandingRingVfx {
-            origin: msg.arrival_pos,
-            max_radius: 190.0,
-            elapsed: 0.0,
-            duration: 0.42,
-            color: Color::srgb(2.2, 0.5, 3.4),
-        });
-    }
-
-    for msg in mine_msgs.read() {
-        commands.spawn(ExpandingRingVfx {
-            origin: msg.pos,
-            max_radius: msg.radius,
-            elapsed: 0.0,
-            duration: 0.38,
-            color: Color::srgb(3.4, 0.25, 0.30),
-        });
-    }
-}
-
-fn spawn_rocket_ember_trails(mut commands: Commands, rockets: Query<(&Position2D, &HomingRocket)>) {
-    for (pos, rocket) in &rockets {
-        let back = Vec2::new(-rocket.angle.cos(), -rocket.angle.sin());
-        commands.spawn((
-            Sprite::from_color(Color::srgb(3.0, 1.1, 0.2), Vec2::splat(3.5)),
-            Transform::from_xyz(pos.0.x, pos.0.y, 7.5),
-            ParticleVfx {
-                velocity: back * 45.0,
-                elapsed: 0.0,
-                duration: 0.22,
-                base_color: Color::srgb(3.0, 1.1, 0.2),
-            },
-        ));
-    }
-}
-
 #[allow(clippy::type_complexity)]
 fn update_alien_tints_and_hit_flash(
     mut commands: Commands,
@@ -1034,61 +835,6 @@ fn update_alien_tints_and_hit_flash(
             } else {
                 mat.color = base_tint.0;
             }
-        }
-    }
-}
-
-fn tick_and_draw_vfx(
-    mut commands: Commands,
-    time: Res<Time>,
-    mut gizmos: Gizmos,
-    mut rings: Query<(Entity, &mut ExpandingRingVfx)>,
-    mut beams: Query<(Entity, &mut BeamVfx)>,
-    mut particles: Query<(Entity, &mut ParticleVfx, &mut Transform, &mut Sprite)>,
-) {
-    let dt = time.delta_secs();
-
-    for (entity, mut ring) in &mut rings {
-        ring.elapsed += dt;
-        let t = (ring.elapsed / ring.duration).clamp(0.0, 1.0);
-        let radius = ring.max_radius * t;
-        let alpha = 1.0 - t;
-        let color = ring.color.with_alpha(alpha);
-        gizmos.circle_2d(Isometry2d::from_translation(ring.origin), radius, color);
-        if ring.elapsed >= ring.duration {
-            commands.entity(entity).despawn();
-        }
-    }
-
-    for (entity, mut beam) in &mut beams {
-        beam.elapsed += dt;
-        let t = (beam.elapsed / beam.duration).clamp(0.0, 1.0);
-        let color = beam.color.with_alpha(1.0 - t);
-        if beam.jagged {
-            // 3-segment jagged lightning bolt
-            let dir = beam.end - beam.start;
-            let perp = Vec2::new(-dir.y, dir.x).normalize_or_zero();
-            let p1 = beam.start.lerp(beam.end, 0.33) + perp * 12.0;
-            let p2 = beam.start.lerp(beam.end, 0.66) - perp * 12.0;
-            gizmos.line_2d(beam.start, p1, color);
-            gizmos.line_2d(p1, p2, color);
-            gizmos.line_2d(p2, beam.end, color);
-        } else {
-            gizmos.line_2d(beam.start, beam.end, color);
-        }
-        if beam.elapsed >= beam.duration {
-            commands.entity(entity).despawn();
-        }
-    }
-
-    for (entity, mut particle, mut transform, mut sprite) in &mut particles {
-        particle.elapsed += dt;
-        let t = (particle.elapsed / particle.duration).clamp(0.0, 1.0);
-        transform.translation.x += particle.velocity.x * dt;
-        transform.translation.y += particle.velocity.y * dt;
-        sprite.color = particle.base_color.with_alpha(1.0 - t);
-        if particle.elapsed >= particle.duration {
-            commands.entity(entity).despawn();
         }
     }
 }

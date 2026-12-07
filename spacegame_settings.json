@@ -4,5 +4,16 @@
   "fps_limit": "Vsync",
   "bloom_preset": "Normal",
   "screen_shake": true,
-  "show_fps_overlay": true
+  "show_fps_overlay": true,
+  "show_damage_numbers": true,
+  "audio": {
+    "master_enabled": false,
+    "master_volume": 0.75,
+    "weapons_sfx": true,
+    "explosions_sfx": true,
+    "abilities_sfx": true,
+    "loot_and_warp_sfx": true,
+    "damage_alerts_sfx": true,
+    "ui_sfx": true
+  }
 }

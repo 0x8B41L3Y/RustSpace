@@ -1,13 +1,15 @@
-//! Tabbed Settings Modal UI (`DISPLAY` | `SAVE / DATA`, ready for `AUDIO`).
+//! Tabbed Settings Modal UI (`DISPLAY` | `AUDIO` | `SAVE / DATA`).
 
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use bevy::ui_widgets::Button as UiButton;
 use domain::settings::{
-    BloomPreset, CAMERA_ZOOM_PRESETS, DisplaySettings, FpsLimit, UI_SCALE_PRESETS,
+    BloomPreset, CAMERA_ZOOM_PRESETS, DisplaySettings, FpsLimit, MASTER_VOLUME_PRESETS,
+    UI_SCALE_PRESETS,
 };
 
+use crate::audio::AudioCategory;
 use crate::save_io::{AUTOSAVE_PATH, SAVES_DIR, SaveRuntimeState};
 
 use super::theme::{
@@ -85,7 +87,7 @@ pub(super) fn spawn_settings_modal(
                         spawn_small_button(hdr, "CLOSE [ESC]", UiAction::CloseModal);
                     });
 
-                    // Clean tab bar: DISPLAY | SAVE / DATA
+                    // Clean tab bar: DISPLAY | AUDIO | SAVE / DATA
                     root.spawn(Node {
                         flex_direction: FlexDirection::Row,
                         column_gap: Val::Px(8.0),
@@ -94,6 +96,7 @@ pub(super) fn spawn_settings_modal(
                     .with_children(|tabs| {
                         let tab_defs = [
                             (SettingsTab::Display, "DISPLAY"),
+                            (SettingsTab::Audio, "AUDIO"),
                             (SettingsTab::SaveData, "SAVE / DATA"),
                         ];
                         for (tab, label) in tab_defs {
@@ -108,6 +111,7 @@ pub(super) fn spawn_settings_modal(
 
                     match active_tab {
                         SettingsTab::Display => spawn_display_tab(root, settings),
+                        SettingsTab::Audio => spawn_audio_tab(root, settings),
                         SettingsTab::SaveData => spawn_save_data_tab(root, save_state),
                     }
                 });
@@ -234,6 +238,160 @@ fn spawn_display_tab(root: &mut ChildSpawnerCommands, settings: &DisplaySettings
             );
         },
     );
+
+    // Row 7: Floating Damage Numbers
+    spawn_setting_row(
+        root,
+        "Floating Damage Numbers",
+        "Displays crisp world-space hit damage and loot pickup pop-ups during combat.",
+        |pills| {
+            spawn_preset_pill(
+                pills,
+                "ON",
+                settings.show_damage_numbers,
+                UiAction::SetShowDamageNumbers(true),
+            );
+            spawn_preset_pill(
+                pills,
+                "OFF",
+                !settings.show_damage_numbers,
+                UiAction::SetShowDamageNumbers(false),
+            );
+        },
+    );
+
+    // Footer actions
+    root.spawn((
+        Node {
+            justify_content: JustifyContent::SpaceBetween,
+            align_items: AlignItems::Center,
+            padding: UiRect::top(Val::Px(10.0)),
+            border: UiRect::top(Val::Px(1.0)),
+            ..default()
+        },
+        BorderColor {
+            top: DIM_BORDER,
+            ..default()
+        },
+    ))
+    .with_children(|footer| {
+        spawn_action_button(
+            footer,
+            "RESET DEFAULTS",
+            UiButtonStyle::amber(),
+            Color::srgb(1.0, 0.85, 0.45),
+            UiAction::ResetSettings,
+        );
+        spawn_action_button(
+            footer,
+            "CLOSE [ESC]",
+            UiButtonStyle::primary(),
+            Color::srgb(0.45, 0.96, 1.0),
+            UiAction::CloseModal,
+        );
+    });
+}
+
+fn spawn_audio_tab(root: &mut ChildSpawnerCommands, settings: &DisplaySettings) {
+    let audio = &settings.audio;
+
+    // Row 1: Master Audio ON/OFF
+    spawn_setting_row(
+        root,
+        "Master Audio",
+        "Global mute switch for all procedurally synthesized sci-fi sound effects.",
+        |pills| {
+            spawn_preset_pill(
+                pills,
+                "ON",
+                audio.master_enabled,
+                UiAction::SetAudioMasterEnabled(true),
+            );
+            spawn_preset_pill(
+                pills,
+                "OFF",
+                !audio.master_enabled,
+                UiAction::SetAudioMasterEnabled(false),
+            );
+        },
+    );
+
+    // Row 2: Master Volume presets
+    spawn_setting_row(
+        root,
+        &format!("Master Volume ({:.0}%)", audio.master_volume * 100.0),
+        "Scales playback gain for all enabled audio categories.",
+        |pills| {
+            for vol in MASTER_VOLUME_PRESETS {
+                let selected = (audio.master_volume - vol).abs() < 0.01;
+                let label = format!("{:.0}%", vol * 100.0);
+                spawn_preset_pill(pills, &label, selected, UiAction::SetAudioMasterVolume(vol));
+            }
+        },
+    );
+
+    // Per-category ON/OFF rows (toggling ON plays a representative sample sound)
+    let category_rows = [
+        (
+            AudioCategory::Weapons,
+            "Weapons & Lasers",
+            "Pulse, Flak, Railgun, and Mortar primary weapon discharges.",
+            audio.weapons_sfx,
+        ),
+        (
+            AudioCategory::Explosions,
+            "Explosions & Detonations",
+            "Alien destruction, Homing Rocket, Mortar, and Proximity Mine blasts.",
+            audio.explosions_sfx,
+        ),
+        (
+            AudioCategory::Abilities,
+            "Abilities (Dash / EMP / Rockets / Zaps)",
+            "Rocket launches, Micro-Warp Dash, EMP shockwave, Chain Lightning, SAB, Thorns.",
+            audio.abilities_sfx,
+        ),
+        (
+            AudioCategory::LootAndWarp,
+            "Loot Pickups & Jump Gates",
+            "Bonus Box / Cargo chimes and Jump Gate sector warp sweeps.",
+            audio.loot_and_warp_sfx,
+        ),
+        (
+            AudioCategory::DamageAlerts,
+            "Damage & Respawn Alerts",
+            "Player shield/hull hit feedback and base respawn boot-up chime.",
+            audio.damage_alerts_sfx,
+        ),
+        (
+            AudioCategory::Ui,
+            "UI Hover, Clicks & Chimes",
+            "Button hover ticks, tactile clicks, purchase chimes, and error buzzes.",
+            audio.ui_sfx,
+        ),
+    ];
+
+    for (category, title, subtitle, enabled) in category_rows {
+        spawn_setting_row(root, title, subtitle, |pills| {
+            spawn_preset_pill(
+                pills,
+                "ON",
+                enabled,
+                UiAction::SetAudioCategory {
+                    category,
+                    enabled: true,
+                },
+            );
+            spawn_preset_pill(
+                pills,
+                "OFF",
+                !enabled,
+                UiAction::SetAudioCategory {
+                    category,
+                    enabled: false,
+                },
+            );
+        });
+    }
 
     // Footer actions
     root.spawn((
