@@ -26,30 +26,65 @@ pub(super) fn spawn_dev_bar(commands: &mut Commands) {
             ..default()
         })
         .with_children(|col| {
-            col.spawn((
-                UiButton,
-                Hovered::default(),
-                UiAction::ToggleDevBar,
-                toggle_style,
-                UiTransform::IDENTITY,
-                Node {
-                    padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
-                    border: UiRect::all(Val::Px(1.0)),
-                    border_radius: BorderRadius::all(Val::Px(4.0)),
-                    ..default()
-                },
-                BackgroundColor(toggle_style.normal_bg),
-                BorderColor::all(toggle_style.normal_border),
-            ))
-            .with_children(|btn| {
-                btn.spawn((
-                    Text::new("[DEV ~]"),
-                    TextFont {
-                        font_size: FontSize::Px(12.0),
+            col.spawn(Node {
+                flex_direction: FlexDirection::Row,
+                column_gap: Val::Px(6.0),
+                align_items: AlignItems::Center,
+                ..default()
+            })
+            .with_children(|row| {
+                let settings_style = UiButtonStyle::primary();
+                row.spawn((
+                    UiButton,
+                    Hovered::default(),
+                    UiAction::OpenSettings,
+                    settings_style,
+                    UiTransform::IDENTITY,
+                    Node {
+                        padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(4.0)),
                         ..default()
                     },
-                    TextColor(Color::srgb(1.0, 0.8, 0.35)),
-                ));
+                    BackgroundColor(settings_style.normal_bg),
+                    BorderColor::all(settings_style.normal_border),
+                ))
+                .with_children(|btn| {
+                    btn.spawn((
+                        Text::new("[⚙ SETTINGS]"),
+                        TextFont {
+                            font_size: FontSize::Px(12.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(0.45, 0.96, 1.0)),
+                    ));
+                });
+
+                row.spawn((
+                    UiButton,
+                    Hovered::default(),
+                    UiAction::ToggleDevBar,
+                    toggle_style,
+                    UiTransform::IDENTITY,
+                    Node {
+                        padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(4.0)),
+                        ..default()
+                    },
+                    BackgroundColor(toggle_style.normal_bg),
+                    BorderColor::all(toggle_style.normal_border),
+                ))
+                .with_children(|btn| {
+                    btn.spawn((
+                        Text::new("[DEV ~]"),
+                        TextFont {
+                            font_size: FontSize::Px(12.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(1.0, 0.8, 0.35)),
+                    ));
+                });
             });
 
             col.spawn((

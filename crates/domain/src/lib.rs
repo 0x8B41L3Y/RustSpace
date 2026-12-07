@@ -12,6 +12,7 @@ pub mod models;
 pub mod movement;
 pub mod projectile;
 pub mod repair;
+pub mod settings;
 pub mod spawn;
 pub mod status_effects;
 

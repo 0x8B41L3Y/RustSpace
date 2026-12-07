@@ -4,11 +4,11 @@
 //! starfield, Gizmos overlays, transient combat VFX, and mapping raw OS input into `sim::PlayerInput`.
 
 mod meshes;
+mod settings;
 mod ui;
 
-use bevy::camera::Hdr;
+use bevy::camera::{Hdr, ScalingMode};
 use bevy::picking::hover::Hovered;
-use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::remote::{RemotePlugin, http::RemoteHttpPlugin};
 use bevy::ui::Pressed;
@@ -17,6 +17,10 @@ use bevy::window::PrimaryWindow;
 use domain::config::{PLAYER_SPAWN_POSITION, laser_ammo_stats};
 use domain::models::{AlienType, LaserAmmoType, WeaponArchetype};
 use domain::status_effects::StatusEffectKind;
+use settings::{
+    AppSettings, CAMERA_VIEWPORT_HEIGHT, DisplaySettingsPlugin, bloom_for_preset, load_settings,
+    present_mode_for,
+};
 use sim::{
     AimState, Alien, AlienHitMessage, ChainLightningMessage, EmpBurstMessage, Health, HomingRocket,
     LaserProjectile, MortarExplodedMessage, Player, PlayerDashMessage, PlayerInput, Position2D,
@@ -80,18 +84,27 @@ struct ParticleVfx {
 }
 
 fn main() {
+    let initial_settings = load_settings();
+
     App::new()
         .insert_resource(ClearColor(Color::srgb(0.015, 0.02, 0.05)))
         .init_resource::<CameraShake>()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "Spacegame — Bevy 0.20 HDR".to_string(),
+                present_mode: present_mode_for(initial_settings.fps_limit),
                 ..default()
             }),
             ..default()
         }))
         .add_plugins((RemotePlugin::default(), RemoteHttpPlugin::default()))
-        .add_plugins((SimPlugin, GameUiPlugin))
+        .add_plugins((
+            SimPlugin,
+            DisplaySettingsPlugin {
+                initial: initial_settings,
+            },
+            GameUiPlugin,
+        ))
         .add_systems(Startup, (setup_camera, init_vector_assets, spawn_starfield))
         .add_systems(
             Update,
@@ -116,14 +129,24 @@ fn main() {
         .run();
 }
 
-fn setup_camera(mut commands: Commands) {
+fn setup_camera(mut commands: Commands, settings: Res<AppSettings>) {
     let spawn = to_bevy_vec2(PLAYER_SPAWN_POSITION);
-    commands.spawn((
+    let projection = Projection::Orthographic(OrthographicProjection {
+        scaling_mode: ScalingMode::FixedVertical {
+            viewport_height: CAMERA_VIEWPORT_HEIGHT,
+        },
+        scale: settings.camera_zoom,
+        ..OrthographicProjection::default_2d()
+    });
+    let mut cam = commands.spawn((
         Camera2d,
         Hdr,
-        Bloom::NATURAL,
+        projection,
         Transform::from_xyz(spawn.x, spawn.y, 0.0),
     ));
+    if let Some(bloom) = bloom_for_preset(settings.bloom_preset) {
+        cam.insert(bloom);
+    }
 }
 
 fn init_vector_assets(
@@ -382,6 +405,7 @@ fn sync_player_orientation_and_thrusters(
 #[allow(clippy::too_many_arguments)]
 fn spawn_combat_vfx_from_messages(
     mut commands: Commands,
+    settings: Res<AppSettings>,
     mut shake: ResMut<CameraShake>,
     mut hit_msgs: MessageReader<AlienHitMessage>,
     mut dash_msgs: MessageReader<PlayerDashMessage>,
@@ -444,7 +468,9 @@ fn spawn_combat_vfx_from_messages(
             color: Color::srgb(1.4, 3.0, 3.6),
             jagged: false,
         });
-        shake.intensity = shake.intensity.max(7.0);
+        if settings.screen_shake {
+            shake.intensity = shake.intensity.max(7.0);
+        }
     }
 
     for msg in mortar_msgs.read() {
@@ -611,6 +637,7 @@ fn tick_and_draw_vfx(
 
 fn follow_player_camera(
     time: Res<Time>,
+    settings: Res<AppSettings>,
     mut shake: ResMut<CameraShake>,
     player_q: Query<&Position2D, With<Player>>,
     mut camera_q: Query<&mut Transform, With<Camera2d>>,
@@ -623,7 +650,9 @@ fn follow_player_camera(
     let current = cam_transform.translation.truncate();
     let mut next = current.lerp(player_pos.0, smoothing);
 
-    if shake.intensity > 0.05 {
+    if !settings.screen_shake {
+        shake.intensity = 0.0;
+    } else if shake.intensity > 0.05 {
         let phase = time.elapsed_secs() * 55.0;
         next.x += phase.sin() * shake.intensity;
         next.y += (phase * 1.37).cos() * shake.intensity;

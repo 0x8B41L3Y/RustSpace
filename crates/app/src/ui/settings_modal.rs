@@ -1,0 +1,392 @@
+//! Display, scaling, and performance Settings Modal UI.
+
+use bevy::picking::hover::Hovered;
+use bevy::prelude::*;
+use bevy::text::FontSize;
+use bevy::ui_widgets::Button as UiButton;
+use domain::settings::{
+    BloomPreset, CAMERA_ZOOM_PRESETS, DisplaySettings, FpsLimit, UI_SCALE_PRESETS,
+};
+
+use super::theme::{
+    BACKDROP_BG, CARD_BG, CYAN_BORDER, DIM_BORDER, MODAL_BG, UiButtonStyle, active_glow_shadow,
+    modal_shadow,
+};
+use super::{ModalRoot, UiAction, spawn_small_button};
+
+pub(super) fn spawn_settings_modal(commands: &mut Commands, settings: &DisplaySettings) {
+    commands
+        .spawn((
+            ModalRoot,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                right: Val::Px(0.0),
+                top: Val::Px(0.0),
+                bottom: Val::Px(0.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                padding: UiRect::all(Val::Px(24.0)),
+                ..default()
+            },
+            BackgroundColor(BACKDROP_BG),
+            GlobalZIndex(20),
+        ))
+        .with_children(|backdrop| {
+            backdrop
+                .spawn((
+                    Node {
+                        width: Val::Percent(88.0),
+                        max_width: Val::Px(780.0),
+                        flex_direction: FlexDirection::Column,
+                        padding: UiRect::all(Val::Px(18.0)),
+                        row_gap: Val::Px(12.0),
+                        border: UiRect::all(Val::Px(2.0)),
+                        border_radius: BorderRadius::all(Val::Px(8.0)),
+                        ..default()
+                    },
+                    BackgroundColor(MODAL_BG),
+                    BorderColor::all(CYAN_BORDER),
+                    modal_shadow(),
+                ))
+                .with_children(|root| {
+                    // Header bar
+                    root.spawn((
+                        Node {
+                            justify_content: JustifyContent::SpaceBetween,
+                            align_items: AlignItems::Center,
+                            padding: UiRect::bottom(Val::Px(10.0)),
+                            border: UiRect::bottom(Val::Px(1.0)),
+                            ..default()
+                        },
+                        BorderColor {
+                            bottom: DIM_BORDER,
+                            ..default()
+                        },
+                    ))
+                    .with_children(|hdr| {
+                        hdr.spawn((
+                            Text::new("DISPLAY & PERFORMANCE SETTINGS"),
+                            TextFont {
+                                font_size: FontSize::Px(16.0),
+                                ..default()
+                            },
+                            TextColor(Color::srgb(0.45, 0.96, 1.0)),
+                        ));
+
+                        spawn_small_button(hdr, "CLOSE [ESC]", UiAction::CloseModal);
+                    });
+
+                    // Row 1: UI Scale
+                    spawn_setting_row(
+                        root,
+                        &format!("UI Scale ({:.0}%)", settings.ui_scale * 100.0),
+                        "Scales HUD and modal interfaces cleanly without changing window resolution.",
+                        |pills| {
+                            for scale in UI_SCALE_PRESETS {
+                                let selected = (settings.ui_scale - scale).abs() < 0.01;
+                                let label = format!("{:.0}%", scale * 100.0);
+                                spawn_preset_pill(
+                                    pills,
+                                    &label,
+                                    selected,
+                                    UiAction::SetUiScale(scale),
+                                );
+                            }
+                        },
+                    );
+
+                    // Row 2: Camera Zoom
+                    spawn_setting_row(
+                        root,
+                        &format!("Camera Zoom ({:.2}x)", settings.camera_zoom),
+                        "Adjusts battlefield view distance (also controllable with Mouse Wheel).",
+                        |pills| {
+                            let zoom_labels = [
+                                (CAMERA_ZOOM_PRESETS[0], "Close (0.75x)"),
+                                (CAMERA_ZOOM_PRESETS[1], "Normal (1.0x)"),
+                                (CAMERA_ZOOM_PRESETS[2], "Wide (1.25x)"),
+                                (CAMERA_ZOOM_PRESETS[3], "Tactical (1.5x)"),
+                            ];
+                            for (zoom, label) in zoom_labels {
+                                let selected = (settings.camera_zoom - zoom).abs() < 0.02;
+                                spawn_preset_pill(
+                                    pills,
+                                    label,
+                                    selected,
+                                    UiAction::SetCameraZoom(zoom),
+                                );
+                            }
+                        },
+                    );
+
+                    // Row 3: Framerate Limit
+                    spawn_setting_row(
+                        root,
+                        "Framerate Limit",
+                        "VSync locks to monitor refresh; explicit caps reduce power & fan noise.",
+                        |pills| {
+                            let limits = [
+                                FpsLimit::Vsync,
+                                FpsLimit::Cap30,
+                                FpsLimit::Cap60,
+                                FpsLimit::Cap90,
+                                FpsLimit::Cap120,
+                                FpsLimit::Uncapped,
+                            ];
+                            for limit in limits {
+                                let selected = settings.fps_limit == limit;
+                                spawn_preset_pill(
+                                    pills,
+                                    limit.label(),
+                                    selected,
+                                    UiAction::SetFpsLimit(limit),
+                                );
+                            }
+                        },
+                    );
+
+                    // Row 4: HDR Bloom
+                    spawn_setting_row(
+                        root,
+                        "HDR Bloom",
+                        "Controls neon glow intensity around ships, beams, and explosions.",
+                        |pills| {
+                            let presets = [
+                                BloomPreset::Off,
+                                BloomPreset::Subtle,
+                                BloomPreset::Normal,
+                                BloomPreset::High,
+                            ];
+                            for preset in presets {
+                                let selected = settings.bloom_preset == preset;
+                                spawn_preset_pill(
+                                    pills,
+                                    preset.label(),
+                                    selected,
+                                    UiAction::SetBloomPreset(preset),
+                                );
+                            }
+                        },
+                    );
+
+                    // Row 5: Screen Shake
+                    spawn_setting_row(
+                        root,
+                        "Screen Shake",
+                        "Camera recoil impulse on heavy weapon discharges such as Railgun shots.",
+                        |pills| {
+                            spawn_preset_pill(
+                                pills,
+                                "ON",
+                                settings.screen_shake,
+                                UiAction::SetScreenShake(true),
+                            );
+                            spawn_preset_pill(
+                                pills,
+                                "OFF",
+                                !settings.screen_shake,
+                                UiAction::SetScreenShake(false),
+                            );
+                        },
+                    );
+
+                    // Row 6: FPS Counter
+                    spawn_setting_row(
+                        root,
+                        "FPS Counter",
+                        "Shows a compact live FPS and frame-time telemetry pill on the HUD.",
+                        |pills| {
+                            spawn_preset_pill(
+                                pills,
+                                "ON",
+                                settings.show_fps_overlay,
+                                UiAction::SetShowFpsOverlay(true),
+                            );
+                            spawn_preset_pill(
+                                pills,
+                                "OFF",
+                                !settings.show_fps_overlay,
+                                UiAction::SetShowFpsOverlay(false),
+                            );
+                        },
+                    );
+
+                    // Footer actions
+                    root.spawn((
+                        Node {
+                            justify_content: JustifyContent::SpaceBetween,
+                            align_items: AlignItems::Center,
+                            padding: UiRect::top(Val::Px(10.0)),
+                            border: UiRect::top(Val::Px(1.0)),
+                            ..default()
+                        },
+                        BorderColor {
+                            top: DIM_BORDER,
+                            ..default()
+                        },
+                    ))
+                    .with_children(|footer| {
+                        let reset_style = UiButtonStyle::amber();
+                        footer
+                            .spawn((
+                                UiButton,
+                                Hovered::default(),
+                                UiAction::ResetSettings,
+                                reset_style,
+                                UiTransform::IDENTITY,
+                                Node {
+                                    padding: UiRect::axes(Val::Px(12.0), Val::Px(6.0)),
+                                    border: UiRect::all(Val::Px(1.5)),
+                                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(reset_style.normal_bg),
+                                BorderColor::all(reset_style.normal_border),
+                            ))
+                            .with_children(|btn| {
+                                btn.spawn((
+                                    Text::new("RESET DEFAULTS"),
+                                    TextFont {
+                                        font_size: FontSize::Px(12.0),
+                                        ..default()
+                                    },
+                                    TextColor(Color::srgb(1.0, 0.85, 0.45)),
+                                ));
+                            });
+
+                        let close_style = UiButtonStyle::primary();
+                        footer
+                            .spawn((
+                                UiButton,
+                                Hovered::default(),
+                                UiAction::CloseModal,
+                                close_style,
+                                UiTransform::IDENTITY,
+                                Node {
+                                    padding: UiRect::axes(Val::Px(14.0), Val::Px(6.0)),
+                                    border: UiRect::all(Val::Px(1.5)),
+                                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(close_style.normal_bg),
+                                BorderColor::all(close_style.normal_border),
+                            ))
+                            .with_children(|btn| {
+                                btn.spawn((
+                                    Text::new("CLOSE [ESC]"),
+                                    TextFont {
+                                        font_size: FontSize::Px(12.0),
+                                        ..default()
+                                    },
+                                    TextColor(Color::srgb(0.45, 0.96, 1.0)),
+                                ));
+                            });
+                    });
+                });
+        });
+}
+
+fn spawn_setting_row(
+    parent: &mut ChildSpawnerCommands,
+    title: &str,
+    subtitle: &str,
+    build_pills: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    parent
+        .spawn((
+            Node {
+                flex_direction: FlexDirection::Row,
+                justify_content: JustifyContent::SpaceBetween,
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(16.0),
+                padding: UiRect::axes(Val::Px(12.0), Val::Px(9.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(6.0)),
+                ..default()
+            },
+            BackgroundColor(CARD_BG),
+            BorderColor::all(DIM_BORDER),
+        ))
+        .with_children(|row| {
+            row.spawn(Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(2.0),
+                flex_shrink: 1.0,
+                ..default()
+            })
+            .with_children(|left| {
+                left.spawn((
+                    Text::new(title),
+                    TextFont {
+                        font_size: FontSize::Px(13.0),
+                        ..default()
+                    },
+                    TextColor(Color::srgb(0.92, 0.97, 1.0)),
+                ));
+                left.spawn((
+                    Text::new(subtitle),
+                    TextFont {
+                        font_size: FontSize::Px(10.5),
+                        ..default()
+                    },
+                    TextColor(Color::srgb(0.60, 0.72, 0.84)),
+                ));
+            });
+
+            row.spawn(Node {
+                flex_direction: FlexDirection::Row,
+                flex_wrap: FlexWrap::Wrap,
+                justify_content: JustifyContent::FlexEnd,
+                column_gap: Val::Px(6.0),
+                row_gap: Val::Px(6.0),
+                ..default()
+            })
+            .with_children(build_pills);
+        });
+}
+
+fn spawn_preset_pill(
+    parent: &mut ChildSpawnerCommands,
+    label: &str,
+    selected: bool,
+    action: UiAction,
+) {
+    let style = if selected {
+        UiButtonStyle::active()
+    } else {
+        UiButtonStyle::subtle()
+    };
+    let mut cmd = parent.spawn((
+        UiButton,
+        Hovered::default(),
+        action,
+        style,
+        UiTransform::IDENTITY,
+        Node {
+            padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
+            border: UiRect::all(Val::Px(if selected { 1.5 } else { 1.0 })),
+            border_radius: BorderRadius::all(Val::Px(4.0)),
+            ..default()
+        },
+        BackgroundColor(style.normal_bg),
+        BorderColor::all(style.normal_border),
+    ));
+    if selected {
+        cmd.insert(active_glow_shadow(CYAN_BORDER));
+    }
+    cmd.with_children(|btn| {
+        btn.spawn((
+            Text::new(label),
+            TextFont {
+                font_size: FontSize::Px(11.5),
+                ..default()
+            },
+            TextColor(if selected {
+                Color::srgb(0.95, 1.0, 1.0)
+            } else {
+                Color::srgb(0.78, 0.88, 0.96)
+            }),
+        ));
+    });
+}

@@ -5,6 +5,7 @@ mod dev_bar;
 mod hangar;
 mod hud;
 mod minimap;
+mod settings_modal;
 mod shop;
 mod theme;
 mod toast;
@@ -22,11 +23,14 @@ use domain::config::{
 use domain::economy::{can_afford, can_purchase_item, can_upgrade_item};
 use domain::equipment::can_equip_item;
 use domain::models::{AmmoPackKind, InventoryItem, LaserAmmoType};
+use domain::settings::{BloomPreset, DisplaySettings, FpsLimit};
 use sim::{
     AmmoStock, DevCommandMessage, PlayerInput, PlayerLoadout, PlayerProgression,
     PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage, SimPaused,
     ToggleEquipMessage, UpgradeItemMessage,
 };
+
+use crate::settings::AppSettings;
 
 use theme::{
     FLASH_AMBER, FLASH_CYAN, FLASH_GREEN, FLASH_RED, UiButtonStyle, UiClickFlash,
@@ -43,6 +47,7 @@ pub enum ActiveModal {
     None,
     Shop,
     Hangar,
+    Settings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -71,6 +76,7 @@ pub(super) enum UiAction {
     ToggleDevBar,
     OpenShop,
     OpenHangar,
+    OpenSettings,
     CloseModal,
     SelectShopTab(ShopTab),
     SelectAmmo(LaserAmmoType),
@@ -79,6 +85,13 @@ pub(super) enum UiAction {
     BuyAmmo(AmmoPackKind),
     ToggleEquip(String),
     UpgradeItem(String),
+    SetUiScale(f32),
+    SetCameraZoom(f32),
+    SetFpsLimit(FpsLimit),
+    SetBloomPreset(BloomPreset),
+    SetScreenShake(bool),
+    SetShowFpsOverlay(bool),
+    ResetSettings,
     Dev(DevCommandMessage),
 }
 
@@ -188,6 +201,15 @@ fn handle_ui_hotkeys(
         ui_state.modal_dirty = true;
     }
 
+    if keys.just_pressed(KeyCode::KeyO) || keys.just_pressed(KeyCode::F10) {
+        ui_state.active_modal = if ui_state.active_modal == ActiveModal::Settings {
+            ActiveModal::None
+        } else {
+            ActiveModal::Settings
+        };
+        ui_state.modal_dirty = true;
+    }
+
     if keys.just_pressed(KeyCode::Backquote) {
         ui_state.show_dev_bar = !ui_state.show_dev_bar;
     }
@@ -213,6 +235,7 @@ fn handle_ui_button_clicks(
     mut click: On<PointerClick>,
     mut commands: Commands,
     mut ui_state: ResMut<UiState>,
+    mut settings: ResMut<AppSettings>,
     mut player_input: ResMut<PlayerInput>,
     progression: Res<PlayerProgression>,
     loadout: Res<PlayerLoadout>,
@@ -247,6 +270,15 @@ fn handle_ui_button_clicks(
         }
         UiAction::OpenHangar => {
             ui_state.active_modal = ActiveModal::Hangar;
+            ui_state.modal_dirty = true;
+            FLASH_CYAN
+        }
+        UiAction::OpenSettings => {
+            ui_state.active_modal = if ui_state.active_modal == ActiveModal::Settings {
+                ActiveModal::None
+            } else {
+                ActiveModal::Settings
+            };
             ui_state.modal_dirty = true;
             FLASH_CYAN
         }
@@ -425,6 +457,47 @@ fn handle_ui_button_clicks(
                 FLASH_RED
             }
         }
+        UiAction::SetUiScale(scale) => {
+            settings.ui_scale = *scale;
+            settings.0 = settings.0.sanitized();
+            ui_state.modal_dirty = true;
+            FLASH_CYAN
+        }
+        UiAction::SetCameraZoom(zoom) => {
+            settings.camera_zoom = *zoom;
+            settings.0 = settings.0.sanitized();
+            ui_state.modal_dirty = true;
+            FLASH_CYAN
+        }
+        UiAction::SetFpsLimit(limit) => {
+            settings.fps_limit = *limit;
+            ui_state.modal_dirty = true;
+            FLASH_CYAN
+        }
+        UiAction::SetBloomPreset(preset) => {
+            settings.bloom_preset = *preset;
+            ui_state.modal_dirty = true;
+            FLASH_CYAN
+        }
+        UiAction::SetScreenShake(enabled) => {
+            settings.screen_shake = *enabled;
+            ui_state.modal_dirty = true;
+            FLASH_CYAN
+        }
+        UiAction::SetShowFpsOverlay(enabled) => {
+            settings.show_fps_overlay = *enabled;
+            ui_state.modal_dirty = true;
+            FLASH_CYAN
+        }
+        UiAction::ResetSettings => {
+            settings.0 = DisplaySettings::default();
+            ui_state.modal_dirty = true;
+            toasts.write(UiToastMessage {
+                kind: ToastKind::Success,
+                text: "Settings Reset to Defaults".to_string(),
+            });
+            FLASH_AMBER
+        }
         UiAction::Dev(cmd) => {
             dev_cmd.write(*cmd);
             let msg = match *cmd {
@@ -457,13 +530,17 @@ fn sync_sim_pause(ui_state: Res<UiState>, mut paused: ResMut<SimPaused>) {
 fn rebuild_modal_if_dirty(
     mut commands: Commands,
     mut ui_state: ResMut<UiState>,
+    settings: Res<AppSettings>,
     progression: Res<PlayerProgression>,
     loadout: Res<PlayerLoadout>,
     ammo: Res<AmmoStock>,
     existing_modal_q: Query<Entity, With<ModalRoot>>,
 ) {
-    if ui_state.active_modal != ActiveModal::None
-        && (progression.is_changed() || loadout.is_changed() || ammo.is_changed())
+    if (matches!(
+        ui_state.active_modal,
+        ActiveModal::Shop | ActiveModal::Hangar
+    ) && (progression.is_changed() || loadout.is_changed() || ammo.is_changed()))
+        || (ui_state.active_modal == ActiveModal::Settings && settings.is_changed())
     {
         ui_state.modal_dirty = true;
     }
@@ -490,6 +567,9 @@ fn rebuild_modal_if_dirty(
         }
         ActiveModal::Hangar => {
             hangar::spawn_hangar_modal(&mut commands, &progression, &loadout);
+        }
+        ActiveModal::Settings => {
+            settings_modal::spawn_settings_modal(&mut commands, &settings.0);
         }
     }
 }

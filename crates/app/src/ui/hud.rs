@@ -209,7 +209,7 @@ pub(super) fn spawn_main_hud(mut commands: Commands, config: Res<WorldConfig>) {
             .with_children(|p| {
                 p.spawn((
                     Text::new(
-                        "WASD / Arrows: Move\nLMB: Primary Fire\nSpace / RMB / F: Homing Rockets\nShift: Micro-Warp Dash\nE: EMP Shockwave\n1-5: Switch Elemental Ammo\nI: Ship Hangar | B: Station Shop (Base)\n`: Toggle Dev Bar | F1-F4: Test Archetypes (F5: Reset)",
+                        "WASD / Arrows: Move\nLMB: Primary Fire\nSpace / RMB / F: Homing Rockets\nShift: Micro-Warp Dash\nE: EMP Shockwave\n1-5: Switch Elemental Ammo\nScroll: Camera Zoom\nI: Ship Hangar | B: Station Shop (Base) | O / F10: Settings\n`: Toggle Dev Bar | F1-F4: Test Archetypes (F5: Reset)",
                     ),
                     TextFont {
                         font_size: FontSize::Px(11.5),
