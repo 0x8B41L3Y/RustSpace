@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use domain::models::AlienType;
 use sim::{Alien, Player, Position2D, WorldConfig};
 
-use super::CYAN_BORDER;
+use super::theme::{CYAN_BORDER, panel_shadow};
 
 const MINIMAP_W: f32 = 200.0;
 const MINIMAP_H: f32 = 100.0;
@@ -35,11 +35,13 @@ pub(super) fn spawn_minimap(commands: &mut Commands, config: &WorldConfig) {
                 width: Val::Px(MINIMAP_W),
                 height: Val::Px(MINIMAP_H),
                 border: UiRect::all(Val::Px(1.5)),
+                border_radius: BorderRadius::all(Val::Px(8.0)),
                 overflow: Overflow::clip(),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.02, 0.04, 0.08, 0.85)),
+            BackgroundColor(Color::srgba(0.02, 0.04, 0.08, 0.88)),
             BorderColor::all(CYAN_BORDER),
+            panel_shadow(),
         ))
         .with_children(|map| {
             // Base Safe Zone box on minimap
@@ -51,6 +53,7 @@ pub(super) fn spawn_minimap(commands: &mut Commands, config: &WorldConfig) {
                     width: Val::Px(sz_w),
                     height: Val::Px(sz_h),
                     border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(2.0)),
                     ..default()
                 },
                 BackgroundColor(Color::srgba(0.1, 0.9, 0.45, 0.18)),
@@ -66,6 +69,7 @@ pub(super) fn spawn_minimap(commands: &mut Commands, config: &WorldConfig) {
                     bottom: Val::Px(0.0),
                     width: Val::Px(5.0),
                     height: Val::Px(5.0),
+                    border_radius: BorderRadius::MAX,
                     ..default()
                 },
                 BackgroundColor(Color::srgb(0.2, 1.0, 1.0)),
@@ -114,6 +118,7 @@ pub(super) fn update_minimap(
                         bottom: Val::Px(bottom),
                         width: Val::Px(size),
                         height: Val::Px(size),
+                        border_radius: BorderRadius::MAX,
                         ..default()
                     },
                     BackgroundColor(color),

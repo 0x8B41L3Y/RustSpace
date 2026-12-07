@@ -1,0 +1,314 @@
+//! Sci-fi UI color palette, button hover/press/flash animations, shadows, and cursor feedback.
+
+use bevy::picking::hover::Hovered;
+use bevy::prelude::*;
+use bevy::ui::Pressed;
+use bevy::window::{CursorIcon, PrimaryWindow, SystemCursorIcon};
+
+pub(super) const PANEL_BG: Color = Color::srgba(0.04, 0.06, 0.11, 0.90);
+pub(super) const CARD_BG: Color = Color::srgba(0.07, 0.10, 0.17, 0.95);
+pub(super) const MODAL_BG: Color = Color::srgba(0.03, 0.05, 0.10, 0.97);
+pub(super) const BACKDROP_BG: Color = Color::srgba(0.01, 0.02, 0.05, 0.72);
+pub(super) const CYAN_BORDER: Color = Color::srgba(0.15, 0.85, 1.0, 0.78);
+pub(super) const CYAN_BRIGHT: Color = Color::srgba(0.45, 0.96, 1.0, 1.0);
+pub(super) const DIM_BORDER: Color = Color::srgba(0.25, 0.35, 0.50, 0.55);
+pub(super) const AMBER_BORDER: Color = Color::srgba(1.0, 0.68, 0.22, 0.85);
+pub(super) const EMERALD_BORDER: Color = Color::srgba(0.20, 0.95, 0.55, 0.85);
+
+pub(super) const BTN_NORMAL: Color = Color::srgba(0.10, 0.16, 0.26, 0.95);
+pub(super) const BTN_HOVER: Color = Color::srgba(0.15, 0.27, 0.42, 0.98);
+pub(super) const BTN_PRESSED: Color = Color::srgba(0.20, 0.48, 0.65, 1.0);
+pub(super) const BTN_ACTIVE: Color = Color::srgba(0.12, 0.40, 0.54, 0.96);
+pub(super) const BTN_ACTIVE_HOVER: Color = Color::srgba(0.16, 0.52, 0.68, 1.0);
+pub(super) const BTN_ACTIVE_PRESSED: Color = Color::srgba(0.24, 0.66, 0.82, 1.0);
+pub(super) const BTN_DISABLED: Color = Color::srgba(0.11, 0.12, 0.16, 0.68);
+
+pub(super) const FLASH_CYAN: Color = Color::srgba(0.45, 0.96, 1.0, 1.0);
+pub(super) const FLASH_GREEN: Color = Color::srgba(0.25, 1.0, 0.60, 1.0);
+pub(super) const FLASH_AMBER: Color = Color::srgba(1.0, 0.78, 0.25, 1.0);
+pub(super) const FLASH_RED: Color = Color::srgba(1.0, 0.28, 0.30, 1.0);
+
+/// Reusable styling & interactive state colors for Bevy 0.20.1 UI buttons.
+#[derive(Component, Debug, Clone, Copy)]
+pub(super) struct UiButtonStyle {
+    pub normal_bg: Color,
+    pub hover_bg: Color,
+    pub pressed_bg: Color,
+    pub normal_border: Color,
+    pub hover_border: Color,
+    pub disabled: bool,
+}
+
+impl UiButtonStyle {
+    #[must_use]
+    pub(super) const fn primary() -> Self {
+        Self {
+            normal_bg: BTN_NORMAL,
+            hover_bg: BTN_HOVER,
+            pressed_bg: BTN_PRESSED,
+            normal_border: CYAN_BORDER,
+            hover_border: CYAN_BRIGHT,
+            disabled: false,
+        }
+    }
+
+    #[must_use]
+    pub(super) const fn subtle() -> Self {
+        Self {
+            normal_bg: BTN_NORMAL,
+            hover_bg: BTN_HOVER,
+            pressed_bg: BTN_PRESSED,
+            normal_border: DIM_BORDER,
+            hover_border: CYAN_BORDER,
+            disabled: false,
+        }
+    }
+
+    #[must_use]
+    pub(super) const fn active() -> Self {
+        Self {
+            normal_bg: BTN_ACTIVE,
+            hover_bg: BTN_ACTIVE_HOVER,
+            pressed_bg: BTN_ACTIVE_PRESSED,
+            normal_border: CYAN_BORDER,
+            hover_border: CYAN_BRIGHT,
+            disabled: false,
+        }
+    }
+
+    #[must_use]
+    pub(super) const fn disabled() -> Self {
+        Self {
+            normal_bg: BTN_DISABLED,
+            hover_bg: BTN_DISABLED,
+            pressed_bg: BTN_DISABLED,
+            normal_border: DIM_BORDER,
+            hover_border: DIM_BORDER,
+            disabled: true,
+        }
+    }
+
+    #[must_use]
+    pub(super) const fn amber() -> Self {
+        Self {
+            normal_bg: BTN_NORMAL,
+            hover_bg: Color::srgba(0.26, 0.20, 0.11, 0.98),
+            pressed_bg: Color::srgba(0.42, 0.30, 0.14, 1.0),
+            normal_border: AMBER_BORDER,
+            hover_border: Color::srgba(1.0, 0.85, 0.40, 1.0),
+            disabled: false,
+        }
+    }
+
+    #[must_use]
+    pub(super) const fn emerald() -> Self {
+        Self {
+            normal_bg: BTN_NORMAL,
+            hover_bg: Color::srgba(0.11, 0.32, 0.22, 0.98),
+            pressed_bg: Color::srgba(0.16, 0.48, 0.32, 1.0),
+            normal_border: EMERALD_BORDER,
+            hover_border: Color::srgba(0.40, 1.0, 0.72, 1.0),
+            disabled: false,
+        }
+    }
+
+    #[must_use]
+    pub(super) fn ammo_slot(accent: Color, selected: bool) -> Self {
+        Self {
+            normal_bg: if selected { BTN_ACTIVE } else { BTN_NORMAL },
+            hover_bg: if selected {
+                BTN_ACTIVE_HOVER
+            } else {
+                BTN_HOVER
+            },
+            pressed_bg: BTN_ACTIVE_PRESSED,
+            normal_border: if selected {
+                lerp_color(accent, Color::WHITE, 0.25)
+            } else {
+                accent.with_alpha(0.65)
+            },
+            hover_border: lerp_color(accent, Color::WHITE, 0.4),
+            disabled: false,
+        }
+    }
+}
+
+/// Short highlight flash blended into a button or cooldown tile on click / ability ready.
+#[derive(Component, Debug, Clone, Copy)]
+pub(super) struct UiClickFlash {
+    pub elapsed: f32,
+    pub duration: f32,
+    pub flash_color: Color,
+}
+
+impl UiClickFlash {
+    #[must_use]
+    pub(super) const fn new(flash_color: Color) -> Self {
+        Self {
+            elapsed: 0.0,
+            duration: 0.18,
+            flash_color,
+        }
+    }
+}
+
+/// Rest-state colors for non-button UI tiles (e.g., cooldown tiles) that can receive `UiClickFlash`.
+#[derive(Component, Debug, Clone, Copy)]
+pub(super) struct UiTileBaseColors {
+    pub base_bg: Color,
+    pub base_border: Color,
+}
+
+#[must_use]
+pub(super) fn panel_shadow() -> BoxShadow {
+    BoxShadow::new(
+        Color::srgba(0.05, 0.45, 0.65, 0.24),
+        Val::Px(0.0),
+        Val::Px(2.0),
+        Val::Px(1.0),
+        Val::Px(10.0),
+    )
+}
+
+#[must_use]
+pub(super) fn modal_shadow() -> BoxShadow {
+    BoxShadow::new(
+        Color::srgba(0.08, 0.72, 0.95, 0.32),
+        Val::Px(0.0),
+        Val::Px(4.0),
+        Val::Px(2.0),
+        Val::Px(20.0),
+    )
+}
+
+#[must_use]
+pub(super) fn active_glow_shadow(color: Color) -> BoxShadow {
+    BoxShadow::new(
+        color.with_alpha(0.45),
+        Val::Px(0.0),
+        Val::Px(0.0),
+        Val::Px(1.0),
+        Val::Px(8.0),
+    )
+}
+
+#[must_use]
+pub(super) fn lerp_color(a: Color, b: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    let a = a.to_srgba();
+    let b = b.to_srgba();
+    Color::srgba(
+        a.red + (b.red - a.red) * t,
+        a.green + (b.green - a.green) * t,
+        a.blue + (b.blue - a.blue) * t,
+        a.alpha + (b.alpha - a.alpha) * t,
+    )
+}
+
+/// Smoothly interpolates button colors, borders, tactile scale, and click flashes every frame.
+#[allow(clippy::type_complexity)]
+pub(super) fn animate_ui_buttons_system(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut buttons_q: Query<(
+        Entity,
+        &Hovered,
+        Has<Pressed>,
+        &UiButtonStyle,
+        Option<&mut UiClickFlash>,
+        &mut BackgroundColor,
+        &mut BorderColor,
+        Option<&mut UiTransform>,
+    )>,
+    mut tiles_q: Query<
+        (
+            Entity,
+            &UiTileBaseColors,
+            &mut UiClickFlash,
+            &mut BackgroundColor,
+            &mut BorderColor,
+        ),
+        Without<UiButtonStyle>,
+    >,
+) {
+    let dt = time.delta_secs();
+    let smooth = 1.0 - (-18.0 * dt).exp();
+
+    for (entity, hovered, pressed, style, flash_opt, mut bg, mut border, transform_opt) in
+        &mut buttons_q
+    {
+        let (target_bg, target_border, target_scale) = if style.disabled {
+            (style.normal_bg, style.normal_border, 1.0_f32)
+        } else if pressed {
+            (style.pressed_bg, style.hover_border, 0.95_f32)
+        } else if hovered.get() {
+            (style.hover_bg, style.hover_border, 1.03_f32)
+        } else {
+            (style.normal_bg, style.normal_border, 1.0_f32)
+        };
+
+        let mut next_bg = lerp_color(bg.0, target_bg, smooth);
+        let mut next_border = lerp_color(border.top, target_border, smooth);
+
+        if let Some(mut flash) = flash_opt {
+            flash.elapsed += dt;
+            if flash.elapsed >= flash.duration {
+                commands.entity(entity).remove::<UiClickFlash>();
+            } else {
+                let strength = (1.0 - flash.elapsed / flash.duration).clamp(0.0, 1.0);
+                next_bg = lerp_color(next_bg, flash.flash_color, strength * 0.6);
+                next_border = lerp_color(next_border, flash.flash_color, strength);
+            }
+        }
+
+        bg.0 = next_bg;
+        *border = BorderColor::all(next_border);
+
+        if let Some(mut ui_transform) = transform_opt {
+            ui_transform.scale = ui_transform.scale.lerp(Vec2::splat(target_scale), smooth);
+        }
+    }
+
+    for (entity, base, mut flash, mut bg, mut border) in &mut tiles_q {
+        flash.elapsed += dt;
+        if flash.elapsed >= flash.duration {
+            bg.0 = base.base_bg;
+            *border = BorderColor::all(base.base_border);
+            commands.entity(entity).remove::<UiClickFlash>();
+        } else {
+            let strength = (1.0 - flash.elapsed / flash.duration).clamp(0.0, 1.0);
+            bg.0 = lerp_color(base.base_bg, flash.flash_color, strength * 0.55);
+            *border = BorderColor::all(lerp_color(base.base_border, flash.flash_color, strength));
+        }
+    }
+}
+
+/// Switches the primary window cursor to `Pointer` while hovering any enabled `UiButton`.
+pub(super) fn sync_ui_cursor_system(
+    mut commands: Commands,
+    buttons_q: Query<(&Hovered, &UiButtonStyle)>,
+    mut window_q: Query<(Entity, Option<&mut CursorIcon>), With<PrimaryWindow>>,
+) {
+    let Ok((window_entity, cursor_opt)) = window_q.single_mut() else {
+        return;
+    };
+
+    let hovering_enabled = buttons_q
+        .iter()
+        .any(|(hovered, style)| hovered.get() && !style.disabled);
+    let desired = if hovering_enabled {
+        SystemCursorIcon::Pointer
+    } else {
+        SystemCursorIcon::Default
+    };
+
+    if let Some(mut cursor) = cursor_opt {
+        if cursor.as_system() != Some(&desired) {
+            *cursor = CursorIcon::System(desired);
+        }
+    } else {
+        commands
+            .entity(window_entity)
+            .insert(CursorIcon::System(desired));
+    }
+}

@@ -6,12 +6,15 @@ use bevy::text::FontSize;
 use bevy::ui_widgets::Button as UiButton;
 use sim::DevCommandMessage;
 
-use super::{BTN_NORMAL, PANEL_BG, UiAction, spawn_small_button};
+use super::theme::{AMBER_BORDER, PANEL_BG, UiButtonStyle, panel_shadow};
+use super::{UiAction, spawn_small_button};
 
 #[derive(Component)]
 pub(super) struct DevBarPanel;
 
 pub(super) fn spawn_dev_bar(commands: &mut Commands) {
+    let toggle_style = UiButtonStyle::amber();
+
     commands
         .spawn(Node {
             position_type: PositionType::Absolute,
@@ -27,13 +30,16 @@ pub(super) fn spawn_dev_bar(commands: &mut Commands) {
                 UiButton,
                 Hovered::default(),
                 UiAction::ToggleDevBar,
+                toggle_style,
+                UiTransform::IDENTITY,
                 Node {
                     padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
                     border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(4.0)),
                     ..default()
                 },
-                BackgroundColor(BTN_NORMAL),
-                BorderColor::all(Color::srgb(1.0, 0.65, 0.2)),
+                BackgroundColor(toggle_style.normal_bg),
+                BorderColor::all(toggle_style.normal_border),
             ))
             .with_children(|btn| {
                 btn.spawn((
@@ -54,10 +60,12 @@ pub(super) fn spawn_dev_bar(commands: &mut Commands) {
                     row_gap: Val::Px(4.0),
                     padding: UiRect::all(Val::Px(8.0)),
                     border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(8.0)),
                     ..default()
                 },
                 BackgroundColor(PANEL_BG),
-                BorderColor::all(Color::srgb(1.0, 0.65, 0.2)),
+                BorderColor::all(AMBER_BORDER),
+                panel_shadow(),
             ))
             .with_children(|bar| {
                 spawn_small_button(

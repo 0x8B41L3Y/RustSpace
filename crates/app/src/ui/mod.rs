@@ -1,11 +1,13 @@
 //! Dark sci-fi Bevy 0.20.1 UI overlay: Main HUD, Controls Guide, Collapsible Dev Bar,
-//! Bottom Action Bar, Live Minimap, Station Shop Modal, and Ship Hangar Modal.
+//! Bottom Action Bar, Live Minimap, Animated Toasts, Station Shop Modal, and Ship Hangar Modal.
 
 mod dev_bar;
 mod hangar;
 mod hud;
 mod minimap;
 mod shop;
+mod theme;
+mod toast;
 
 use bevy::picking::events::PointerClick;
 use bevy::picking::hover::Hovered;
@@ -13,21 +15,27 @@ use bevy::prelude::*;
 use bevy::text::FontSize;
 use bevy::ui::Pressed;
 use bevy::ui_widgets::Button as UiButton;
-use domain::models::{AmmoPackKind, LaserAmmoType};
+use domain::config::{
+    MAX_GENERATOR_SLOTS, MAX_LASER_SLOTS, MAX_UPGRADE_TIER, ammo_pack_for, item_catalog,
+    reactor_core_catalog,
+};
+use domain::economy::{can_afford, can_purchase_item, can_upgrade_item};
+use domain::equipment::can_equip_item;
+use domain::models::{AmmoPackKind, InventoryItem, LaserAmmoType};
 use sim::{
     AmmoStock, DevCommandMessage, PlayerInput, PlayerLoadout, PlayerProgression,
     PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage, SimPaused,
     ToggleEquipMessage, UpgradeItemMessage,
 };
 
-pub(super) const PANEL_BG: Color = Color::srgba(0.04, 0.06, 0.11, 0.88);
-pub(super) const CARD_BG: Color = Color::srgba(0.07, 0.10, 0.17, 0.94);
-pub(super) const MODAL_BG: Color = Color::srgba(0.02, 0.04, 0.08, 0.94);
-pub(super) const CYAN_BORDER: Color = Color::srgba(0.15, 0.85, 1.0, 0.75);
-pub(super) const DIM_BORDER: Color = Color::srgba(0.25, 0.35, 0.5, 0.55);
-pub(super) const BTN_NORMAL: Color = Color::srgba(0.10, 0.16, 0.26, 0.95);
-pub(super) const BTN_ACTIVE: Color = Color::srgba(0.12, 0.42, 0.55, 0.95);
-pub(super) const BTN_DISABLED: Color = Color::srgba(0.12, 0.12, 0.16, 0.65);
+use theme::{
+    FLASH_AMBER, FLASH_CYAN, FLASH_GREEN, FLASH_RED, UiButtonStyle, UiClickFlash,
+    animate_ui_buttons_system, sync_ui_cursor_system,
+};
+use toast::{
+    ToastKind, ToastSequence, UiToastMessage, animate_toasts_system, handle_toast_messages_system,
+    spawn_toast_container,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ActiveModal {
@@ -96,16 +104,24 @@ pub struct GameUiPlugin;
 impl Plugin for GameUiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<UiState>()
+            .init_resource::<ToastSequence>()
+            .init_resource::<hud::HudAnimationState>()
+            .add_message::<UiToastMessage>()
             .add_observer(handle_ui_button_clicks)
-            .add_systems(Startup, hud::spawn_main_hud)
+            .add_systems(Startup, (hud::spawn_main_hud, spawn_toast_container))
             .add_systems(
                 Update,
                 (
                     handle_ui_hotkeys,
                     sync_sim_pause,
-                    hud::update_hud_text_and_bars,
+                    hud::update_hud_telemetry_bars_system,
+                    hud::update_hud_action_bar_system,
                     minimap::update_minimap,
                     rebuild_modal_if_dirty,
+                    handle_toast_messages_system,
+                    animate_toasts_system,
+                    animate_ui_buttons_system,
+                    sync_ui_cursor_system,
                 )
                     .chain()
                     .after(sim::systems::process_economy_and_loadout_system),
@@ -114,18 +130,22 @@ impl Plugin for GameUiPlugin {
 }
 
 pub(super) fn spawn_small_button(parent: &mut ChildSpawnerCommands, label: &str, action: UiAction) {
+    let style = UiButtonStyle::subtle();
     parent
         .spawn((
             UiButton,
             Hovered::default(),
             action,
+            style,
+            UiTransform::IDENTITY,
             Node {
                 padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
                 border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(4.0)),
                 ..default()
             },
-            BackgroundColor(BTN_NORMAL),
-            BorderColor::all(DIM_BORDER),
+            BackgroundColor(style.normal_bg),
+            BorderColor::all(style.normal_border),
         ))
         .with_children(|btn| {
             btn.spawn((
@@ -191,79 +211,239 @@ fn handle_ui_hotkeys(
 #[allow(clippy::too_many_arguments)]
 fn handle_ui_button_clicks(
     mut click: On<PointerClick>,
+    mut commands: Commands,
     mut ui_state: ResMut<UiState>,
     mut player_input: ResMut<PlayerInput>,
+    progression: Res<PlayerProgression>,
+    loadout: Res<PlayerLoadout>,
+    ammo: Res<AmmoStock>,
     mut buy_item: MessageWriter<PurchaseItemMessage>,
     mut buy_reactor: MessageWriter<PurchaseReactorMessage>,
     mut buy_ammo: MessageWriter<PurchaseAmmoPackMessage>,
     mut toggle_equip: MessageWriter<ToggleEquipMessage>,
     mut upgrade_item: MessageWriter<UpgradeItemMessage>,
     mut dev_cmd: MessageWriter<DevCommandMessage>,
+    mut toasts: MessageWriter<UiToastMessage>,
     action_q: Query<&UiAction>,
 ) {
     let Ok(action) = action_q.get(click.entity) else {
         return;
     };
     click.propagate(false);
-    match action {
+
+    let flash_color = match action {
         UiAction::ToggleControls => {
             ui_state.show_controls = !ui_state.show_controls;
+            FLASH_CYAN
         }
         UiAction::ToggleDevBar => {
             ui_state.show_dev_bar = !ui_state.show_dev_bar;
+            FLASH_AMBER
         }
         UiAction::OpenShop => {
             ui_state.active_modal = ActiveModal::Shop;
             ui_state.modal_dirty = true;
+            FLASH_GREEN
         }
         UiAction::OpenHangar => {
             ui_state.active_modal = ActiveModal::Hangar;
             ui_state.modal_dirty = true;
+            FLASH_CYAN
         }
         UiAction::CloseModal => {
             ui_state.active_modal = ActiveModal::None;
             ui_state.modal_dirty = true;
+            FLASH_CYAN
         }
         UiAction::SelectShopTab(tab) => {
             ui_state.shop_tab = *tab;
             ui_state.modal_dirty = true;
+            FLASH_CYAN
         }
-        UiAction::SelectAmmo(ammo) => {
-            player_input.selected_ammo = *ammo;
+        UiAction::SelectAmmo(ammo_type) => {
+            player_input.selected_ammo = *ammo_type;
+            FLASH_CYAN
         }
         UiAction::BuyItem(id) => {
-            buy_item.write(PurchaseItemMessage {
-                item_id: id.clone(),
-            });
-            ui_state.modal_dirty = true;
+            let catalog = item_catalog();
+            if let Some(shop_item) = catalog.iter().find(|i| &i.id == id) {
+                let owned_ids: Vec<String> =
+                    loadout.inventory.iter().map(|i| i.id.clone()).collect();
+                if owned_ids.iter().any(|o| o == id) {
+                    FLASH_RED
+                } else if !can_purchase_item(progression.credits, shop_item, &owned_ids) {
+                    toasts.write(UiToastMessage {
+                        kind: ToastKind::Error,
+                        text: format!("Insufficient Credits for {}", shop_item.name),
+                    });
+                    FLASH_RED
+                } else {
+                    buy_item.write(PurchaseItemMessage {
+                        item_id: id.clone(),
+                    });
+                    let candidate = InventoryItem::from(shop_item.clone());
+                    let mut preview_inv = loadout.inventory.clone();
+                    preview_inv.push(candidate.clone());
+                    let will_equip = can_equip_item(
+                        &candidate,
+                        &preview_inv,
+                        &loadout.equipped_lasers,
+                        &loadout.equipped_generators,
+                        MAX_LASER_SLOTS,
+                        MAX_GENERATOR_SLOTS,
+                        loadout.max_power_capacity(),
+                    );
+                    if will_equip {
+                        toasts.write(UiToastMessage {
+                            kind: ToastKind::Success,
+                            text: format!("Bought {} (Equipped)", shop_item.name),
+                        });
+                    } else {
+                        toasts.write(UiToastMessage {
+                            kind: ToastKind::Warning,
+                            text: format!(
+                                "Bought {} (Sent to Hangar — Power/Slot Limit)",
+                                shop_item.name
+                            ),
+                        });
+                    }
+                    FLASH_GREEN
+                }
+            } else {
+                FLASH_RED
+            }
         }
         UiAction::BuyReactor(id) => {
-            buy_reactor.write(PurchaseReactorMessage {
-                reactor_id: id.clone(),
-            });
-            ui_state.modal_dirty = true;
+            let reactors = reactor_core_catalog();
+            if let Some(core) = reactors.iter().find(|r| &r.id == id) {
+                if loadout.purchased_reactors.contains(&core.id) {
+                    toasts.write(UiToastMessage {
+                        kind: ToastKind::Warning,
+                        text: format!("{} Already Installed", core.name),
+                    });
+                    FLASH_RED
+                } else if !can_afford(progression.credits, core.price) {
+                    toasts.write(UiToastMessage {
+                        kind: ToastKind::Error,
+                        text: format!("Insufficient Credits for {}", core.name),
+                    });
+                    FLASH_RED
+                } else {
+                    buy_reactor.write(PurchaseReactorMessage {
+                        reactor_id: id.clone(),
+                    });
+                    toasts.write(UiToastMessage {
+                        kind: ToastKind::Success,
+                        text: format!("Reactor Expanded: +{} MW", core.bonus_mw as u32),
+                    });
+                    FLASH_AMBER
+                }
+            } else {
+                FLASH_RED
+            }
         }
-        UiAction::BuyAmmo(pack) => {
-            buy_ammo.write(PurchaseAmmoPackMessage { pack: *pack });
-            ui_state.modal_dirty = true;
+        UiAction::BuyAmmo(pack_kind) => {
+            let pack = ammo_pack_for(*pack_kind);
+            if ammo.is_pack_full(*pack_kind) {
+                toasts.write(UiToastMessage {
+                    kind: ToastKind::Warning,
+                    text: format!("{} Ammo Full", pack.name),
+                });
+                FLASH_RED
+            } else if !can_afford(progression.credits, pack.price) {
+                toasts.write(UiToastMessage {
+                    kind: ToastKind::Error,
+                    text: "Insufficient Credits".to_string(),
+                });
+                FLASH_RED
+            } else {
+                buy_ammo.write(PurchaseAmmoPackMessage { pack: *pack_kind });
+                toasts.write(UiToastMessage {
+                    kind: ToastKind::Success,
+                    text: format!("+{} {}", pack.amount, pack.name),
+                });
+                FLASH_GREEN
+            }
         }
         UiAction::ToggleEquip(id) => {
-            toggle_equip.write(ToggleEquipMessage {
-                item_id: id.clone(),
-            });
-            ui_state.modal_dirty = true;
+            let name = loadout
+                .inventory
+                .iter()
+                .find(|i| &i.id == id)
+                .map_or("Item", |i| i.name.as_str());
+            if loadout.is_equipped(id) {
+                toggle_equip.write(ToggleEquipMessage {
+                    item_id: id.clone(),
+                });
+                toasts.write(UiToastMessage {
+                    kind: ToastKind::Success,
+                    text: format!("Unequipped {name}"),
+                });
+                FLASH_CYAN
+            } else if loadout.can_equip_owned(id) {
+                toggle_equip.write(ToggleEquipMessage {
+                    item_id: id.clone(),
+                });
+                toasts.write(UiToastMessage {
+                    kind: ToastKind::Success,
+                    text: format!("Equipped {name}"),
+                });
+                FLASH_CYAN
+            } else {
+                toasts.write(UiToastMessage {
+                    kind: ToastKind::Error,
+                    text: "Reactor Power Limit Exceeded".to_string(),
+                });
+                FLASH_RED
+            }
         }
         UiAction::UpgradeItem(id) => {
-            upgrade_item.write(UpgradeItemMessage {
-                item_id: id.clone(),
-            });
-            ui_state.modal_dirty = true;
+            if let Some(item) = loadout.inventory.iter().find(|i| &i.id == id) {
+                if item.tier >= MAX_UPGRADE_TIER {
+                    toasts.write(UiToastMessage {
+                        kind: ToastKind::Warning,
+                        text: format!("{} is Already Max Tier", item.name),
+                    });
+                    FLASH_RED
+                } else if can_upgrade_item(item, progression.credits, progression.scrap) {
+                    upgrade_item.write(UpgradeItemMessage {
+                        item_id: id.clone(),
+                    });
+                    toasts.write(UiToastMessage {
+                        kind: ToastKind::Success,
+                        text: format!("Upgraded {} to Tier {} (+15%)", item.name, item.tier + 1),
+                    });
+                    FLASH_AMBER
+                } else {
+                    toasts.write(UiToastMessage {
+                        kind: ToastKind::Error,
+                        text: "Insufficient Scrap or Credits".to_string(),
+                    });
+                    FLASH_RED
+                }
+            } else {
+                FLASH_RED
+            }
         }
         UiAction::Dev(cmd) => {
             dev_cmd.write(*cmd);
-            ui_state.modal_dirty = true;
+            let msg = match *cmd {
+                DevCommandMessage::AddResources { .. } => "+100k Credits & +200 Scrap",
+                DevCommandMessage::RefillAllAmmo => "All Ammo Refilled",
+                DevCommandMessage::FullHeal => "Hull & Shields Restored",
+                DevCommandMessage::SpawnJuggernautNearPlayer => "Juggernaut Spawned",
+            };
+            toasts.write(UiToastMessage {
+                kind: ToastKind::Success,
+                text: msg.to_string(),
+            });
+            FLASH_AMBER
         }
-    }
+    };
+
+    commands
+        .entity(click.entity)
+        .try_insert(UiClickFlash::new(flash_color));
 }
 
 fn sync_sim_pause(ui_state: Res<UiState>, mut paused: ResMut<SimPaused>) {
@@ -282,11 +462,13 @@ fn rebuild_modal_if_dirty(
     ammo: Res<AmmoStock>,
     existing_modal_q: Query<Entity, With<ModalRoot>>,
 ) {
-    let should_rebuild = ui_state.modal_dirty
-        || (ui_state.active_modal != ActiveModal::None
-            && (progression.is_changed() || loadout.is_changed() || ammo.is_changed()));
+    if ui_state.active_modal != ActiveModal::None
+        && (progression.is_changed() || loadout.is_changed() || ammo.is_changed())
+    {
+        ui_state.modal_dirty = true;
+    }
 
-    if !should_rebuild {
+    if !ui_state.modal_dirty {
         return;
     }
     ui_state.modal_dirty = false;
