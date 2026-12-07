@@ -2,7 +2,9 @@
 
 pub mod ai;
 pub mod combat;
+pub mod defense;
 pub mod economy;
+pub mod fleet;
 pub mod npc_roles;
 pub mod player;
 pub mod projectiles;
@@ -12,7 +14,12 @@ pub mod weapons;
 
 pub use ai::{alien_ai_system, alien_respawn_system, tick_status_effects_system};
 pub use combat::{alien_destruction_system, player_death_and_respawn_system};
+pub use defense::{
+    defense_turret_destruction_system, defense_turret_system, defense_wave_director_system,
+    process_defense_commands_system,
+};
 pub use economy::process_economy_and_loadout_system;
+pub use fleet::{fleet_ai_system, fleet_destruction_system, process_fleet_commands_system};
 pub use npc_roles::{
     aegis_weaver_support_system, ambient_ships_system, hive_carrier_spawn_system,
     sapper_mine_system,
@@ -37,8 +44,8 @@ use domain::spawn::{generate_random_position, validate_spawn_position};
 
 use crate::components::{
     AbilityCooldowns, AimState, Alien, AlienWander, AmbientShip, CarrierSpawner, Combatant,
-    DashState, FireCooldown, Health, LastHitTime, MineLayerCooldown, Player, Position2D, Shield,
-    StatusEffects,
+    DashState, DefenseTurret, FireCooldown, FleetUnit, Health, LastHitTime, MineLayerCooldown,
+    Player, Position2D, Shield, StatusEffects,
 };
 use crate::resources::{
     ActiveSector, NextAlienId, PlayerLoadout, SimPaused, SimRng, SimTickCounter, SpatialIndex,
@@ -202,22 +209,29 @@ pub(super) fn spawn_alien_entity(
     }
 }
 
-/// Synchronizes authoritative `Position2D` coordinates (and alien / ambient ship heading) to Bevy `Transform`.
+/// Synchronizes authoritative `Position2D` coordinates (and alien / ambient / fleet / turret heading) to Bevy `Transform`.
+#[allow(clippy::type_complexity)]
 pub fn sync_position_to_transform_system(
     mut query: Query<(
         &Position2D,
         &mut Transform,
         Option<&Alien>,
         Option<&AmbientShip>,
+        Option<&FleetUnit>,
+        Option<&DefenseTurret>,
     )>,
 ) {
-    for (pos, mut transform, alien, ambient) in &mut query {
+    for (pos, mut transform, alien, ambient, fleet_unit, turret) in &mut query {
         transform.translation.x = pos.0.x;
         transform.translation.y = pos.0.y;
         if let Some(alien) = alien {
             transform.rotation = Quat::from_rotation_z(alien.heading);
         } else if let Some(ship) = ambient {
             transform.rotation = Quat::from_rotation_z(ship.heading);
+        } else if let Some(unit) = fleet_unit {
+            transform.rotation = Quat::from_rotation_z(unit.heading);
+        } else if let Some(t) = turret {
+            transform.rotation = Quat::from_rotation_z(t.aim_angle);
         }
     }
 }

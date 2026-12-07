@@ -2,27 +2,33 @@
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use domain::combat::is_destroyed;
 use domain::config::{ammo_pack_for, item_catalog, reactor_core_catalog};
 use domain::economy::{
     calculate_upgrade_cost, calculate_upgraded_item, can_afford, can_purchase_item,
     can_upgrade_item, process_purchase,
 };
 use domain::equipment::{can_equip_item, trim_loadout_for_hull, update_shield_with_bonus};
+use domain::fleet::{
+    FleetUnitKind, calculate_escort_slot_position, fleet_unit_stats, hull_command_capacity,
+};
 use domain::models::{AlienType, AmmoPackKind, InventoryItem, ItemType, LaserAmmoType, Position};
 use domain::movement::clamp_to_world_bounds;
 use domain::progression::{MAX_SHIP_UPGRADE_TIER, ship_hull_def, ship_upgrade_cost};
 
-use crate::components::{Combatant, Health, Player, Position2D, Shield};
+use crate::components::{AimState, Combatant, FleetUnit, Health, Player, Position2D, Shield};
 use crate::messages::{
     DevCommandMessage, PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage,
     PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, SelectShipHullMessage,
     ShipHullChangedMessage, ToggleEquipMessage, UpgradeItemMessage,
 };
 use crate::resources::{
-    AmmoStock, NextAlienId, PlayerInput, PlayerLoadout, PlayerProgression, SimRng, WorldConfig,
+    AmmoStock, FleetCommandState, NextAlienId, PlayerInput, PlayerLoadout, PlayerProgression,
+    SimRng, WorldConfig,
 };
-use crate::to_bevy_vec2;
+use crate::{from_bevy_vec2, to_bevy_vec2};
 
+use super::fleet::{default_order_for_stance, spawn_fleet_unit};
 use super::spawn_alien_entity;
 
 /// Grouped message readers/writers for `process_economy_and_loadout_system` (keeps parameter count <= 16).
@@ -52,8 +58,19 @@ pub fn process_economy_and_loadout_system(
     mut ammo: ResMut<AmmoStock>,
     mut rng: ResMut<SimRng>,
     mut next_alien_id: ResMut<NextAlienId>,
+    mut fleet_state: ResMut<FleetCommandState>,
     mut msgs: EconomyMessages,
-    mut player_q: Query<(&Position2D, &mut Health, &mut Shield, &mut Combatant), With<Player>>,
+    mut player_q: Query<
+        (
+            &Position2D,
+            &AimState,
+            &mut Health,
+            &mut Shield,
+            &mut Combatant,
+        ),
+        With<Player>,
+    >,
+    fleet_q: Query<(&FleetUnit, &Health), Without<Player>>,
 ) {
     let mut loadout_changed = false;
 
@@ -68,13 +85,13 @@ pub fn process_economy_and_loadout_system(
                 ammo.refill_all();
             }
             DevCommandMessage::FullHeal => {
-                if let Ok((_, mut hp, mut shield, _)) = player_q.single_mut() {
+                if let Ok((_, _, mut hp, mut shield, _)) = player_q.single_mut() {
                     hp.current = hp.max;
                     shield.current = shield.max;
                 }
             }
             DevCommandMessage::SpawnJuggernautNearPlayer => {
-                if let Ok((p_pos, _, _, _)) = player_q.single() {
+                if let Ok((p_pos, _, _, _, _)) = player_q.single() {
                     let candidate = clamp_to_world_bounds(
                         Position::new(p_pos.0.x - 320.0, p_pos.0.y + 120.0),
                         config.world_bounds(),
@@ -91,6 +108,56 @@ pub fn process_economy_and_loadout_system(
                         &mut next_alien_id,
                         &mut rng,
                     );
+                }
+            }
+            DevCommandMessage::SpawnTestFleetWing => {
+                if let Ok((p_pos, aim, _, _, _)) = player_q.single() {
+                    let max_cmd = hull_command_capacity(loadout.active_hull);
+                    let mut used_cmd: u32 = 0;
+                    let mut active_count: usize = 0;
+                    for (unit, hp) in &fleet_q {
+                        if !is_destroyed(hp.current) {
+                            used_cmd =
+                                used_cmd.saturating_add(fleet_unit_stats(unit.kind).command_cost);
+                            active_count += 1;
+                        }
+                    }
+
+                    let wing = [
+                        FleetUnitKind::VanguardInterceptor,
+                        FleetUnitKind::VanguardInterceptor,
+                        FleetUnitKind::AegisSupportDrone,
+                        FleetUnitKind::SiegeFrigate,
+                    ];
+                    let bounds = config.world_bounds();
+                    for kind in wing {
+                        let cost = fleet_unit_stats(kind).command_cost;
+                        if used_cmd.saturating_add(cost) > max_cmd {
+                            continue;
+                        }
+                        let slot = active_count;
+                        active_count += 1;
+                        used_cmd = used_cmd.saturating_add(cost);
+                        let raw_pos = calculate_escort_slot_position(
+                            from_bevy_vec2(p_pos.0),
+                            aim.angle,
+                            slot,
+                            active_count,
+                        );
+                        let spawn_pos = to_bevy_vec2(clamp_to_world_bounds(raw_pos, bounds));
+                        let order = default_order_for_stance(fleet_state.default_stance, spawn_pos);
+                        spawn_fleet_unit(
+                            &mut commands,
+                            &mut fleet_state,
+                            kind,
+                            spawn_pos,
+                            aim.angle,
+                            slot,
+                            order,
+                            None,
+                            None,
+                        );
+                    }
                 }
             }
         }
@@ -322,7 +389,7 @@ pub fn process_economy_and_loadout_system(
         let new_max_hp = loadout.effective_max_hp();
         let base_shield = loadout.effective_base_shield();
 
-        if let Ok((_, mut player_hp, mut player_shield, mut player_combatant)) =
+        if let Ok((_, _, mut player_hp, mut player_shield, mut player_combatant)) =
             player_q.single_mut()
         {
             player_combatant.hit_radius = loadout.hit_radius();

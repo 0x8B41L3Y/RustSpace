@@ -122,6 +122,11 @@ pub(super) fn spawn_dev_bar(commands: &mut Commands) {
                     "Spawn Juggernaut",
                     UiAction::Dev(DevCommandMessage::SpawnJuggernautNearPlayer),
                 );
+                spawn_small_button(
+                    bar,
+                    "Spawn Test Wing",
+                    UiAction::Dev(DevCommandMessage::SpawnTestFleetWing),
+                );
             });
         });
 }

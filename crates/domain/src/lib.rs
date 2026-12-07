@@ -5,8 +5,10 @@
 pub mod ai;
 pub mod combat;
 pub mod config;
+pub mod defense;
 pub mod economy;
 pub mod equipment;
+pub mod fleet;
 pub mod loot;
 pub mod math;
 pub mod models;

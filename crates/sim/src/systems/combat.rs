@@ -10,26 +10,29 @@ use domain::config::{
     CHAIN_LIGHTNING_RADIUS, KILL_REWARD_HP_GAIN, KILL_REWARD_SHIELD_GAIN, SHIELD_DAMAGE_RATIO,
     THORNS_RETALIATION_RANGE, alien_stats, laser_ammo_stats,
 };
+use domain::fleet::calculate_escort_slot_position;
 use domain::loot::{LootKind, roll_enemy_cargo_drop};
 use domain::math::distance;
 use domain::models::{AlienType, Faction, LaserAmmoType};
+use domain::movement::clamp_to_world_bounds;
 use domain::sector::{SectorId, sector_definition};
 use domain::status_effects::{
     ChainLightningCandidate, apply_ammo_status_effect, find_chain_lightning_targets,
 };
 
 use crate::components::{
-    Alien, AmbientShip, BaseSafeZone, CarrierSpawner, Combatant, DashState, Health, HomingRocket,
-    JumpGate, LaserProjectile, LastHitTime, LootPickup, MiteOwner, Player, Position2D,
-    ProximityMine, Shield, SniperTelegraph, StatusEffects,
+    Alien, AlliedShieldTether, AmbientShip, BaseSafeZone, CarrierSpawner, Combatant, DashState,
+    DefenseTurret, FleetOrder, FleetUnit, Health, HomingRocket, JumpGate, LaserProjectile,
+    LastHitTime, LootPickup, MiteOwner, Player, Position2D, ProximityMine, Shield, SniperTelegraph,
+    StatusEffects, WarpCore,
 };
 use crate::messages::{
     AlienDestroyedMessage, AlienHitMessage, ChainLightningMessage, PlayerDestroyedMessage,
     PlayerHitMessage, SectorChangedMessage, ShieldDrainMessage, ThornsArcMessage,
 };
 use crate::resources::{
-    ActiveSector, NextAlienId, PendingAlienRespawns, PendingBonusBoxRespawns, PlayerProgression,
-    SimRng, SpatialIndex, WorldConfig,
+    ActiveSector, DefensePhase, DefenseWaveState, NextAlienId, PendingAlienRespawns,
+    PendingBonusBoxRespawns, PlayerProgression, SimRng, SpatialIndex, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -432,7 +435,9 @@ pub fn alien_destruction_system(
             if let Ok(mut spawner) = carrier_q.get_mut(owner.0) {
                 spawner.active_mites = spawner.active_mites.saturating_sub(1);
             }
-        } else if alien.alien_type != AlienType::Mite {
+        } else if alien.alien_type != AlienType::Mite
+            && active_sector.current != SectorId::DefenseGate
+        {
             respawns.timers.push(config.alien_respawn_delay_secs);
         }
 
@@ -452,6 +457,7 @@ pub fn player_death_and_respawn_system(
     mut next_alien_id: ResMut<NextAlienId>,
     mut alien_respawns: ResMut<PendingAlienRespawns>,
     mut box_respawns: ResMut<PendingBonusBoxRespawns>,
+    mut defense_state: ResMut<DefenseWaveState>,
     mut destroyed_messages: MessageWriter<PlayerDestroyedMessage>,
     mut sector_messages: MessageWriter<SectorChangedMessage>,
     mut player_q: Query<
@@ -465,10 +471,23 @@ pub fn player_death_and_respawn_system(
         With<Player>,
     >,
     sniper_telegraphs: Query<Entity, (With<Alien>, With<SniperTelegraph>)>,
+    mut fleet_q: Query<
+        (
+            Entity,
+            &mut FleetUnit,
+            &mut Position2D,
+            &mut Transform,
+            &mut Shield,
+            &Health,
+        ),
+        Without<Player>,
+    >,
     old_sector_entities: Query<
         Entity,
         Or<(
             With<Alien>,
+            With<WarpCore>,
+            With<DefenseTurret>,
             With<LaserProjectile>,
             With<HomingRocket>,
             With<JumpGate>,
@@ -500,6 +519,9 @@ pub fn player_death_and_respawn_system(
         }
         alien_respawns.timers.clear();
         box_respawns.timers.clear();
+        defense_state.active = false;
+        defense_state.phase = DefensePhase::Inactive;
+        defense_state.enemies_remaining_to_spawn.clear();
 
         active_sector.current = SectorId::FrontierBay;
         populate_sector_entities(
@@ -528,4 +550,29 @@ pub fn player_death_and_respawn_system(
     player_shield.current = player_shield.max;
     *dash = DashState::default();
     last_hit.0 = -100.0;
+
+    // Warp surviving fleet units back to Frontier Bay Base Safe Zone and restore shields
+    let respawn_center = player_pos.0;
+    let bounds = config.world_bounds();
+    let total_fleet = fleet_q
+        .iter()
+        .filter(|(_, _, _, _, _, hp)| !is_destroyed(hp.current))
+        .count();
+    let mut slot = 0usize;
+    for (entity, mut unit, mut fpos, mut ftf, mut fshield, fhp) in &mut fleet_q {
+        if is_destroyed(fhp.current) {
+            continue;
+        }
+        unit.slot_index = slot;
+        unit.order = FleetOrder::EscortFlagship;
+        let raw_slot =
+            calculate_escort_slot_position(from_bevy_vec2(respawn_center), 0.0, slot, total_fleet);
+        let clamped = to_bevy_vec2(clamp_to_world_bounds(raw_slot, bounds));
+        fpos.0 = clamped;
+        ftf.translation.x = clamped.x;
+        ftf.translation.y = clamped.y;
+        fshield.current = fshield.max;
+        commands.entity(entity).remove::<AlliedShieldTether>();
+        slot += 1;
+    }
 }

@@ -2,22 +2,26 @@
 //! and Bonus Box respawn systems.
 
 use bevy::prelude::*;
+use domain::fleet::calculate_escort_slot_position;
 use domain::loot::{LootKind, calculate_tractor_pull_step, roll_bonus_box_reward};
 use domain::models::AlienType;
+use domain::movement::clamp_to_world_bounds;
 use domain::sector::{SectorId, determine_sector_alien_type_with_caps, sector_definition};
 use domain::spawn::{generate_random_position, is_advanced_alien, validate_spawn_position};
 
 use crate::components::{
-    Alien, AmbientShip, BaseSafeZone, DashState, HomingRocket, JumpGate, LaserProjectile,
-    LootPickup, Player, Position2D, ProximityMine,
+    AimState, Alien, AlliedShieldTether, AmbientShip, BaseSafeZone, DashState, DefenseTurret,
+    FleetOrder, FleetUnit, HomingRocket, JumpGate, LaserProjectile, LootPickup, Player, Position2D,
+    ProximityMine, WarpCore,
 };
 use crate::messages::{LootCollectedMessage, SectorChangedMessage};
 use crate::resources::{
-    ActiveSector, AmmoStock, NextAlienId, PendingAlienRespawns, PendingBonusBoxRespawns,
-    PlayerInput, PlayerLoadout, PlayerProgression, SimRng, WorldConfig,
+    ActiveSector, AmmoStock, DefensePhase, DefenseWaveState, NextAlienId, PendingAlienRespawns,
+    PendingBonusBoxRespawns, PlayerInput, PlayerLoadout, PlayerProgression, SimRng, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
+use super::defense::spawn_warp_core;
 use super::npc_roles::spawn_frontier_ambient_ships;
 use super::{pick_valid_alien_spawn, spawn_alien_entity};
 
@@ -97,6 +101,9 @@ pub(super) fn populate_sector_entities(
     if sector_id == SectorId::FrontierBay {
         spawn_frontier_ambient_ships(commands);
     }
+    if sector_id == SectorId::DefenseGate {
+        spawn_warp_core(commands);
+    }
 }
 
 /// Spawns a single collectible `BonusBox` outside any active safe zone.
@@ -146,13 +153,20 @@ pub fn jump_gate_system(
     mut next_alien_id: ResMut<NextAlienId>,
     mut alien_respawns: ResMut<PendingAlienRespawns>,
     mut box_respawns: ResMut<PendingBonusBoxRespawns>,
+    mut defense_state: ResMut<DefenseWaveState>,
     mut sector_msgs: MessageWriter<SectorChangedMessage>,
-    mut player_q: Query<(&mut Position2D, &mut DashState), With<Player>>,
-    gates_q: Query<(&Position2D, &JumpGate), Without<Player>>,
+    mut player_q: Query<(&mut Position2D, &mut DashState, &AimState), With<Player>>,
+    gates_q: Query<(&Position2D, &JumpGate), (Without<Player>, Without<FleetUnit>)>,
+    mut fleet_q: Query<
+        (Entity, &mut FleetUnit, &mut Position2D, &mut Transform),
+        (Without<Player>, Without<JumpGate>),
+    >,
     old_entities_q: Query<
         Entity,
         Or<(
             With<Alien>,
+            With<WarpCore>,
+            With<DefenseTurret>,
             With<LaserProjectile>,
             With<HomingRocket>,
             With<JumpGate>,
@@ -168,7 +182,13 @@ pub fn jump_gate_system(
     }
     input.jump_gate_pressed = false;
 
-    let Ok((mut player_pos, mut dash)) = player_q.single_mut() else {
+    // Return gate in DefenseGate is locked during active combat waves (available during Prep)
+    if active_sector.current == SectorId::DefenseGate && defense_state.phase == DefensePhase::Combat
+    {
+        return;
+    }
+
+    let Ok((mut player_pos, mut dash, aim)) = player_q.single_mut() else {
         return;
     };
 
@@ -187,6 +207,9 @@ pub fn jump_gate_system(
 
     alien_respawns.timers.clear();
     box_respawns.timers.clear();
+    defense_state.active = false;
+    defense_state.phase = DefensePhase::Inactive;
+    defense_state.enemies_remaining_to_spawn.clear();
 
     let from = active_sector.current;
     active_sector.current = destination;
@@ -203,6 +226,27 @@ pub fn jump_gate_system(
         &mut rng,
         &mut next_alien_id,
     );
+
+    // Reposition all living Personal Fleet units into escort formation around arrival_pos
+    let total_fleet = fleet_q.iter().count();
+    let new_bounds = config.world_bounds();
+    for (idx, (entity, mut unit, mut fpos, mut ftf)) in fleet_q.iter_mut().enumerate() {
+        unit.slot_index = idx;
+        unit.order = FleetOrder::EscortFlagship;
+        unit.heading = aim.angle;
+        let raw_slot = calculate_escort_slot_position(
+            from_bevy_vec2(arrival_pos),
+            aim.angle,
+            idx,
+            total_fleet,
+        );
+        let clamped = to_bevy_vec2(clamp_to_world_bounds(raw_slot, new_bounds));
+        fpos.0 = clamped;
+        ftf.translation.x = clamped.x;
+        ftf.translation.y = clamped.y;
+        ftf.rotation = Quat::from_rotation_z(aim.angle);
+        commands.entity(entity).remove::<AlliedShieldTether>();
+    }
 
     sector_msgs.write(SectorChangedMessage {
         from,

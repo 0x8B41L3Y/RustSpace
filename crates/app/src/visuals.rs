@@ -4,14 +4,17 @@
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use domain::config::{alien_display_name, is_sector_boss_or_elite, laser_ammo_stats};
+use domain::defense::TurretKind;
+use domain::fleet::{FleetUnitKind, fleet_unit_stats};
 use domain::loot::LootKind;
 use domain::models::{AlienType, Faction};
 use domain::progression::ShipHullId;
+use domain::sector::SectorId;
 use domain::status_effects::StatusEffectKind;
 use sim::{
-    AimState, Alien, AmbientShip, AmbientShipKind, HomingRocket, JumpGate, LaserProjectile,
-    LootPickup, Player, PlayerInput, PlayerLoadout, Position2D, ProximityMine,
-    ShipHullChangedMessage, StatusEffects,
+    AimState, Alien, AmbientShip, AmbientShipKind, DefenseTurret, FleetUnit, HomingRocket,
+    JumpGate, LaserProjectile, LootPickup, Player, PlayerInput, PlayerLoadout, Position2D,
+    ProximityMine, ShipHullChangedMessage, StatusEffects, WarpCore,
 };
 
 use crate::meshes;
@@ -41,6 +44,18 @@ pub struct VectorAssets {
     pub mine_mesh: Handle<Mesh>,
     pub freighter_mesh: Handle<Mesh>,
     pub patrol_drone_mesh: Handle<Mesh>,
+    pub fleet_vanguard_mesh: Handle<Mesh>,
+    pub fleet_aegis_outer_mesh: Handle<Mesh>,
+    pub fleet_aegis_inner_mesh: Handle<Mesh>,
+    pub fleet_siege_mesh: Handle<Mesh>,
+    pub warp_core_mesh: Handle<Mesh>,
+    pub warp_core_outer_ring_mesh: Handle<Mesh>,
+    pub warp_core_inner_ring_mesh: Handle<Mesh>,
+    pub turret_flak_mesh: Handle<Mesh>,
+    pub turret_railgun_mesh: Handle<Mesh>,
+    pub turret_cryo_mesh: Handle<Mesh>,
+    pub turret_shield_mesh: Handle<Mesh>,
+    pub turret_shield_ring_mesh: Handle<Mesh>,
     pub rocket_mesh: Handle<Mesh>,
     pub mortar_mesh: Handle<Mesh>,
     pub bonus_box_mesh: Handle<Mesh>,
@@ -84,6 +99,22 @@ pub struct VectorAssets {
     pub mine_unarmed_mat: Handle<ColorMaterial>,
     pub mine_armed_mat: Handle<ColorMaterial>,
     pub debris_player_mat: Handle<ColorMaterial>,
+
+    // Shared Personal Fleet unit materials
+    pub fleet_vanguard_mat: Handle<ColorMaterial>,
+    pub fleet_aegis_outer_mat: Handle<ColorMaterial>,
+    pub fleet_aegis_inner_mat: Handle<ColorMaterial>,
+    pub fleet_siege_mat: Handle<ColorMaterial>,
+
+    // Shared Tower Defense Warp Core & Turret materials
+    pub warp_core_mat: Handle<ColorMaterial>,
+    pub warp_core_ring_mat: Handle<ColorMaterial>,
+    pub defense_gate_outer_mat: Handle<ColorMaterial>,
+    pub turret_flak_mat: Handle<ColorMaterial>,
+    pub turret_railgun_mat: Handle<ColorMaterial>,
+    pub turret_cryo_mat: Handle<ColorMaterial>,
+    pub turret_shield_mat: Handle<ColorMaterial>,
+    pub turret_shield_ring_mat: Handle<ColorMaterial>,
 }
 
 impl VectorAssets {
@@ -146,6 +177,18 @@ pub fn init_vector_assets(
         mine_mesh: mesh_assets.add(RegularPolygon::new(10.0, 8)),
         freighter_mesh: mesh_assets.add(meshes::build_cargo_freighter_mesh()),
         patrol_drone_mesh: mesh_assets.add(meshes::build_base_patrol_drone_mesh()),
+        fleet_vanguard_mesh: mesh_assets.add(meshes::build_fleet_vanguard_mesh()),
+        fleet_aegis_outer_mesh: mesh_assets.add(meshes::build_fleet_aegis_drone_mesh()),
+        fleet_aegis_inner_mesh: mesh_assets.add(Annulus::new(5.5, 9.0)),
+        fleet_siege_mesh: mesh_assets.add(meshes::build_fleet_siege_frigate_mesh()),
+        warp_core_mesh: mesh_assets.add(meshes::build_warp_core_mesh()),
+        warp_core_outer_ring_mesh: mesh_assets.add(Annulus::new(50.0, 58.0)),
+        warp_core_inner_ring_mesh: mesh_assets.add(Annulus::new(26.0, 32.0)),
+        turret_flak_mesh: mesh_assets.add(meshes::build_turret_flak_mesh()),
+        turret_railgun_mesh: mesh_assets.add(meshes::build_turret_railgun_mesh()),
+        turret_cryo_mesh: mesh_assets.add(meshes::build_turret_cryo_mesh()),
+        turret_shield_mesh: mesh_assets.add(meshes::build_turret_shield_dome_mesh()),
+        turret_shield_ring_mesh: mesh_assets.add(Annulus::new(24.0, 29.0)),
         rocket_mesh: mesh_assets.add(meshes::build_rocket_mesh()),
         mortar_mesh: mesh_assets.add(Circle::new(9.0)),
         bonus_box_mesh: mesh_assets.add(meshes::build_bonus_box_mesh()),
@@ -204,6 +247,25 @@ pub fn init_vector_assets(
         mine_unarmed_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.85, 0.14, 0.18))),
         mine_armed_mat: materials.add(ColorMaterial::from_color(Color::srgb(3.2, 0.28, 0.30))),
         debris_player_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.45, 2.4, 3.2))),
+
+        fleet_vanguard_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.85, 2.5, 3.2))),
+        fleet_aegis_outer_mat: materials
+            .add(ColorMaterial::from_color(Color::srgb(0.25, 2.8, 2.1))),
+        fleet_aegis_inner_mat: materials
+            .add(ColorMaterial::from_color(Color::srgb(0.85, 3.2, 2.9))),
+        fleet_siege_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.42, 1.55, 2.65))),
+
+        warp_core_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.55, 2.8, 3.4))),
+        warp_core_ring_mat: materials.add(ColorMaterial::from_color(Color::srgb(3.2, 2.2, 0.45))),
+        defense_gate_outer_mat: materials
+            .add(ColorMaterial::from_color(Color::srgb(3.1, 2.1, 0.45))),
+        turret_flak_mat: materials.add(ColorMaterial::from_color(Color::srgb(2.6, 1.75, 0.45))),
+        turret_railgun_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.45, 2.7, 3.4))),
+        turret_cryo_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.55, 2.4, 3.6))),
+        turret_shield_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.30, 2.6, 1.9))),
+        turret_shield_ring_mat: materials.add(ColorMaterial::from_color(Color::srgba(
+            0.25, 2.8, 2.2, 0.45,
+        ))),
     });
 }
 
@@ -435,6 +497,7 @@ pub fn spawn_npc_nameplates(
     mut commands: Commands,
     alien_q: Query<(Entity, &Alien, &Position2D), Without<HasNameplate>>,
     ambient_q: Query<(Entity, &AmbientShip, &Position2D), Without<HasNameplate>>,
+    fleet_q: Query<(Entity, &FleetUnit, &Position2D), Without<HasNameplate>>,
 ) {
     for (entity, alien, pos) in &alien_q {
         commands.entity(entity).insert(HasNameplate);
@@ -486,6 +549,29 @@ pub fn spawn_npc_nameplates(
             Transform::from_xyz(pos.0.x, pos.0.y - y_offset, 12.0),
         ));
     }
+
+    for (entity, unit, pos) in &fleet_q {
+        commands.entity(entity).insert(HasNameplate);
+        let y_offset = match unit.kind {
+            FleetUnitKind::SiegeFrigate => 36.0,
+            _ => 28.0,
+        };
+        let label = fleet_unit_stats(unit.kind).display_name;
+        commands.spawn((
+            NpcNameplate {
+                target: entity,
+                y_offset,
+            },
+            NameplateCache::default(),
+            Text2d::new(label),
+            TextFont {
+                font_size: FontSize::Px(11.0),
+                ..default()
+            },
+            TextColor(Color::srgb(0.55, 0.92, 1.0)),
+            Transform::from_xyz(pos.0.x, pos.0.y - y_offset, 12.0),
+        ));
+    }
 }
 
 #[allow(clippy::type_complexity)]
@@ -493,6 +579,7 @@ pub fn sync_npc_nameplates(
     mut commands: Commands,
     alien_q: Query<(&Alien, &Position2D, &StatusEffects), Without<NpcNameplate>>,
     ambient_q: Query<&Position2D, (With<AmbientShip>, Without<NpcNameplate>)>,
+    fleet_q: Query<&Position2D, (With<FleetUnit>, Without<NpcNameplate>)>,
     mut plates_q: Query<(
         Entity,
         &NpcNameplate,
@@ -531,8 +618,60 @@ pub fn sync_npc_nameplates(
             transform.translation.x = pos.0.x;
             transform.translation.y = pos.0.y - plate.y_offset;
             transform.rotation = Quat::IDENTITY;
+        } else if let Ok(pos) = fleet_q.get(plate.target) {
+            transform.translation.x = pos.0.x;
+            transform.translation.y = pos.0.y - plate.y_offset;
+            transform.rotation = Quat::IDENTITY;
         } else {
             commands.entity(plate_entity).despawn();
+        }
+    }
+}
+
+#[allow(clippy::type_complexity)]
+pub fn attach_fleet_unit_visuals(
+    mut commands: Commands,
+    assets: Res<VectorAssets>,
+    fleet_q: Query<(Entity, &FleetUnit), Without<Mesh2d>>,
+) {
+    for (entity, unit) in &fleet_q {
+        match unit.kind {
+            FleetUnitKind::VanguardInterceptor => {
+                commands.entity(entity).insert((
+                    Mesh2d(assets.fleet_vanguard_mesh.clone()),
+                    MeshMaterial2d(assets.fleet_vanguard_mat.clone()),
+                ));
+            }
+            FleetUnitKind::AegisSupportDrone => {
+                commands
+                    .entity(entity)
+                    .insert((
+                        Mesh2d(assets.fleet_aegis_outer_mesh.clone()),
+                        MeshMaterial2d(assets.fleet_aegis_outer_mat.clone()),
+                    ))
+                    .with_children(|parent| {
+                        parent.spawn((
+                            Mesh2d(assets.fleet_aegis_inner_mesh.clone()),
+                            MeshMaterial2d(assets.fleet_aegis_inner_mat.clone()),
+                            Transform::from_xyz(0.0, 0.0, 0.5),
+                        ));
+                    });
+            }
+            FleetUnitKind::SiegeFrigate => {
+                commands
+                    .entity(entity)
+                    .insert((
+                        Mesh2d(assets.fleet_siege_mesh.clone()),
+                        MeshMaterial2d(assets.fleet_siege_mat.clone()),
+                    ))
+                    .with_children(|parent| {
+                        parent.spawn((
+                            Mesh2d(assets.player_core_mesh.clone()),
+                            MeshMaterial2d(assets.player_core_mat.clone()),
+                            Transform::from_xyz(-4.0, 0.0, 0.5),
+                        ));
+                    });
+            }
         }
     }
 }
@@ -576,17 +715,93 @@ pub fn attach_rocket_visuals(
     }
 }
 
+pub fn attach_warp_core_visuals(
+    mut commands: Commands,
+    assets: Res<VectorAssets>,
+    core_q: Query<Entity, (With<WarpCore>, Without<Mesh2d>)>,
+) {
+    for entity in &core_q {
+        commands
+            .entity(entity)
+            .insert((
+                Mesh2d(assets.warp_core_mesh.clone()),
+                MeshMaterial2d(assets.warp_core_mat.clone()),
+            ))
+            .with_children(|parent| {
+                parent.spawn((
+                    Mesh2d(assets.warp_core_outer_ring_mesh.clone()),
+                    MeshMaterial2d(assets.warp_core_ring_mat.clone()),
+                    Transform::from_xyz(0.0, 0.0, 0.5),
+                ));
+                parent.spawn((
+                    Mesh2d(assets.warp_core_inner_ring_mesh.clone()),
+                    MeshMaterial2d(assets.player_core_mat.clone()),
+                    Transform::from_xyz(0.0, 0.0, 0.8),
+                ));
+            });
+    }
+}
+
+pub fn attach_turret_visuals(
+    mut commands: Commands,
+    assets: Res<VectorAssets>,
+    turret_q: Query<(Entity, &DefenseTurret), Without<Mesh2d>>,
+) {
+    for (entity, turret) in &turret_q {
+        match turret.kind {
+            TurretKind::FlakBattery => {
+                commands.entity(entity).insert((
+                    Mesh2d(assets.turret_flak_mesh.clone()),
+                    MeshMaterial2d(assets.turret_flak_mat.clone()),
+                ));
+            }
+            TurretKind::RailgunPylon => {
+                commands.entity(entity).insert((
+                    Mesh2d(assets.turret_railgun_mesh.clone()),
+                    MeshMaterial2d(assets.turret_railgun_mat.clone()),
+                ));
+            }
+            TurretKind::CryoBeacon => {
+                commands.entity(entity).insert((
+                    Mesh2d(assets.turret_cryo_mesh.clone()),
+                    MeshMaterial2d(assets.turret_cryo_mat.clone()),
+                ));
+            }
+            TurretKind::ShieldDome => {
+                commands
+                    .entity(entity)
+                    .insert((
+                        Mesh2d(assets.turret_shield_mesh.clone()),
+                        MeshMaterial2d(assets.turret_shield_mat.clone()),
+                    ))
+                    .with_children(|parent| {
+                        parent.spawn((
+                            Mesh2d(assets.turret_shield_ring_mesh.clone()),
+                            MeshMaterial2d(assets.turret_shield_ring_mat.clone()),
+                            Transform::from_xyz(0.0, 0.0, 0.4),
+                        ));
+                    });
+            }
+        }
+    }
+}
+
 pub fn attach_jump_gate_visuals(
     mut commands: Commands,
     assets: Res<VectorAssets>,
-    gate_q: Query<Entity, (With<JumpGate>, Without<Mesh2d>)>,
+    gate_q: Query<(Entity, &JumpGate), Without<Mesh2d>>,
 ) {
-    for entity in &gate_q {
+    for (entity, gate) in &gate_q {
+        let outer_mat = if gate.destination == SectorId::DefenseGate {
+            assets.defense_gate_outer_mat.clone()
+        } else {
+            assets.gate_outer_mat.clone()
+        };
         commands
             .entity(entity)
             .insert((
                 Mesh2d(assets.gate_outer_ring_mesh.clone()),
-                MeshMaterial2d(assets.gate_outer_mat.clone()),
+                MeshMaterial2d(outer_mat),
             ))
             .with_children(|parent| {
                 parent.spawn((

@@ -6,18 +6,20 @@ use bevy::text::FontSize;
 use bevy::ui_widgets::Button as UiButton;
 use domain::config::MAX_UPGRADE_TIER;
 use domain::economy::{calculate_upgrade_cost, can_upgrade_item, format_credits_short};
+use domain::fleet::{dismiss_credit_refund, fleet_unit_stats};
 use domain::progression::ship_hull_def;
 use sim::{PlayerLoadout, PlayerProgression};
 
 use super::theme::{
     BACKDROP_BG, CARD_BG, CYAN_BORDER, DIM_BORDER, MODAL_BG, UiButtonStyle, modal_shadow,
 };
-use super::{ModalRoot, UiAction, format_item_stat_line, spawn_small_button};
+use super::{FleetRosterEntry, ModalRoot, UiAction, format_item_stat_line, spawn_small_button};
 
 pub(super) fn spawn_hangar_modal(
     commands: &mut Commands,
     progression: &PlayerProgression,
     loadout: &PlayerLoadout,
+    fleet_roster: &[FleetRosterEntry],
 ) {
     let draw = loadout.stats.total_power_draw;
     let cap = loadout.max_power_capacity();
@@ -381,6 +383,67 @@ pub(super) fn spawn_hangar_modal(
                             }
                         });
                     }
+
+                    // Quick Personal Fleet Roster strip
+                    let used_cmd: u32 = fleet_roster
+                        .iter()
+                        .map(|u| fleet_unit_stats(u.kind).command_cost)
+                        .sum();
+                    let max_cmd = loadout.command_capacity();
+                    root.spawn((
+                        Node {
+                            width: Val::Percent(100.0),
+                            padding: UiRect::all(Val::Px(8.0)),
+                            flex_direction: FlexDirection::Column,
+                            row_gap: Val::Px(5.0),
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(6.0)),
+                            ..default()
+                        },
+                        BackgroundColor(CARD_BG),
+                        BorderColor::all(DIM_BORDER),
+                    ))
+                    .with_children(|fleet_box| {
+                        fleet_box.spawn((
+                            Text::new(format!(
+                                "PERSONAL FLEET: {used_cmd} / {max_cmd} CMD ({} Active) — Recruit more in Shop [B] → FLEET",
+                                fleet_roster.len()
+                            )),
+                            TextFont {
+                                font_size: FontSize::Px(11.5),
+                                ..default()
+                            },
+                            TextColor(Color::srgb(0.45, 0.96, 1.0)),
+                        ));
+
+                        if !fleet_roster.is_empty() {
+                            fleet_box
+                                .spawn(Node {
+                                    flex_direction: FlexDirection::Row,
+                                    flex_wrap: FlexWrap::Wrap,
+                                    column_gap: Val::Px(8.0),
+                                    row_gap: Val::Px(4.0),
+                                    ..default()
+                                })
+                                .with_children(|row| {
+                                    for entry in fleet_roster {
+                                        let stats = fleet_unit_stats(entry.kind);
+                                        let refund = dismiss_credit_refund(entry.kind);
+                                        spawn_small_button(
+                                            row,
+                                            &format!(
+                                                "#{} {} ({} CMD) • DISMISS +{}C",
+                                                entry.id,
+                                                stats.display_name,
+                                                stats.command_cost,
+                                                format_credits_short(refund)
+                                            ),
+                                            UiAction::DismissFleetUnit(entry.id),
+                                        );
+                                    }
+                                });
+                        }
+                    });
                 });
         });
 }

@@ -12,25 +12,29 @@ use bevy::prelude::*;
 use domain::Vec2d;
 
 pub use components::{
-    AbilityCooldowns, AimState, Alien, AlienWander, AmbientShip, AmbientShipKind, BaseSafeZone,
-    CarrierSpawner, Combatant, DashState, FireCooldown, Health, HomingRocket, JumpGate,
+    AbilityCooldowns, AimState, Alien, AlienWander, AlliedShieldTether, AmbientShip,
+    AmbientShipKind, BaseSafeZone, CarrierSpawner, Combatant, DashState, DefenseTurret,
+    FireCooldown, FleetOrder, FleetStance, FleetUnit, Health, HomingRocket, JumpGate,
     LaserProjectile, LastHitTime, LootPickup, MineLayerCooldown, MiteOwner, Player, Position2D,
-    ProximityMine, Shield, ShieldTether, SniperTelegraph, StatusEffects,
+    ProximityMine, Shield, ShieldTether, SniperTelegraph, StatusEffects, WarpCore,
 };
 pub use messages::{
-    AlienDestroyedMessage, AlienHitMessage, ChainLightningMessage, DevCommandMessage,
-    EmpBurstMessage, LoadSaveDataMessage, LootCollectedMessage, MineDetonatedMessage,
-    MiteSpawnedMessage, MortarExplodedMessage, PlayerDashMessage, PlayerDestroyedMessage,
-    PlayerHitMessage, PlayerShotMessage, PurchaseAmmoPackMessage, PurchaseItemMessage,
-    PurchaseReactorMessage, PurchaseShipHullMessage, PurchaseSystemUpgradeMessage,
-    RailgunFiredMessage, ResetProgressMessage, RocketExplodedMessage, SectorChangedMessage,
-    SelectShipHullMessage, ShieldDrainMessage, ShipHullChangedMessage, ThornsArcMessage,
-    ToggleEquipMessage, UpgradeItemMessage,
+    AlienDestroyedMessage, AlienHitMessage, ChainLightningMessage, DefenseCoreDestroyedMessage,
+    DefenseWaveClearedMessage, DefenseWaveStartedMessage, DevCommandMessage,
+    DismissFleetUnitMessage, EmpBurstMessage, FleetOrderCommand, FleetOrderIssuedMessage,
+    FleetUnitDestroyedMessage, IssueFleetOrderMessage, LoadSaveDataMessage, LootCollectedMessage,
+    MineDetonatedMessage, MiteSpawnedMessage, MortarExplodedMessage, PlaceTurretMessage,
+    PlayerDashMessage, PlayerDestroyedMessage, PlayerHitMessage, PlayerShotMessage,
+    PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage, PurchaseShipHullMessage,
+    PurchaseSystemUpgradeMessage, RailgunFiredMessage, RecruitFleetUnitMessage,
+    ResetProgressMessage, RocketExplodedMessage, SectorChangedMessage, SelectShipHullMessage,
+    SellTurretMessage, SetFleetStanceMessage, ShieldDrainMessage, ShipHullChangedMessage,
+    StartDefenseWaveEarlyMessage, ThornsArcMessage, ToggleEquipMessage, UpgradeItemMessage,
 };
 pub use resources::{
-    ActiveSector, AmmoStock, NextAlienId, PendingAlienRespawns, PendingBonusBoxRespawns,
-    PlayerInput, PlayerLoadout, PlayerProgression, SimPaused, SimRng, SimTickCounter, SpatialIndex,
-    WorldConfig,
+    ActiveSector, AmmoStock, DefensePhase, DefenseWaveState, FleetCommandState, NextAlienId,
+    PendingAlienRespawns, PendingBonusBoxRespawns, PlayerInput, PlayerLoadout, PlayerProgression,
+    SimPaused, SimRng, SimTickCounter, SpatialIndex, WorldConfig,
 };
 pub use systems::{SimSet, extract_save_data, extract_save_data_from_world};
 
@@ -56,6 +60,8 @@ impl Plugin for SimPlugin {
             .init_resource::<PendingBonusBoxRespawns>()
             .init_resource::<SimTickCounter>()
             .init_resource::<SpatialIndex>()
+            .init_resource::<FleetCommandState>()
+            .init_resource::<DefenseWaveState>()
             // Register reflected types for Bevy Remote Protocol (BRP) inspection
             .register_type::<Player>()
             .register_type::<Combatant>()
@@ -70,6 +76,13 @@ impl Plugin for SimPlugin {
             .register_type::<ProximityMine>()
             .register_type::<AmbientShipKind>()
             .register_type::<AmbientShip>()
+            .register_type::<FleetStance>()
+            .register_type::<FleetUnit>()
+            .register_type::<AlliedShieldTether>()
+            .register_type::<FleetCommandState>()
+            .register_type::<WarpCore>()
+            .register_type::<DefenseTurret>()
+            .register_type::<DefenseWaveState>()
             .register_type::<Position2D>()
             .register_type::<AimState>()
             .register_type::<Health>()
@@ -125,6 +138,18 @@ impl Plugin for SimPlugin {
             .add_message::<ShipHullChangedMessage>()
             .add_message::<LoadSaveDataMessage>()
             .add_message::<ResetProgressMessage>()
+            .add_message::<RecruitFleetUnitMessage>()
+            .add_message::<DismissFleetUnitMessage>()
+            .add_message::<SetFleetStanceMessage>()
+            .add_message::<FleetUnitDestroyedMessage>()
+            .add_message::<IssueFleetOrderMessage>()
+            .add_message::<FleetOrderIssuedMessage>()
+            .add_message::<PlaceTurretMessage>()
+            .add_message::<SellTurretMessage>()
+            .add_message::<StartDefenseWaveEarlyMessage>()
+            .add_message::<DefenseWaveStartedMessage>()
+            .add_message::<DefenseWaveClearedMessage>()
+            .add_message::<DefenseCoreDestroyedMessage>()
             // Explicit deterministic system set chain in FixedUpdate
             .configure_sets(
                 FixedUpdate,
@@ -146,6 +171,8 @@ impl Plugin for SimPlugin {
                 Update,
                 (
                     systems::process_economy_and_loadout_system,
+                    systems::process_fleet_commands_system,
+                    systems::process_defense_commands_system,
                     systems::save_load_system,
                 )
                     .chain(),
@@ -169,6 +196,7 @@ impl Plugin for SimPlugin {
                     (
                         systems::rebuild_spatial_index_system,
                         systems::player_weapons_and_abilities_system,
+                        systems::defense_turret_system,
                     )
                         .chain()
                         .run_if(systems::sim_is_playing)
@@ -186,6 +214,8 @@ impl Plugin for SimPlugin {
                         systems::aegis_weaver_support_system,
                         systems::hive_carrier_spawn_system,
                         systems::sapper_mine_system,
+                        systems::fleet_ai_system,
+                        systems::defense_wave_director_system,
                         systems::ambient_ships_system,
                     )
                         .chain()
@@ -193,6 +223,8 @@ impl Plugin for SimPlugin {
                         .in_set(SimSet::Ai),
                     (
                         systems::alien_destruction_system,
+                        systems::fleet_destruction_system,
+                        systems::defense_turret_destruction_system,
                         systems::player_death_and_respawn_system,
                     )
                         .chain()

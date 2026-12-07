@@ -5,15 +5,20 @@ use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use bevy::ui_widgets::Button as UiButton;
+use domain::combat::is_destroyed;
 use domain::config::laser_ammo_stats;
+use domain::defense::{ALL_TURRET_KINDS, TurretKind, turret_stats};
+use domain::economy::format_credits_short;
+use domain::fleet::fleet_unit_stats;
 use domain::models::{LaserAmmoType, WeaponArchetype};
 use domain::sector::{SectorId, sector_definition};
 use sim::{
-    AbilityCooldowns, ActiveSector, AmmoStock, DashState, Health, JumpGate, Player, PlayerInput,
-    PlayerLoadout, PlayerProgression, Position2D, Shield, WorldConfig, from_bevy_vec2,
+    AbilityCooldowns, ActiveSector, Alien, AmmoStock, DashState, DefensePhase, DefenseWaveState,
+    FleetCommandState, FleetStance, FleetUnit, Health, JumpGate, Player, PlayerInput,
+    PlayerLoadout, PlayerProgression, Position2D, Shield, WarpCore, WorldConfig, from_bevy_vec2,
 };
 
-use crate::input::ControlMode;
+use crate::input::{ControlMode, FleetSelection};
 
 use super::theme::{
     CARD_BG, CYAN_BORDER, DIM_BORDER, EMERALD_BORDER, FLASH_AMBER, FLASH_CYAN, PANEL_BG,
@@ -123,6 +128,27 @@ pub(super) struct ControlModePillButton;
 
 #[derive(Component)]
 pub(super) struct ControlModePillText;
+
+#[derive(Component)]
+pub(super) struct FleetStanceButton(FleetStance);
+
+#[derive(Component)]
+pub(super) struct FleetSelectedBadgeText;
+
+#[derive(Component)]
+pub(super) struct DefenseWaveBanner;
+
+#[derive(Component)]
+pub(super) struct DefenseWaveBannerText;
+
+#[derive(Component)]
+pub(super) struct DefenseBuildBar;
+
+#[derive(Component)]
+pub(super) struct DefenseTurretButton(TurretKind);
+
+#[derive(Component)]
+pub(super) struct StartWaveEarlyButton;
 
 pub(super) fn spawn_main_hud(mut commands: Commands, config: Res<WorldConfig>) {
     // --- Top-Left: Telemetry Panel with Animated Bars + [? CONTROLS] Toggle ---
@@ -238,7 +264,7 @@ pub(super) fn spawn_main_hud(mut commands: Commands, config: Res<WorldConfig>) {
             .with_children(|p| {
                 p.spawn((
                     Text::new(
-                        "WASD / Arrows: Move (Pilot) / Pan Camera (Tactical)\nTab: Toggle Pilot / Tactical Command View\nC / Home: Center Camera on Flagship (Tactical)\nLMB: Primary Fire (Pilot)\nSpace / RMB / F: Homing Rockets | Shift: Dash | E: EMP\nJ: Activate Jump Gate | 1-5: Switch Elemental Ammo\nScroll: Live Camera Zoom | MMB Drag: Pan (Tactical)\nI: Ship Hangar | B: Station Shop (Base) | O / F10: Settings\n`: Toggle Dev Bar | F1-F4: Test Archetypes (F5: Reset)",
+                        "WASD / Arrows: Move (Pilot) / Pan Camera (Tactical)\nTab: Toggle Pilot / Tactical Command View\nC / Home: Center Camera on Flagship (Tactical)\nLMB: Primary Fire (Pilot) | LMB Drag: Select Fleet (Tactical)\nRMB: Rockets (Pilot) | Move / Focus Fire (Tactical)\nA+LMB: Attack-Move | S/H: Hold | G: Escort (Tactical)\nCtrl+1-4: Bind Control Groups | 1-4: Recall (2x: Center)\nZ / X / V: Fleet Stances (Escort / Engage / Hold)\nSpace / F: Rockets | Shift: Dash | E: EMP | J: Jump Gate\n1-5: Switch Elemental Ammo (Pilot) | Scroll: Live Zoom\nI: Ship Hangar | B: Station Shop | O / F10: Settings | `: Dev",
                     ),
                     TextFont {
                         font_size: FontSize::Px(11.5),
@@ -296,8 +322,223 @@ pub(super) fn spawn_main_hud(mut commands: Commands, config: Res<WorldConfig>) {
                 });
         });
 
+    // --- Top-Center (Below Mode Pill): Galaxy Gate Tower Defense Wave Banner ---
+    commands
+        .spawn((
+            DefenseWaveBanner,
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                display: Display::None,
+                top: Val::Px(50.0),
+                left: Val::Px(0.0),
+                right: Val::Px(0.0),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+        ))
+        .with_children(|center| {
+            center
+                .spawn((
+                    Node {
+                        padding: UiRect::axes(Val::Px(16.0), Val::Px(6.0)),
+                        border: UiRect::all(Val::Px(1.5)),
+                        border_radius: BorderRadius::all(Val::Px(6.0)),
+                        ..default()
+                    },
+                    BackgroundColor(PANEL_BG),
+                    BorderColor::all(Color::srgba(1.0, 0.78, 0.25, 0.90)),
+                    panel_shadow(),
+                ))
+                .with_children(|pill| {
+                    pill.spawn((
+                        DefenseWaveBannerText,
+                        Text::new("PREP PHASE: 20s — PLACE TURRETS  •  CORE: 100%"),
+                        TextFont {
+                            font_size: FontSize::Px(12.5),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(1.0, 0.88, 0.42)),
+                    ));
+                });
+        });
+
+    // --- Bottom-Center (Above Action Bar): Defense Turret Build Bar (DefenseGate only) ---
+    commands
+        .spawn((
+            DefenseBuildBar,
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                display: Display::None,
+                bottom: Val::Px(74.0),
+                left: Val::Px(0.0),
+                right: Val::Px(0.0),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+        ))
+        .with_children(|center| {
+            center
+                .spawn((
+                    Node {
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(6.0),
+                        padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+                        border: UiRect::all(Val::Px(1.5)),
+                        border_radius: BorderRadius::all(Val::Px(6.0)),
+                        ..default()
+                    },
+                    BackgroundColor(PANEL_BG),
+                    BorderColor::all(Color::srgba(1.0, 0.76, 0.25, 0.85)),
+                    panel_shadow(),
+                ))
+                .with_children(|bar| {
+                    for kind in ALL_TURRET_KINDS {
+                        let stats = turret_stats(kind);
+                        let style = UiButtonStyle::primary();
+                        bar.spawn((
+                            DefenseTurretButton(kind),
+                            UiButton,
+                            Hovered::default(),
+                            UiAction::ArmTurretPlacement(kind),
+                            style,
+                            UiTransform::IDENTITY,
+                            Node {
+                                padding: UiRect::axes(Val::Px(9.0), Val::Px(5.0)),
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(4.0)),
+                                ..default()
+                            },
+                            BackgroundColor(style.normal_bg),
+                            BorderColor::all(style.normal_border),
+                        ))
+                        .with_children(|btn| {
+                            btn.spawn((
+                                Pickable::IGNORE,
+                                Text::new(format!(
+                                    "{} ({}C/{}S)",
+                                    stats.short_label,
+                                    format_credits_short(stats.credit_cost),
+                                    stats.scrap_cost
+                                )),
+                                TextFont {
+                                    font_size: FontSize::Px(11.0),
+                                    ..default()
+                                },
+                                TextColor(Color::srgb(0.92, 0.97, 1.0)),
+                            ));
+                        });
+                    }
+
+                    let start_style = UiButtonStyle::amber();
+                    bar.spawn((
+                        StartWaveEarlyButton,
+                        UiButton,
+                        Hovered::default(),
+                        UiAction::StartDefenseWaveEarly,
+                        start_style,
+                        UiTransform::IDENTITY,
+                        Node {
+                            padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(4.0)),
+                            ..default()
+                        },
+                        BackgroundColor(start_style.normal_bg),
+                        BorderColor::all(start_style.normal_border),
+                    ))
+                    .with_children(|btn| {
+                        btn.spawn((
+                            Pickable::IGNORE,
+                            Text::new("START WAVE NOW"),
+                            TextFont {
+                                font_size: FontSize::Px(11.0),
+                                ..default()
+                            },
+                            TextColor(Color::srgb(1.0, 0.92, 0.55)),
+                        ));
+                    });
+                });
+        });
+
     // --- Top-Right: [DEV ~] Collapsible Toolbar ---
     dev_bar::spawn_dev_bar(&mut commands);
+
+    // --- Bottom-Left: Compact 3-Button Fleet Stance Strip + Selected Unit Badge ---
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(12.0),
+                bottom: Val::Px(12.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(4.0),
+                padding: UiRect::all(Val::Px(6.0)),
+                border: UiRect::all(Val::Px(1.2)),
+                border_radius: BorderRadius::all(Val::Px(6.0)),
+                ..default()
+            },
+            BackgroundColor(PANEL_BG),
+            BorderColor::all(CYAN_BORDER),
+            panel_shadow(),
+        ))
+        .with_children(|strip| {
+            strip.spawn((
+                FleetSelectedBadgeText,
+                Text::new("FLEET: 0  |  SELECTED: 0"),
+                TextFont {
+                    font_size: FontSize::Px(10.5),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.45, 0.96, 1.0)),
+            ));
+
+            strip
+                .spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    column_gap: Val::Px(4.0),
+                    ..default()
+                })
+                .with_children(|row| {
+                    let stances = [
+                        (FleetStance::Escort, "[Z] ESCORT"),
+                        (FleetStance::Engage, "[X] ENGAGE"),
+                        (FleetStance::Hold, "[V] HOLD"),
+                    ];
+                    for (stance, label) in stances {
+                        let style = UiButtonStyle::subtle();
+                        row.spawn((
+                            FleetStanceButton(stance),
+                            UiButton,
+                            Hovered::default(),
+                            UiAction::SetFleetStance(stance),
+                            style,
+                            UiTransform::IDENTITY,
+                            Node {
+                                padding: UiRect::axes(Val::Px(7.0), Val::Px(4.0)),
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(4.0)),
+                                ..default()
+                            },
+                            BackgroundColor(style.normal_bg),
+                            BorderColor::all(style.normal_border),
+                        ))
+                        .with_children(|btn| {
+                            btn.spawn((
+                                Pickable::IGNORE,
+                                Text::new(label),
+                                TextFont {
+                                    font_size: FontSize::Px(10.5),
+                                    ..default()
+                                },
+                                TextColor(Color::srgb(0.92, 0.96, 1.0)),
+                            ));
+                        });
+                    }
+                });
+        });
 
     // --- Bottom-Center: Elemental Ammo Slots + Cooldowns + Hangar/Shop Buttons ---
     commands
@@ -644,6 +885,7 @@ pub(super) fn update_hud_telemetry_bars_system(
     loadout: Res<PlayerLoadout>,
     mut anim: ResMut<HudAnimationState>,
     player_q: Query<(&Position2D, &Health, &Shield), With<Player>>,
+    fleet_q: Query<(&FleetUnit, &Health), Without<Player>>,
     mut text_q: ParamSet<(
         Query<&mut Text, With<HudStatusText>>,
         Query<&mut Text, With<HudHpBarText>>,
@@ -754,6 +996,7 @@ pub(super) fn update_hud_telemetry_bars_system(
         SectorId::FrontierBay => Color::srgb(0.35, 0.92, 1.0),
         SectorId::AmberBelt => Color::srgb(1.0, 0.76, 0.30),
         SectorId::CrimsonRift => Color::srgb(1.0, 0.35, 0.62),
+        SectorId::DefenseGate => Color::srgb(1.0, 0.85, 0.38),
     };
     if let Ok((mut text, mut color)) = text_q.p5().single_mut() {
         if text.0 != sector_header {
@@ -763,14 +1006,22 @@ pub(super) fn update_hud_telemetry_bars_system(
     }
 
     if let Ok(mut text) = text_q.p0().single_mut() {
+        let used_cmd: u32 = fleet_q
+            .iter()
+            .filter(|(_, fhp)| !is_destroyed(fhp.current))
+            .map(|(u, _)| fleet_unit_stats(u.kind).command_cost)
+            .sum();
+        let max_cmd = loadout.command_capacity();
         text.0 = format!(
-            "Hull: {}  |  Weapon: {}{}\nXP: {}  |  {} C  |  Scrap: {}",
+            "Hull: {}  |  Weapon: {}{}\nXP: {}  |  {} C  |  Scrap: {}  |  Fleet: {} / {} CMD",
             loadout.active_hull_def().name,
             archetype_label,
             if in_base { "  |  [DOCKED]" } else { "" },
             progression.xp,
             progression.credits,
             progression.scrap,
+            used_cmd,
+            max_cmd,
         );
     }
 
@@ -1033,5 +1284,171 @@ pub(super) fn update_control_mode_pill_system(
     if let Ok((mut text, mut color)) = text_q.single_mut() {
         text.0 = label.to_string();
         color.0 = text_color;
+    }
+}
+
+/// Keeps the bottom-left Fleet Stance strip active highlight and `SELECTED: N` badge in sync.
+pub(super) fn update_fleet_stance_bar_system(
+    fleet_state: Res<FleetCommandState>,
+    fleet_selection: Res<FleetSelection>,
+    fleet_q: Query<&Health, With<FleetUnit>>,
+    mut badge_q: Query<&mut Text, With<FleetSelectedBadgeText>>,
+    mut btn_q: Query<(&FleetStanceButton, &mut UiButtonStyle, &mut BoxShadow)>,
+) {
+    let total_units = fleet_q
+        .iter()
+        .filter(|hp| !is_destroyed(hp.current))
+        .count();
+    let selected = fleet_selection.selected_unit_ids.len();
+
+    if let Ok(mut text) = badge_q.single_mut() {
+        let next = if fleet_selection.attack_move_armed {
+            format!("FLEET: {total_units}  |  SELECTED: {selected}  |  [A-MOVE]")
+        } else {
+            format!("FLEET: {total_units}  |  SELECTED: {selected}")
+        };
+        if text.0 != next {
+            text.0 = next;
+        }
+    }
+
+    for (btn, mut style, mut shadow) in &mut btn_q {
+        let is_active = btn.0 == fleet_state.default_stance;
+        if is_active {
+            let active_style = match btn.0 {
+                FleetStance::Escort => UiButtonStyle::active(),
+                FleetStance::Engage => UiButtonStyle::amber(),
+                FleetStance::Hold => UiButtonStyle::emerald(),
+            };
+            let glow = match btn.0 {
+                FleetStance::Escort => CYAN_BORDER,
+                FleetStance::Engage => Color::srgba(1.0, 0.72, 0.20, 0.85),
+                FleetStance::Hold => EMERALD_BORDER,
+            };
+            *style = active_style;
+            *shadow = active_glow_shadow(glow);
+        } else {
+            *style = UiButtonStyle::subtle();
+            *shadow = BoxShadow::default();
+        }
+    }
+}
+
+/// Shows/hides the Galaxy Gate Defense Wave Banner & Turret Build Bar and keeps their live text/highlights updated.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(super) fn update_defense_hud_system(
+    active_sector: Res<ActiveSector>,
+    defense_state: Res<DefenseWaveState>,
+    progression: Res<PlayerProgression>,
+    fleet_selection: Res<FleetSelection>,
+    core_q: Query<&Health, With<WarpCore>>,
+    aliens_q: Query<&Health, (With<Alien>, Without<WarpCore>)>,
+    mut banner_q: Query<
+        &mut Node,
+        (
+            With<DefenseWaveBanner>,
+            Without<DefenseBuildBar>,
+            Without<StartWaveEarlyButton>,
+        ),
+    >,
+    mut banner_text_q: Query<&mut Text, With<DefenseWaveBannerText>>,
+    mut build_bar_q: Query<
+        &mut Node,
+        (
+            With<DefenseBuildBar>,
+            Without<DefenseWaveBanner>,
+            Without<StartWaveEarlyButton>,
+        ),
+    >,
+    mut start_btn_q: Query<
+        &mut Node,
+        (
+            With<StartWaveEarlyButton>,
+            Without<DefenseWaveBanner>,
+            Without<DefenseBuildBar>,
+        ),
+    >,
+    mut turret_btns_q: Query<(&DefenseTurretButton, &mut UiButtonStyle, &mut BoxShadow)>,
+) {
+    let in_defense = active_sector.current == SectorId::DefenseGate;
+    let display = if in_defense {
+        Display::Flex
+    } else {
+        Display::None
+    };
+
+    if let Ok(mut node) = banner_q.single_mut() {
+        node.display = display;
+    }
+    if let Ok(mut node) = build_bar_q.single_mut() {
+        node.display = display;
+    }
+
+    if !in_defense {
+        return;
+    }
+
+    let core_pct = core_q.single().ok().map_or(0.0, |hp| {
+        if hp.max > 0.0 {
+            ((hp.current / hp.max) * 100.0).clamp(0.0, 100.0)
+        } else {
+            0.0
+        }
+    });
+
+    if let Ok(mut text) = banner_text_q.single_mut() {
+        let next = match defense_state.phase {
+            DefensePhase::Prep { remaining_secs } => format!(
+                "PREP PHASE: {:.0}s — PLACE TURRETS  •  NEXT: WAVE {}  •  CORE: {:.0}%",
+                remaining_secs.ceil(),
+                defense_state.wave_number.max(1),
+                core_pct
+            ),
+            DefensePhase::Combat => {
+                let live_aliens = aliens_q
+                    .iter()
+                    .filter(|hp| !is_destroyed(hp.current))
+                    .count();
+                let remaining = live_aliens + defense_state.enemies_remaining_to_spawn.len();
+                format!(
+                    "WAVE {}  •  HOSTILES: {}  •  CORE: {:.0}%  •  BEST: W{}",
+                    defense_state.wave_number,
+                    remaining,
+                    core_pct,
+                    defense_state.highest_wave_cleared
+                )
+            }
+            DefensePhase::Inactive | DefensePhase::Defeated => {
+                format!("GALAXY DEFENSE GATE  •  CORE: {:.0}%", core_pct)
+            }
+        };
+        if text.0 != next {
+            text.0 = next;
+        }
+    }
+
+    if let Ok(mut start_node) = start_btn_q.single_mut() {
+        start_node.display = if matches!(defense_state.phase, DefensePhase::Prep { .. }) {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+
+    for (btn, mut style, mut shadow) in &mut turret_btns_q {
+        let stats = turret_stats(btn.0);
+        let affordable =
+            progression.credits >= stats.credit_cost && progression.scrap >= stats.scrap_cost;
+        let armed = fleet_selection.pending_turret == Some(btn.0);
+        if armed {
+            *style = UiButtonStyle::emerald();
+            *shadow = active_glow_shadow(EMERALD_BORDER);
+        } else if affordable {
+            *style = UiButtonStyle::primary();
+            *shadow = BoxShadow::default();
+        } else {
+            *style = UiButtonStyle::disabled();
+            *shadow = BoxShadow::default();
+        }
     }
 }

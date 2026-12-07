@@ -21,7 +21,7 @@ use bevy::remote::{RemotePlugin, http::RemoteHttpPlugin};
 use sim::SimPlugin;
 
 use camera::LiveCameraState;
-use input::ControlMode;
+use input::{ControlMode, FleetSelection};
 use settings::{DisplaySettingsPlugin, load_settings, present_mode_for};
 use ui::GameUiPlugin;
 use vfx::CombatVfxPlugin;
@@ -43,6 +43,7 @@ fn main() {
     App::new()
         .insert_resource(ClearColor(Color::srgb(0.015, 0.02, 0.05)))
         .init_resource::<ControlMode>()
+        .init_resource::<FleetSelection>()
         .insert_resource(LiveCameraState::from_pilot_zoom(
             initial_settings.camera_zoom,
         ))
@@ -89,7 +90,11 @@ fn main() {
         .add_systems(
             Update,
             (
-                (input::toggle_control_mode_system, input::bridge_os_input)
+                (
+                    input::toggle_control_mode_system,
+                    input::bridge_os_input,
+                    input::tactical_rts_input_system,
+                )
                     .chain()
                     .in_set(AppSet::Input),
                 (
@@ -106,6 +111,9 @@ fn main() {
                         visuals::attach_player_visuals,
                         visuals::swap_player_hull_visuals_on_change,
                         visuals::attach_alien_visuals,
+                        visuals::attach_fleet_unit_visuals,
+                        visuals::attach_warp_core_visuals,
+                        visuals::attach_turret_visuals,
                         visuals::attach_mine_visuals,
                         visuals::attach_ambient_ship_visuals,
                         visuals::attach_projectile_visuals,

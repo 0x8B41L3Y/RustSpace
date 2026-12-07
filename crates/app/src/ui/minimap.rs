@@ -1,10 +1,12 @@
 //! Bottom-right live tactical minimap overlay backed by a reusable UI blip pool.
 
 use bevy::prelude::*;
+use domain::fleet::FleetUnitKind;
 use domain::loot::LootKind;
 use domain::models::AlienType;
 use sim::{
-    Alien, AmbientShip, AmbientShipKind, JumpGate, LootPickup, Player, Position2D, WorldConfig,
+    Alien, AmbientShip, AmbientShipKind, DefenseTurret, FleetUnit, JumpGate, LootPickup, Player,
+    Position2D, WarpCore, WorldConfig,
 };
 
 use super::theme::{CYAN_BORDER, panel_shadow};
@@ -114,6 +116,9 @@ pub(super) fn update_minimap(
     mut specs: Local<Vec<BlipSpec>>,
     player_q: Query<&Position2D, With<Player>>,
     alien_q: Query<(&Alien, &Position2D)>,
+    fleet_q: Query<(&FleetUnit, &Position2D)>,
+    core_q: Query<&Position2D, With<WarpCore>>,
+    turret_q: Query<&Position2D, With<DefenseTurret>>,
     ambient_q: Query<(&AmbientShip, &Position2D)>,
     gate_q: Query<&Position2D, With<JumpGate>>,
     loot_q: Query<(&LootPickup, &Position2D)>,
@@ -196,6 +201,50 @@ pub(super) fn update_minimap(
         let (color, size) = match ship.kind {
             AmbientShipKind::CargoFreighter => (Color::srgb(0.45, 0.62, 0.72), 3.5),
             AmbientShipKind::BasePatrolDrone => (Color::srgb(0.38, 0.72, 0.68), 2.5),
+        };
+        specs.push(BlipSpec {
+            left: ((pos.0.x / config.width) * MINIMAP_W - size * 0.5).clamp(0.0, MINIMAP_W - size),
+            bottom: ((pos.0.y / config.height) * MINIMAP_H - size * 0.5)
+                .clamp(0.0, MINIMAP_H - size),
+            size,
+            bg: color,
+            border_px: 0.0,
+            border_color: Color::NONE,
+        });
+    }
+
+    // Warp Core & Defense Turret blips in DefenseGate
+    for pos in &core_q {
+        let size = 7.5;
+        specs.push(BlipSpec {
+            left: ((pos.0.x / config.width) * MINIMAP_W - size * 0.5).clamp(0.0, MINIMAP_W - size),
+            bottom: ((pos.0.y / config.height) * MINIMAP_H - size * 0.5)
+                .clamp(0.0, MINIMAP_H - size),
+            size,
+            bg: Color::srgb(1.0, 0.85, 0.25),
+            border_px: 1.5,
+            border_color: Color::srgb(0.35, 1.0, 1.0),
+        });
+    }
+    for pos in &turret_q {
+        let size = 3.5;
+        specs.push(BlipSpec {
+            left: ((pos.0.x / config.width) * MINIMAP_W - size * 0.5).clamp(0.0, MINIMAP_W - size),
+            bottom: ((pos.0.y / config.height) * MINIMAP_H - size * 0.5)
+                .clamp(0.0, MINIMAP_H - size),
+            size,
+            bg: Color::srgb(0.30, 0.95, 0.85),
+            border_px: 0.0,
+            border_color: Color::NONE,
+        });
+    }
+
+    // Personal Fleet emerald-cyan blips
+    for (unit, pos) in &fleet_q {
+        let (color, size) = match unit.kind {
+            FleetUnitKind::VanguardInterceptor => (Color::srgb(0.35, 0.95, 1.0), 3.5),
+            FleetUnitKind::AegisSupportDrone => (Color::srgb(0.25, 1.0, 0.72), 3.5),
+            FleetUnitKind::SiegeFrigate => (Color::srgb(0.40, 0.82, 1.0), 4.5),
         };
         specs.push(BlipSpec {
             left: ((pos.0.x / config.width) * MINIMAP_W - size * 0.5).clamp(0.0, MINIMAP_W - size),

@@ -17,9 +17,12 @@ use bevy::prelude::*;
 use bevy::text::FontSize;
 use bevy::ui::Pressed;
 use bevy::ui_widgets::Button as UiButton;
+use domain::combat::is_destroyed;
 use domain::config::{MAX_UPGRADE_TIER, ammo_pack_for, item_catalog, reactor_core_catalog};
+use domain::defense::{TurretKind, turret_stats};
 use domain::economy::{can_afford, can_purchase_item, can_upgrade_item};
 use domain::equipment::can_equip_item;
+use domain::fleet::{FleetUnitKind, dismiss_credit_refund, fleet_unit_stats};
 use domain::models::{AmmoPackKind, InventoryItem, LaserAmmoType};
 use domain::progression::{
     MAX_SHIP_UPGRADE_TIER, ShipHullId, ShipUpgradeKind, ship_hull_def, ship_upgrade_cost,
@@ -27,16 +30,19 @@ use domain::progression::{
 };
 use domain::settings::{BloomPreset, DisplaySettings, FpsLimit};
 use sim::{
-    AmmoStock, DevCommandMessage, PlayerInput, PlayerLoadout, PlayerProgression,
-    PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage, PurchaseShipHullMessage,
-    PurchaseSystemUpgradeMessage, SelectShipHullMessage, SimPaused, ToggleEquipMessage,
+    AmmoStock, DefenseCoreDestroyedMessage, DefenseWaveClearedMessage, DefenseWaveStartedMessage,
+    DevCommandMessage, DismissFleetUnitMessage, FleetOrderCommand, FleetStance, FleetUnit, Health,
+    IssueFleetOrderMessage, PlayerInput, PlayerLoadout, PlayerProgression, PurchaseAmmoPackMessage,
+    PurchaseItemMessage, PurchaseReactorMessage, PurchaseShipHullMessage,
+    PurchaseSystemUpgradeMessage, RecruitFleetUnitMessage, SelectShipHullMessage,
+    SetFleetStanceMessage, Shield, SimPaused, StartDefenseWaveEarlyMessage, ToggleEquipMessage,
     UpgradeItemMessage,
 };
 
 use crate::AppSet;
 use crate::audio::{AudioCategory, UiSoundEvent};
 use crate::camera::LiveCameraState;
-use crate::input::{ControlMode, toggle_control_mode};
+use crate::input::{ControlMode, FleetSelection, toggle_control_mode};
 use crate::save_io::{SaveRuntimeState, SaveUiCommand, list_save_files};
 use crate::settings::AppSettings;
 
@@ -63,12 +69,24 @@ pub enum ShopTab {
     #[default]
     All,
     Ships,
+    Fleet,
     Systems,
     Lasers,
     Shields,
     Engines,
     Reactors,
     Ammo,
+}
+
+/// Lightweight snapshot of an active Personal Fleet unit for Shop/Hangar roster rendering.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct FleetRosterEntry {
+    pub id: u64,
+    pub kind: FleetUnitKind,
+    pub hp: f32,
+    pub max_hp: f32,
+    pub shield: f32,
+    pub max_shield: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -105,6 +123,11 @@ pub(super) enum UiAction {
     BuyAmmo(AmmoPackKind),
     BuyShipHull(ShipHullId),
     SelectShipHull(ShipHullId),
+    RecruitFleetUnit(FleetUnitKind),
+    DismissFleetUnit(u64),
+    SetFleetStance(FleetStance),
+    ArmTurretPlacement(TurretKind),
+    StartDefenseWaveEarly,
     BuySystemUpgrade(ShipUpgradeKind),
     ToggleEquip(String),
     UpgradeItem(String),
@@ -167,7 +190,10 @@ impl Plugin for GameUiPlugin {
                     hud::update_control_mode_pill_system,
                     hud::update_hud_telemetry_bars_system,
                     hud::update_hud_action_bar_system,
+                    hud::update_fleet_stance_bar_system,
+                    hud::update_defense_hud_system,
                     hud::update_jump_gate_prompt_system,
+                    defense_wave_toasts_system,
                     minimap::update_minimap,
                     rebuild_modal_if_dirty,
                     handle_toast_messages_system,
@@ -178,6 +204,7 @@ impl Plugin for GameUiPlugin {
                 )
                     .chain()
                     .after(sim::systems::process_economy_and_loadout_system)
+                    .after(sim::systems::process_fleet_commands_system)
                     .in_set(AppSet::Ui),
             );
     }
@@ -283,6 +310,11 @@ struct UiActionMessages<'w> {
     buy_hull: MessageWriter<'w, PurchaseShipHullMessage>,
     select_hull: MessageWriter<'w, SelectShipHullMessage>,
     buy_sys_upg: MessageWriter<'w, PurchaseSystemUpgradeMessage>,
+    recruit_fleet: MessageWriter<'w, RecruitFleetUnitMessage>,
+    dismiss_fleet: MessageWriter<'w, DismissFleetUnitMessage>,
+    set_fleet_stance: MessageWriter<'w, SetFleetStanceMessage>,
+    issue_fleet_order: MessageWriter<'w, IssueFleetOrderMessage>,
+    start_defense_wave: MessageWriter<'w, StartDefenseWaveEarlyMessage>,
     toggle_equip: MessageWriter<'w, ToggleEquipMessage>,
     upgrade_item: MessageWriter<'w, UpgradeItemMessage>,
     dev_cmd: MessageWriter<'w, DevCommandMessage>,
@@ -297,6 +329,7 @@ fn handle_ui_button_clicks(
     mut commands: Commands,
     mut ui_state: ResMut<UiState>,
     mut control_mode: ResMut<ControlMode>,
+    mut fleet_selection: ResMut<FleetSelection>,
     mut live_cam: ResMut<LiveCameraState>,
     mut settings: ResMut<AppSettings>,
     mut save_state: ResMut<SaveRuntimeState>,
@@ -306,6 +339,7 @@ fn handle_ui_button_clicks(
     ammo: Res<AmmoStock>,
     mut msgs: UiActionMessages,
     player_q: Query<&sim::Position2D, With<sim::Player>>,
+    fleet_q: Query<(&FleetUnit, &Health), Without<sim::Player>>,
     action_q: Query<&UiAction>,
 ) {
     let Ok(action) = action_q.get(click.entity) else {
@@ -519,6 +553,120 @@ fn handle_ui_button_clicks(
                 (FLASH_RED, Some(UiSoundEvent::Error))
             }
         }
+        UiAction::RecruitFleetUnit(kind) => {
+            let stats = fleet_unit_stats(*kind);
+            let used_cmd: u32 = fleet_q
+                .iter()
+                .filter(|(_, hp)| !is_destroyed(hp.current))
+                .map(|(u, _)| fleet_unit_stats(u.kind).command_cost)
+                .sum();
+            let max_cmd = loadout.command_capacity();
+            if used_cmd.saturating_add(stats.command_cost) > max_cmd {
+                msgs.toasts.write(UiToastMessage {
+                    kind: ToastKind::Error,
+                    text: format!(
+                        "Command Capacity Full ({used_cmd}/{max_cmd} CMD) for {}",
+                        stats.display_name
+                    ),
+                });
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            } else if progression.credits < stats.credit_cost
+                || progression.scrap < stats.scrap_cost
+            {
+                msgs.toasts.write(UiToastMessage {
+                    kind: ToastKind::Error,
+                    text: format!("Insufficient Credits or Scrap for {}", stats.display_name),
+                });
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            } else {
+                msgs.recruit_fleet
+                    .write(RecruitFleetUnitMessage { kind: *kind });
+                ui_state.modal_dirty = true;
+                msgs.toasts.write(UiToastMessage {
+                    kind: ToastKind::Success,
+                    text: format!(
+                        "Recruited {} ({} CMD)",
+                        stats.display_name, stats.command_cost
+                    ),
+                });
+                (FLASH_GREEN, Some(UiSoundEvent::Success))
+            }
+        }
+        UiAction::DismissFleetUnit(unit_id) => {
+            if let Some((unit, _)) = fleet_q
+                .iter()
+                .find(|(u, hp)| u.id == *unit_id && !is_destroyed(hp.current))
+            {
+                let refund = dismiss_credit_refund(unit.kind);
+                msgs.dismiss_fleet
+                    .write(DismissFleetUnitMessage { unit_id: *unit_id });
+                ui_state.modal_dirty = true;
+                msgs.toasts.write(UiToastMessage {
+                    kind: ToastKind::Warning,
+                    text: format!(
+                        "Dismissed {} (+{} C)",
+                        fleet_unit_stats(unit.kind).display_name,
+                        refund
+                    ),
+                });
+                (FLASH_AMBER, Some(UiSoundEvent::Click))
+            } else {
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            }
+        }
+        UiAction::SetFleetStance(stance) => {
+            msgs.set_fleet_stance
+                .write(SetFleetStanceMessage { stance: *stance });
+            let order_kind = match *stance {
+                FleetStance::Escort => FleetOrderCommand::EscortFlagship,
+                FleetStance::Engage => {
+                    let target = player_q
+                        .single()
+                        .ok()
+                        .map_or(player_input.aim_world_pos, |p| p.0);
+                    FleetOrderCommand::AttackMove(target)
+                }
+                FleetStance::Hold => FleetOrderCommand::HoldPosition,
+            };
+            msgs.issue_fleet_order.write(IssueFleetOrderMessage {
+                unit_ids: Vec::new(),
+                order_kind,
+            });
+            let flash = match *stance {
+                FleetStance::Escort => FLASH_CYAN,
+                FleetStance::Engage => FLASH_AMBER,
+                FleetStance::Hold => FLASH_GREEN,
+            };
+            (flash, Some(UiSoundEvent::Click))
+        }
+        UiAction::ArmTurretPlacement(kind) => {
+            let stats = turret_stats(*kind);
+            if progression.credits < stats.credit_cost || progression.scrap < stats.scrap_cost {
+                msgs.toasts.write(UiToastMessage {
+                    kind: ToastKind::Error,
+                    text: format!("Insufficient Credits/Scrap for {}", stats.display_name),
+                });
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            } else {
+                if *control_mode != ControlMode::TacticalCommand {
+                    let player_pos = player_q.single().ok().map(|p| p.0);
+                    toggle_control_mode(
+                        &mut control_mode,
+                        &mut live_cam,
+                        player_pos,
+                        &mut msgs.ui_sound,
+                        &mut msgs.toasts,
+                    );
+                }
+                fleet_selection.pending_turret = Some(*kind);
+                fleet_selection.attack_move_armed = false;
+                (FLASH_GREEN, Some(UiSoundEvent::Click))
+            }
+        }
+        UiAction::StartDefenseWaveEarly => {
+            msgs.start_defense_wave.write(StartDefenseWaveEarlyMessage);
+            (FLASH_AMBER, Some(UiSoundEvent::Success))
+        }
         UiAction::BuySystemUpgrade(kind) => {
             let cur = loadout.system_upgrades.tier(*kind);
             let name = ship_upgrade_name(*kind);
@@ -725,6 +873,7 @@ fn handle_ui_button_clicks(
                 DevCommandMessage::RefillAllAmmo => "All Ammo Refilled",
                 DevCommandMessage::FullHeal => "Hull & Shields Restored",
                 DevCommandMessage::SpawnJuggernautNearPlayer => "Juggernaut Spawned",
+                DevCommandMessage::SpawnTestFleetWing => "Test Fleet Wing Deployed",
             };
             msgs.toasts.write(UiToastMessage {
                 kind: ToastKind::Success,
@@ -773,12 +922,34 @@ fn rebuild_modal_if_dirty(
     progression: Res<PlayerProgression>,
     loadout: Res<PlayerLoadout>,
     ammo: Res<AmmoStock>,
+    fleet_q: Query<(&FleetUnit, &Health, &Shield)>,
+    mut last_fleet_count: Local<usize>,
     existing_modal_q: Query<Entity, With<ModalRoot>>,
 ) {
+    let mut roster: Vec<FleetRosterEntry> = fleet_q
+        .iter()
+        .filter(|(_, hp, _)| !is_destroyed(hp.current))
+        .map(|(u, hp, sh)| FleetRosterEntry {
+            id: u.id,
+            kind: u.kind,
+            hp: hp.current,
+            max_hp: hp.max,
+            shield: sh.current,
+            max_shield: sh.max,
+        })
+        .collect();
+    roster.sort_by_key(|e| e.id);
+
+    let fleet_changed = roster.len() != *last_fleet_count;
+    *last_fleet_count = roster.len();
+
     if (matches!(
         ui_state.active_modal,
         ActiveModal::Shop | ActiveModal::Hangar
-    ) && (progression.is_changed() || loadout.is_changed() || ammo.is_changed()))
+    ) && (progression.is_changed()
+        || loadout.is_changed()
+        || ammo.is_changed()
+        || fleet_changed))
         || (ui_state.active_modal == ActiveModal::Settings && settings.is_changed())
     {
         ui_state.modal_dirty = true;
@@ -802,10 +973,11 @@ fn rebuild_modal_if_dirty(
                 &progression,
                 &loadout,
                 &ammo,
+                &roster,
             );
         }
         ActiveModal::Hangar => {
-            hangar::spawn_hangar_modal(&mut commands, &progression, &loadout);
+            hangar::spawn_hangar_modal(&mut commands, &progression, &loadout, &roster);
         }
         ActiveModal::Settings => {
             settings_modal::spawn_settings_modal(
@@ -815,6 +987,38 @@ fn rebuild_modal_if_dirty(
                 &save_state,
             );
         }
+    }
+}
+
+fn defense_wave_toasts_system(
+    mut started: MessageReader<DefenseWaveStartedMessage>,
+    mut cleared: MessageReader<DefenseWaveClearedMessage>,
+    mut core_destroyed: MessageReader<DefenseCoreDestroyedMessage>,
+    mut toasts: MessageWriter<UiToastMessage>,
+) {
+    for msg in started.read() {
+        toasts.write(UiToastMessage {
+            kind: ToastKind::Warning,
+            text: format!("WAVE {} INCOMING — DEFEND THE WARP CORE!", msg.wave),
+        });
+    }
+    for msg in cleared.read() {
+        toasts.write(UiToastMessage {
+            kind: ToastKind::Success,
+            text: format!(
+                "WAVE {} CLEARED! +{} C  +{} Scrap  +{} Rockets",
+                msg.wave, msg.credits, msg.scrap, msg.rockets
+            ),
+        });
+    }
+    for msg in core_destroyed.read() {
+        toasts.write(UiToastMessage {
+            kind: ToastKind::Error,
+            text: format!(
+                "WARP CORE BREACHED AT WAVE {} — EVACUATED TO FRONTIER BAY",
+                msg.wave_reached
+            ),
+        });
     }
 }
 

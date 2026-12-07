@@ -1,14 +1,23 @@
 //! Viewport-culled 2D world Gizmos: floating HP/shield bars, aiming reticle, sniper telegraphs,
 //! shield tethers, proximity mine trigger rings, and Tactical Command coordinate grid overlay.
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use domain::models::AlienType;
+use domain::defense::{
+    TURRET_HIT_RADIUS, TURRET_MAX_BUILD_RADIUS, TurretKind, WARP_CORE_POSITION, can_place_turret,
+    turret_stats,
+};
+use domain::fleet::{FleetUnitKind, rect_from_drag_points};
+use domain::models::{AlienType, Position};
+use domain::sector::SectorId;
 use sim::{
-    AimState, Alien, Health, JumpGate, LootPickup, Player, Position2D, ProximityMine, Shield,
-    ShieldTether, SniperTelegraph, WorldConfig, to_bevy_vec2,
+    ActiveSector, AimState, Alien, AlliedShieldTether, Combatant, DefenseTurret, FleetOrder,
+    FleetUnit, Health, JumpGate, LootPickup, Player, PlayerInput, PlayerProgression, Position2D,
+    ProximityMine, Shield, ShieldTether, SniperTelegraph, WarpCore, WorldConfig, from_bevy_vec2,
+    to_bevy_vec2,
 };
 
-use crate::input::ControlMode;
+use crate::input::{ControlMode, FleetSelection};
 
 const CULL_MARGIN_PX: f32 = 120.0;
 const TACTICAL_GRID_CELL_PX: f32 = 256.0;
@@ -44,16 +53,26 @@ fn compute_visible_aabb(cam_transform: &Transform, projection: &Projection) -> V
     }
 }
 
+#[derive(SystemParam)]
+pub struct GizmoWorldState<'w> {
+    active_sector: Res<'w, ActiveSector>,
+    config: Res<'w, WorldConfig>,
+    control_mode: Res<'w, ControlMode>,
+    fleet_selection: Res<'w, FleetSelection>,
+    player_input: Res<'w, PlayerInput>,
+    progression: Res<'w, PlayerProgression>,
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn draw_world_gizmos(
     time: Res<Time>,
     mut gizmos: Gizmos,
-    config: Res<WorldConfig>,
-    control_mode: Res<ControlMode>,
+    state: GizmoWorldState,
     camera_q: Query<(&Transform, &Projection), With<Camera2d>>,
     player_q: Query<(&Position2D, &AimState, &Health, &Shield), With<Player>>,
     alien_q: Query<
         (
+            Entity,
             &Alien,
             &Position2D,
             &Health,
@@ -63,20 +82,43 @@ pub fn draw_world_gizmos(
         ),
         With<Alien>,
     >,
+    fleet_q: Query<
+        (
+            &FleetUnit,
+            &Combatant,
+            &Position2D,
+            &Health,
+            &Shield,
+            Option<&AlliedShieldTether>,
+        ),
+        Without<Alien>,
+    >,
+    core_q: Query<(&Position2D, &Health, &Shield), (With<WarpCore>, Without<Alien>)>,
+    turret_q: Query<
+        (&DefenseTurret, &Position2D, &Health, &Shield),
+        (Without<Alien>, Without<WarpCore>),
+    >,
     gate_q: Query<(&Position2D, &JumpGate)>,
     loot_q: Query<(&Position2D, &LootPickup)>,
     mine_q: Query<(&Position2D, &ProximityMine)>,
 ) {
+    let active_sector = &state.active_sector;
+    let config = &state.config;
+    let control_mode = &state.control_mode;
+    let fleet_selection = &state.fleet_selection;
+    let player_input = &state.player_input;
+    let progression = &state.progression;
+
     let visible = camera_q
         .single()
         .ok()
         .map(|(tf, proj)| compute_visible_aabb(tf, proj));
 
     // Tactical Command coordinate grid overlay (clipped to visible camera bounds & sector bounds)
-    if *control_mode == ControlMode::TacticalCommand
+    if **control_mode == ControlMode::TacticalCommand
         && let Some(aabb) = visible
     {
-        draw_tactical_grid_overlay(&mut gizmos, &config, aabb);
+        draw_tactical_grid_overlay(&mut gizmos, config, aabb);
     }
 
     if config.has_safe_zone {
@@ -129,7 +171,7 @@ pub fn draw_world_gizmos(
             }
         }
 
-        if *control_mode == ControlMode::TacticalCommand {
+        if **control_mode == ControlMode::TacticalCommand {
             // Pulsing flagship beacon ring in Tactical Command mode
             let beacon_pulse = 1.0 + 0.14 * (t * 4.5).sin();
             gizmos.circle_2d(
@@ -177,7 +219,7 @@ pub fn draw_world_gizmos(
     }
 
     let pulse = 0.55 + 0.45 * (t * 28.0).sin().abs();
-    for (alien, pos, health, shield, telegraph, tether) in &alien_q {
+    for (_, alien, pos, health, shield, telegraph, tether) in &alien_q {
         let in_view = visible.is_none_or(|aabb| aabb.contains(pos.0));
         if in_view {
             let bar_offset = match alien.alien_type {
@@ -197,6 +239,182 @@ pub fn draw_world_gizmos(
         {
             gizmos.line_2d(pos.0, tether.target_pos, Color::srgba(0.25, 2.8, 3.0, 0.85));
         }
+    }
+
+    // Viewport-culled HP/shield bars, selection rings, order lines & healing beams for Personal Fleet units
+    let is_tactical = **control_mode == ControlMode::TacticalCommand;
+    for (unit, combatant, pos, health, shield, tether) in &fleet_q {
+        let in_view = visible.is_none_or(|aabb| aabb.contains(pos.0));
+        let is_selected = fleet_selection.selected_unit_ids.contains(&unit.id);
+
+        if in_view {
+            let bar_offset = match unit.kind {
+                FleetUnitKind::SiegeFrigate => 38.0,
+                _ => 28.0,
+            };
+            draw_status_bars(&mut gizmos, pos.0, bar_offset, health, shield);
+
+            if is_selected {
+                let ring_r = combatant.hit_radius + 7.0;
+                gizmos.circle_2d(
+                    Isometry2d::from_translation(pos.0),
+                    ring_r,
+                    Color::srgba(0.20, 2.8, 1.25, 0.92),
+                );
+            }
+        }
+
+        if is_tactical && is_selected {
+            match unit.order {
+                FleetOrder::MoveTo(dest) => {
+                    gizmos.line_2d(pos.0, dest, Color::srgba(0.20, 2.2, 1.35, 0.35));
+                    gizmos.circle_2d(
+                        Isometry2d::from_translation(dest),
+                        6.0,
+                        Color::srgba(0.25, 2.4, 1.45, 0.55),
+                    );
+                }
+                FleetOrder::AttackMove(dest) => {
+                    gizmos.line_2d(pos.0, dest, Color::srgba(2.4, 1.4, 0.25, 0.42));
+                    gizmos.circle_2d(
+                        Isometry2d::from_translation(dest),
+                        6.5,
+                        Color::srgba(2.6, 1.5, 0.25, 0.65),
+                    );
+                }
+                FleetOrder::FocusTarget(target_entity) => {
+                    if let Ok((_, _, tpos, ..)) = alien_q.get(target_entity) {
+                        gizmos.line_2d(pos.0, tpos.0, Color::srgba(2.8, 0.30, 0.35, 0.50));
+                    }
+                }
+                FleetOrder::EscortFlagship | FleetOrder::HoldPosition(_) => {}
+            }
+        }
+
+        if let Some(tether) = tether
+            && (in_view || visible.is_none_or(|aabb| aabb.contains(tether.target_pos)))
+        {
+            gizmos.line_2d(pos.0, tether.target_pos, Color::srgba(0.25, 3.0, 2.4, 0.90));
+        }
+    }
+
+    // Tactical Command marquee drag-selection box & Attack-Move amber crosshair
+    if is_tactical {
+        if let Some((start, current)) = fleet_selection.active_drag_box() {
+            let rect = rect_from_drag_points(from_bevy_vec2(start), from_bevy_vec2(current));
+            let center = to_bevy_vec2(rect.center());
+            gizmos.rect_2d(
+                Isometry2d::from_translation(center),
+                Vec2::new(rect.width, rect.height),
+                Color::srgba(0.25, 2.8, 1.65, 0.90),
+            );
+        }
+
+        if fleet_selection.attack_move_armed {
+            let cursor = player_input.aim_world_pos;
+            let amber = Color::srgb(3.0, 1.6, 0.25);
+            gizmos.circle_2d(Isometry2d::from_translation(cursor), 14.0, amber);
+            gizmos.line_2d(
+                cursor + Vec2::new(-22.0, 0.0),
+                cursor + Vec2::new(-8.0, 0.0),
+                amber,
+            );
+            gizmos.line_2d(
+                cursor + Vec2::new(8.0, 0.0),
+                cursor + Vec2::new(22.0, 0.0),
+                amber,
+            );
+            gizmos.line_2d(
+                cursor + Vec2::new(0.0, -22.0),
+                cursor + Vec2::new(0.0, -8.0),
+                amber,
+            );
+            gizmos.line_2d(
+                cursor + Vec2::new(0.0, 8.0),
+                cursor + Vec2::new(0.0, 22.0),
+                amber,
+            );
+        }
+    }
+
+    // Warp Core & Defense Turrets HP/shield bars, aura rings, and interactive placement ghost
+    for (pos, hp, sh) in &core_q {
+        if visible.is_none_or(|aabb| aabb.contains(pos.0)) {
+            draw_status_bars(&mut gizmos, pos.0, 72.0, hp, sh);
+            let pulse = 1.0 + 0.05 * (t * 3.0).sin();
+            gizmos.circle_2d(
+                Isometry2d::from_translation(pos.0),
+                66.0 * pulse,
+                Color::srgba(2.8, 2.0, 0.45, 0.45),
+            );
+        }
+    }
+
+    for (turret, pos, hp, sh) in &turret_q {
+        if visible.is_none_or(|aabb| aabb.contains(pos.0)) {
+            draw_status_bars(&mut gizmos, pos.0, 34.0, hp, sh);
+            if turret.kind == TurretKind::ShieldDome {
+                let stats = turret_stats(turret.kind);
+                gizmos.circle_2d(
+                    Isometry2d::from_translation(pos.0),
+                    stats.range,
+                    Color::srgba(0.25, 2.4, 2.0, 0.22),
+                );
+            }
+        }
+    }
+
+    if active_sector.current == SectorId::DefenseGate
+        && let Some(kind) = fleet_selection.pending_turret
+    {
+        let core_pos = core_q
+            .single()
+            .map_or(WARP_CORE_POSITION, |(p, _, _)| from_bevy_vec2(p.0));
+        let core_bevy = to_bevy_vec2(core_pos);
+        gizmos.circle_2d(
+            Isometry2d::from_translation(core_bevy),
+            TURRET_MAX_BUILD_RADIUS,
+            Color::srgba(0.35, 1.8, 2.2, 0.22),
+        );
+
+        let existing: Vec<Position> = turret_q
+            .iter()
+            .map(|(_, p, _, _)| from_bevy_vec2(p.0))
+            .collect();
+        let cursor = player_input.aim_world_pos;
+        let stats = turret_stats(kind);
+        let affordable =
+            progression.credits >= stats.credit_cost && progression.scrap >= stats.scrap_cost;
+        let valid = affordable
+            && can_place_turret(
+                from_bevy_vec2(cursor),
+                core_pos,
+                &existing,
+                config.world_bounds(),
+            )
+            .is_ok();
+
+        let (ghost_color, range_color) = if valid {
+            (
+                Color::srgba(0.25, 3.0, 1.35, 0.85),
+                Color::srgba(0.25, 2.6, 1.45, 0.32),
+            )
+        } else {
+            (
+                Color::srgba(3.0, 0.30, 0.30, 0.85),
+                Color::srgba(2.8, 0.25, 0.25, 0.32),
+            )
+        };
+        gizmos.circle_2d(
+            Isometry2d::from_translation(cursor),
+            TURRET_HIT_RADIUS,
+            ghost_color,
+        );
+        gizmos.circle_2d(
+            Isometry2d::from_translation(cursor),
+            stats.range,
+            range_color,
+        );
     }
 
     // Viewport-culled dotted trigger-radius ring around every ProximityMine

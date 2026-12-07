@@ -2,30 +2,35 @@
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use domain::combat::is_destroyed;
 use domain::config::{PLAYER_SPAWN_POSITION, reactor_core_catalog};
 use domain::equipment::trim_loadout_for_hull;
+use domain::fleet::{calculate_escort_slot_position, fleet_unit_stats, hull_command_capacity};
 use domain::movement::clamp_to_world_bounds;
 use domain::progression::ShipHullId;
-use domain::save::SaveData;
+use domain::save::{SaveData, SavedFleetUnit};
 use domain::sector::{SectorId, sector_definition};
 
 use crate::components::{
-    AbilityCooldowns, Alien, AmbientShip, BaseSafeZone, Combatant, DashState, FireCooldown, Health,
-    HomingRocket, JumpGate, LaserProjectile, LastHitTime, LootPickup, Player, Position2D,
-    ProximityMine, Shield,
+    AbilityCooldowns, Alien, AmbientShip, BaseSafeZone, Combatant, DashState, DefenseTurret,
+    FireCooldown, FleetOrder, FleetUnit, Health, HomingRocket, JumpGate, LaserProjectile,
+    LastHitTime, LootPickup, Player, Position2D, ProximityMine, Shield, WarpCore,
 };
 use crate::messages::{
     LoadSaveDataMessage, ResetProgressMessage, SectorChangedMessage, ShipHullChangedMessage,
 };
 use crate::resources::{
-    ActiveSector, AmmoStock, NextAlienId, PendingAlienRespawns, PendingBonusBoxRespawns,
-    PlayerInput, PlayerLoadout, PlayerProgression, SimRng, WorldConfig,
+    ActiveSector, AmmoStock, DefenseWaveState, FleetCommandState, NextAlienId,
+    PendingAlienRespawns, PendingBonusBoxRespawns, PlayerInput, PlayerLoadout, PlayerProgression,
+    SimRng, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
+use super::fleet::spawn_fleet_unit;
 use super::sectors::populate_sector_entities;
 
 /// Captures a complete, serializable [`SaveData`] snapshot from live simulation resources and player state.
+#[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn extract_save_data(
     active_sector: &ActiveSector,
@@ -35,6 +40,8 @@ pub fn extract_save_data(
     progression: &PlayerProgression,
     loadout: &PlayerLoadout,
     ammo: &AmmoStock,
+    fleet_units: Vec<SavedFleetUnit>,
+    highest_defense_wave: u32,
 ) -> SaveData {
     SaveData {
         sector: active_sector.current,
@@ -58,6 +65,8 @@ pub fn extract_save_data(
         ammo_arc: ammo.arc,
         ammo_sab: ammo.sab,
         ammo_rockets: ammo.rockets,
+        fleet_units,
+        highest_defense_wave,
     }
 }
 
@@ -69,10 +78,31 @@ pub fn extract_save_data_from_world(world: &mut World) -> Option<SaveData> {
         let (pos, hp, sh) = q.iter(world).next()?;
         (pos.0, *hp, *sh)
     };
+    let fleet_units: Vec<SavedFleetUnit> = {
+        let mut q = world.query::<(&FleetUnit, &Health, &Shield)>();
+        let mut items: Vec<(usize, u64, SavedFleetUnit)> = q
+            .iter(world)
+            .filter(|(_, hp, _)| !is_destroyed(hp.current))
+            .map(|(u, hp, sh)| {
+                (
+                    u.slot_index,
+                    u.id,
+                    SavedFleetUnit {
+                        kind: u.kind,
+                        hp: hp.current.max(0.0),
+                        shield: sh.current.max(0.0),
+                    },
+                )
+            })
+            .collect();
+        items.sort_by_key(|(slot, id, _)| (*slot, *id));
+        items.into_iter().map(|(_, _, s)| s).collect()
+    };
     let active_sector = world.resource::<ActiveSector>();
     let progression = world.resource::<PlayerProgression>();
     let loadout = world.resource::<PlayerLoadout>();
     let ammo = world.resource::<AmmoStock>();
+    let defense_state = world.resource::<DefenseWaveState>();
     Some(extract_save_data(
         active_sector,
         player_pos,
@@ -81,6 +111,8 @@ pub fn extract_save_data_from_world(world: &mut World) -> Option<SaveData> {
         progression,
         loadout,
         ammo,
+        fleet_units,
+        defense_state.highest_wave_cleared,
     ))
 }
 
@@ -121,6 +153,9 @@ type PlayerRestoreQuery<'w, 's> = Query<
 
 type SectorEntityFilter = Or<(
     With<Alien>,
+    With<WarpCore>,
+    With<DefenseTurret>,
+    With<FleetUnit>,
     With<LaserProjectile>,
     With<HomingRocket>,
     With<JumpGate>,
@@ -138,6 +173,8 @@ pub fn save_load_system(
     mut progression: ResMut<PlayerProgression>,
     mut loadout: ResMut<PlayerLoadout>,
     mut ammo: ResMut<AmmoStock>,
+    mut fleet_state: ResMut<FleetCommandState>,
+    mut defense_state: ResMut<DefenseWaveState>,
     mut sector_res: SectorWorldResources,
     mut msgs: SaveLoadMessages,
     mut player_q: PlayerRestoreQuery,
@@ -155,6 +192,8 @@ pub fn save_load_system(
         *progression = PlayerProgression::default();
         *loadout = PlayerLoadout::default();
         *ammo = AmmoStock::default();
+        *fleet_state = FleetCommandState::default();
+        *defense_state = DefenseWaveState::default();
         player_input.weapon_archetype_override = None;
 
         for entity in &old_entities_q {
@@ -317,6 +356,42 @@ pub fn save_load_system(
         last_hit.0 = -100.0;
         fire_cd.0 = 0.0;
         *ability_cd = AbilityCooldowns::default();
+    }
+
+    // 6. Respawn saved Personal Fleet units around arrival_pos (enforcing hull command capacity)
+    *fleet_state = FleetCommandState::default();
+    *defense_state = DefenseWaveState {
+        highest_wave_cleared: data.highest_defense_wave,
+        ..Default::default()
+    };
+    let max_cmd = hull_command_capacity(loadout.active_hull);
+    let mut used_cmd = 0u32;
+    let total_saved = data.fleet_units.len();
+    let mut slot = 0usize;
+    for saved in data.fleet_units {
+        if saved.hp <= 0.0 {
+            continue;
+        }
+        let stats = fleet_unit_stats(saved.kind);
+        if used_cmd.saturating_add(stats.command_cost) > max_cmd {
+            continue;
+        }
+        used_cmd = used_cmd.saturating_add(stats.command_cost);
+        let raw_slot =
+            calculate_escort_slot_position(from_bevy_vec2(arrival_pos), 0.0, slot, total_saved);
+        let clamped_slot = to_bevy_vec2(clamp_to_world_bounds(raw_slot, sector_def.world_bounds));
+        spawn_fleet_unit(
+            &mut commands,
+            &mut fleet_state,
+            saved.kind,
+            clamped_slot,
+            0.0,
+            slot,
+            FleetOrder::EscortFlagship,
+            Some(saved.hp),
+            Some(saved.shield),
+        );
+        slot += 1;
     }
 
     msgs.sector_changed.write(SectorChangedMessage {

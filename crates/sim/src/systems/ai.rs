@@ -9,10 +9,11 @@ use domain::ai::{
 };
 use domain::combat::{distribute_damage, is_destroyed};
 use domain::config::{SHIELD_DAMAGE_RATIO, alien_stats};
+use domain::defense::WARP_CORE_POSITION;
 use domain::math::calculate_angle;
 use domain::models::{AlienBehavior, AlienType, Faction, LaserAmmoType, Position};
 use domain::movement::clamp_to_world_bounds;
-use domain::sector::determine_sector_alien_type_with_caps;
+use domain::sector::{SectorId, determine_sector_alien_type_with_caps};
 use domain::spawn::is_advanced_alien;
 use domain::status_effects::{
     StatusEffectKind, calculate_corrosion_tick_damage, calculate_effective_enemy_speed,
@@ -102,6 +103,7 @@ pub fn tick_status_effects_system(
 pub fn alien_ai_system(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
+    active_sector: Res<ActiveSector>,
     config: Res<WorldConfig>,
     spatial_index: Res<SpatialIndex>,
     mut rng: ResMut<SimRng>,
@@ -145,7 +147,7 @@ pub fn alien_ai_system(
 
         // Acquire nearest valid hostile Combatant within detection/attack range via SpatialIndex
         spatial_index.query_radius(alien_pos_comp.0, search_radius, &mut candidates);
-        let nearest_target: Option<Vec2> = candidates
+        let mut nearest_target: Option<Vec2> = candidates
             .iter()
             .filter_map(|&cand_entity| {
                 let (cand_c, cand_pos, cand_hp) = target_q.get(cand_entity).ok()?;
@@ -165,16 +167,26 @@ pub fn alien_ai_system(
             .min_by(|(_, da), (_, db)| da.total_cmp(db))
             .map(|(p, _)| p);
 
+        let mut marching_to_core = false;
+        if nearest_target.is_none() && active_sector.current == SectorId::DefenseGate {
+            nearest_target = Some(to_bevy_vec2(WARP_CORE_POSITION));
+            marching_to_core = true;
+        }
+
         if let Some(target_pos_bevy) = nearest_target {
-            let target_pos = from_bevy_vec2(target_pos_bevy);
-            let ai_res = determine_alien_behavior(
-                alien_pos,
-                target_pos,
-                config.alien_detection_range,
-                false,
-                alien.behavior,
-            );
-            alien.behavior = ai_res.behavior;
+            if marching_to_core || active_sector.current == SectorId::DefenseGate {
+                alien.behavior = AlienBehavior::Chasing;
+            } else {
+                let target_pos = from_bevy_vec2(target_pos_bevy);
+                let ai_res = determine_alien_behavior(
+                    alien_pos,
+                    target_pos,
+                    config.alien_detection_range,
+                    false,
+                    alien.behavior,
+                );
+                alien.behavior = ai_res.behavior;
+            }
         } else {
             alien.behavior = AlienBehavior::Wandering;
         }

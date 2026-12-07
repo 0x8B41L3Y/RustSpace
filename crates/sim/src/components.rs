@@ -1,6 +1,8 @@
 //! Reflected ECS components for the headless Spacegame simulation.
 
 use bevy::prelude::*;
+use domain::defense::TurretKind;
+use domain::fleet::FleetUnitKind;
 use domain::loot::{LootKind, LootReward};
 use domain::models::{AlienBehavior, AlienType, Faction, LaserAmmoType};
 use domain::sector::SectorId;
@@ -269,4 +271,60 @@ pub struct AmbientShip {
     pub orbit_angle: f32,
     pub speed: f32,
     pub heading: f32,
+}
+
+/// Tactical order executed by a Personal Fleet unit.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum FleetOrder {
+    #[default]
+    EscortFlagship,
+    MoveTo(Vec2),
+    AttackMove(Vec2),
+    FocusTarget(Entity),
+    HoldPosition(Vec2),
+}
+
+/// Global stance applied to newly recruited or re-commanded Personal Fleet units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Reflect)]
+pub enum FleetStance {
+    #[default]
+    Escort,
+    Engage,
+    Hold,
+}
+
+/// Recruitable allied Personal Fleet ship entity (`Faction::Player` combatant).
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct FleetUnit {
+    pub id: u64,
+    #[reflect(ignore)]
+    pub kind: FleetUnitKind,
+    pub heading: f32,
+    #[reflect(ignore)]
+    pub order: FleetOrder,
+    pub slot_index: usize,
+}
+
+/// Active shield-regeneration tether attached to an allied `AegisSupportDrone`.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct AlliedShieldTether {
+    pub target_entity: Entity,
+    pub target_pos: Vec2,
+}
+
+/// Marker component for the central Warp Core structure defended in `SectorId::DefenseGate`.
+#[derive(Component, Debug, Default, Clone, Copy, PartialEq, Eq, Reflect)]
+#[reflect(Component)]
+pub struct WarpCore;
+
+/// Player-built procedural Defense Turret in `SectorId::DefenseGate` (`Faction::Player` combatant).
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct DefenseTurret {
+    #[reflect(ignore)]
+    pub kind: TurretKind,
+    pub aim_angle: f32,
+    pub pulse_timer: f32,
 }

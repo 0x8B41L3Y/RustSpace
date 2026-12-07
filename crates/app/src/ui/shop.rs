@@ -6,6 +6,7 @@ use bevy::text::FontSize;
 use bevy::ui_widgets::Button as UiButton;
 use domain::config::{ammo_pack_catalog, item_catalog, reactor_core_catalog};
 use domain::economy::format_credits_short;
+use domain::fleet::{ALL_FLEET_UNIT_KINDS, dismiss_credit_refund, fleet_unit_stats};
 use domain::models::ItemType;
 use domain::progression::{
     MAX_SHIP_UPGRADE_TIER, ShipUpgradeKind, ship_hull_catalog, ship_upgrade_cost,
@@ -17,7 +18,9 @@ use super::theme::{
     BACKDROP_BG, CARD_BG, CYAN_BORDER, CYAN_BRIGHT, DIM_BORDER, MODAL_BG, UiButtonStyle,
     active_glow_shadow, modal_shadow,
 };
-use super::{ModalRoot, ShopTab, UiAction, format_item_stat_line, spawn_small_button};
+use super::{
+    FleetRosterEntry, ModalRoot, ShopTab, UiAction, format_item_stat_line, spawn_small_button,
+};
 
 pub(super) fn spawn_shop_modal(
     commands: &mut Commands,
@@ -25,6 +28,7 @@ pub(super) fn spawn_shop_modal(
     progression: &PlayerProgression,
     loadout: &PlayerLoadout,
     ammo: &AmmoStock,
+    fleet_roster: &[FleetRosterEntry],
 ) {
     commands
         .spawn((
@@ -117,6 +121,7 @@ pub(super) fn spawn_shop_modal(
                         let list = [
                             (ShopTab::All, "ALL"),
                             (ShopTab::Ships, "SHIPS"),
+                            (ShopTab::Fleet, "FLEET"),
                             (ShopTab::Systems, "SYSTEMS"),
                             (ShopTab::Lasers, "LASERS"),
                             (ShopTab::Shields, "SHIELDS"),
@@ -247,6 +252,156 @@ pub(super) fn spawn_shop_modal(
                                 );
                             }
                         }
+                        ShopTab::Fleet => {
+                            let used_cmd: u32 = fleet_roster
+                                .iter()
+                                .map(|u| fleet_unit_stats(u.kind).command_cost)
+                                .sum();
+                            let max_cmd = loadout.command_capacity();
+
+                            grid.spawn((
+                                Node {
+                                    width: Val::Percent(100.0),
+                                    padding: UiRect::all(Val::Px(8.0)),
+                                    border: UiRect::all(Val::Px(1.0)),
+                                    border_radius: BorderRadius::all(Val::Px(6.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(CARD_BG),
+                                BorderColor::all(CYAN_BORDER),
+                            ))
+                            .with_children(|hdr| {
+                                hdr.spawn((
+                                    Text::new(format!(
+                                        "COMMAND CAPACITY: {used_cmd} / {max_cmd} CMD   |   Active Escort Units: {}   (Upgrade hull for higher capacity)",
+                                        fleet_roster.len()
+                                    )),
+                                    TextFont {
+                                        font_size: FontSize::Px(12.5),
+                                        ..default()
+                                    },
+                                    TextColor(Color::srgb(0.45, 0.96, 1.0)),
+                                ));
+                            });
+
+                            for kind in ALL_FLEET_UNIT_KINDS {
+                                let stats = fleet_unit_stats(kind);
+                                let fits_cmd = used_cmd.saturating_add(stats.command_cost) <= max_cmd;
+                                let affordable = progression.credits >= stats.credit_cost
+                                    && progression.scrap >= stats.scrap_cost;
+                                let can_recruit = fits_cmd && affordable;
+
+                                let btn_label = if !fits_cmd {
+                                    format!("CAP FULL ({} CMD)", stats.command_cost)
+                                } else {
+                                    format!(
+                                        "RECRUIT ({} C + {} S • {} CMD)",
+                                        format_credits_short(stats.credit_cost),
+                                        stats.scrap_cost,
+                                        stats.command_cost
+                                    )
+                                };
+                                let btn_style = if can_recruit {
+                                    UiButtonStyle::emerald()
+                                } else {
+                                    UiButtonStyle::disabled()
+                                };
+                                let role_line = if stats.shield_heal_rate > 0.0 {
+                                    format!(
+                                        "HP {:.0}  |  SHD {:.0}  |  HEAL {:.0}/s  |  RNG {:.0}px\n{}",
+                                        stats.hp,
+                                        stats.shield,
+                                        stats.shield_heal_rate,
+                                        stats.range,
+                                        stats.description
+                                    )
+                                } else {
+                                    format!(
+                                        "HP {:.0}  |  SHD {:.0}  |  DMG {:.0}  |  RNG {:.0}px\n{}",
+                                        stats.hp,
+                                        stats.shield,
+                                        stats.damage,
+                                        stats.range,
+                                        stats.description
+                                    )
+                                };
+                                spawn_wide_shop_card(
+                                    grid,
+                                    &format!("{}  •  {} CMD", stats.display_name, stats.command_cost),
+                                    &role_line,
+                                    &btn_label,
+                                    btn_style,
+                                    false,
+                                    UiAction::RecruitFleetUnit(kind),
+                                );
+                            }
+
+                            // Active Fleet Roster with DISMISS (+50% C)
+                            grid.spawn((
+                                Node {
+                                    width: Val::Percent(100.0),
+                                    flex_direction: FlexDirection::Column,
+                                    row_gap: Val::Px(6.0),
+                                    padding: UiRect::all(Val::Px(8.0)),
+                                    border: UiRect::all(Val::Px(1.0)),
+                                    border_radius: BorderRadius::all(Val::Px(6.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(CARD_BG),
+                                BorderColor::all(DIM_BORDER),
+                            ))
+                            .with_children(|roster_box| {
+                                roster_box.spawn((
+                                    Text::new(if fleet_roster.is_empty() {
+                                        "ACTIVE FLEET ROSTER — No units recruited yet.".to_string()
+                                    } else {
+                                        format!("ACTIVE FLEET ROSTER ({})", fleet_roster.len())
+                                    }),
+                                    TextFont {
+                                        font_size: FontSize::Px(12.0),
+                                        ..default()
+                                    },
+                                    TextColor(Color::srgb(0.76, 0.90, 0.98)),
+                                ));
+
+                                for entry in fleet_roster {
+                                    let stats = fleet_unit_stats(entry.kind);
+                                    let refund = dismiss_credit_refund(entry.kind);
+                                    roster_box
+                                        .spawn(Node {
+                                            width: Val::Percent(100.0),
+                                            justify_content: JustifyContent::SpaceBetween,
+                                            align_items: AlignItems::Center,
+                                            padding: UiRect::axes(Val::Px(6.0), Val::Px(3.0)),
+                                            ..default()
+                                        })
+                                        .with_children(|row| {
+                                            row.spawn((
+                                                Text::new(format!(
+                                                    "#{} {}  |  {} CMD  |  HP {:.0}/{:.0}  |  SHD {:.0}/{:.0}",
+                                                    entry.id,
+                                                    stats.display_name,
+                                                    stats.command_cost,
+                                                    entry.hp,
+                                                    entry.max_hp,
+                                                    entry.shield,
+                                                    entry.max_shield,
+                                                )),
+                                                TextFont {
+                                                    font_size: FontSize::Px(11.0),
+                                                    ..default()
+                                                },
+                                                TextColor(Color::srgb(0.84, 0.95, 1.0)),
+                                            ));
+                                            spawn_small_button(
+                                                row,
+                                                &format!("DISMISS (+{} C)", format_credits_short(refund)),
+                                                UiAction::DismissFleetUnit(entry.id),
+                                            );
+                                        });
+                                }
+                            });
+                        }
                         ShopTab::Systems => {
                             for kind in ShipUpgradeKind::all() {
                                 let cur_tier = loadout.system_upgrades.tier(kind);
@@ -356,6 +511,7 @@ pub(super) fn spawn_shop_modal(
                                     ShopTab::Reactors
                                     | ShopTab::Ammo
                                     | ShopTab::Ships
+                                    | ShopTab::Fleet
                                     | ShopTab::Systems => false,
                                 };
                                 if !matches_tab {

@@ -16,7 +16,8 @@ use domain::loot::LootKind;
 use domain::models::{AlienType, LaserAmmoType};
 use domain::progression::ship_hull_def;
 use sim::{
-    Alien, AlienDestroyedMessage, AlienHitMessage, ChainLightningMessage, EmpBurstMessage,
+    Alien, AlienDestroyedMessage, AlienHitMessage, ChainLightningMessage, DefenseTurret,
+    DefenseWaveClearedMessage, EmpBurstMessage, FleetOrderIssuedMessage, FleetUnitDestroyedMessage,
     HomingRocket, LootCollectedMessage, MineDetonatedMessage, MortarExplodedMessage, Player,
     PlayerDashMessage, PlayerDestroyedMessage, PlayerHitMessage, PlayerLoadout, Position2D,
     RailgunFiredMessage, RocketExplodedMessage, SectorChangedMessage, ShieldDrainMessage,
@@ -231,6 +232,9 @@ struct VfxMessageReaders<'w, 's> {
     thorns: MessageReader<'w, 's, ThornsArcMessage>,
     sector: MessageReader<'w, 's, SectorChangedMessage>,
     mine: MessageReader<'w, 's, MineDetonatedMessage>,
+    fleet_destroyed: MessageReader<'w, 's, FleetUnitDestroyedMessage>,
+    fleet_order: MessageReader<'w, 's, FleetOrderIssuedMessage>,
+    wave_cleared: MessageReader<'w, 's, DefenseWaveClearedMessage>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -244,6 +248,7 @@ fn spawn_combat_vfx_from_messages(
     mut rng: ResMut<VfxRng>,
     player_q: Query<(Entity, &Position2D), With<Player>>,
     alien_q: Query<(&Alien, &Position2D)>,
+    new_turrets_q: Query<&Position2D, Added<DefenseTurret>>,
     mut msgs: VfxMessageReaders,
 ) {
     let player_info = player_q.single().ok().map(|(e, p)| (e, p.0));
@@ -327,6 +332,64 @@ fn spawn_combat_vfx_from_messages(
             shard_count,
             if is_heavy { 1.35 } else { 1.0 },
         );
+    }
+
+    // --- 2b. Fleet Unit Destroyed: Cyan Hull-Shatter Debris Burst + Shockwave Ring ---
+    for msg in msgs.fleet_destroyed.read() {
+        commands.spawn(ExpandingRingVfx {
+            origin: msg.position,
+            max_radius: 60.0,
+            elapsed: 0.0,
+            duration: 0.26,
+            color: Color::srgb(0.35, 2.5, 3.2),
+        });
+        spawn_debris_burst(
+            &mut commands,
+            &vfx_assets,
+            vector_assets.debris_player_mat.clone(),
+            &mut rng,
+            msg.position,
+            14,
+            1.0,
+        );
+    }
+
+    // --- 2c. RTS Fleet Order Issued: Pulsing Tactical Waypoint Ring ---
+    for msg in msgs.fleet_order.read() {
+        let color = if msg.is_attack {
+            Color::srgb(3.0, 0.55, 0.25)
+        } else {
+            Color::srgb(0.25, 2.8, 1.45)
+        };
+        commands.spawn(ExpandingRingVfx {
+            origin: msg.target_pos,
+            max_radius: 42.0,
+            elapsed: 0.0,
+            duration: 0.32,
+            color,
+        });
+    }
+
+    // --- 2d. Defense Turret Placement & Wave Cleared Bloom Rings ---
+    for pos in &new_turrets_q {
+        commands.spawn(ExpandingRingVfx {
+            origin: pos.0,
+            max_radius: 68.0,
+            elapsed: 0.0,
+            duration: 0.34,
+            color: Color::srgb(0.35, 2.9, 2.2),
+        });
+    }
+    for _ in msgs.wave_cleared.read() {
+        if let Some((_, p_pos)) = player_info {
+            commands.spawn(ExpandingRingVfx {
+                origin: p_pos,
+                max_radius: 160.0,
+                elapsed: 0.0,
+                duration: 0.55,
+                color: Color::srgb(3.2, 2.4, 0.45),
+            });
+        }
     }
 
     // --- 3. Player Hit: Shield-Ripple Arc + Hull-Warning Pulse & Subtle Shake ---
