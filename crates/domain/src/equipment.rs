@@ -190,6 +190,47 @@ pub fn update_shield_with_bonus(
     }
 }
 
+/// Safely unequips trailing items (never deleting them from `inventory`) when switching to a
+/// smaller ship hull whose slot limits or Reactor MW capacity are lower than the current loadout.
+///
+/// Returns the IDs of any items unequipped during trimming.
+pub fn trim_loadout_for_hull(
+    inventory: &[InventoryItem],
+    equipped_lasers: &mut Vec<String>,
+    equipped_generators: &mut Vec<String>,
+    max_lasers: usize,
+    max_generators: usize,
+    max_power_mw: f32,
+) -> Vec<String> {
+    let mut unequipped = Vec::new();
+
+    while equipped_lasers.len() > max_lasers {
+        if let Some(id) = equipped_lasers.pop() {
+            unequipped.push(id);
+        }
+    }
+
+    while equipped_generators.len() > max_generators {
+        if let Some(id) = equipped_generators.pop() {
+            unequipped.push(id);
+        }
+    }
+
+    while calculate_total_power_draw(inventory, equipped_lasers, equipped_generators)
+        > max_power_mw + 1e-4
+    {
+        if let Some(id) = equipped_generators.pop() {
+            unequipped.push(id);
+        } else if let Some(id) = equipped_lasers.pop() {
+            unequipped.push(id);
+        } else {
+            break;
+        }
+    }
+
+    unequipped
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,5 +345,20 @@ mod tests {
             MAX_THORNS_RATIO,
             1e-5
         ));
+    }
+
+    #[test]
+    fn trim_loadout_for_hull_unequips_overflow_slots_and_power_without_deleting_inventory() {
+        let inv = sample_inventory();
+        let mut lasers: Vec<String> = (1..=8).map(|i| format!("las_{i}")).collect();
+        let mut gens: Vec<String> = (1..=7).map(|i| format!("shd_{i}")).collect();
+
+        // Trim to DartMk1 (6 lasers, 6 gens, 100 MW)
+        let removed = trim_loadout_for_hull(&inv, &mut lasers, &mut gens, 6, 6, 100.0);
+        assert!(!removed.is_empty());
+        assert!(lasers.len() <= 6);
+        assert!(gens.len() <= 6);
+        assert!(calculate_total_power_draw(&inv, &lasers, &gens) <= 100.0 + 1e-4);
+        assert_eq!(inv.len(), 27, "inventory must remain untouched");
     }
 }

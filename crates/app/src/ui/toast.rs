@@ -3,7 +3,9 @@
 use bevy::picking::Pickable;
 use bevy::prelude::*;
 use bevy::text::FontSize;
-use sim::PlayerDestroyedMessage;
+use domain::config::laser_ammo_stats;
+use domain::sector::sector_definition;
+use sim::{LootCollectedMessage, PlayerDestroyedMessage, SectorChangedMessage};
 
 use super::theme::{FLASH_AMBER, FLASH_GREEN, FLASH_RED, PANEL_BG};
 
@@ -71,11 +73,14 @@ pub(super) fn spawn_toast_container(mut commands: Commands) {
     ));
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn handle_toast_messages_system(
     mut commands: Commands,
     mut seq: ResMut<ToastSequence>,
     mut toast_msgs: MessageReader<UiToastMessage>,
     mut destroyed_msgs: MessageReader<PlayerDestroyedMessage>,
+    mut sector_msgs: MessageReader<SectorChangedMessage>,
+    mut loot_msgs: MessageReader<LootCollectedMessage>,
     container_q: Query<Entity, With<ToastContainer>>,
     existing_q: Query<(Entity, &ToastItem)>,
 ) {
@@ -93,6 +98,35 @@ pub(super) fn handle_toast_messages_system(
             ToastKind::Warning,
             "Hull Breached — Respawned at Base Safe Zone".to_string(),
         ));
+    }
+
+    for msg in sector_msgs.read() {
+        let def = sector_definition(msg.to);
+        incoming.push((
+            ToastKind::Success,
+            format!("Entered Sector {}: {}", msg.to.number(), def.name),
+        ));
+    }
+
+    for msg in loot_msgs.read() {
+        let mut parts = Vec::new();
+        if msg.reward.credits > 0 {
+            parts.push(format!("+{} C", format_with_commas(msg.reward.credits)));
+        }
+        if msg.reward.scrap > 0 {
+            parts.push(format!("+{} Scrap", msg.reward.scrap));
+        }
+        if let Some((ammo_type, qty)) = msg.reward.ammo
+            && qty > 0
+        {
+            parts.push(format!("+{qty} {}", laser_ammo_stats(ammo_type).code));
+        }
+        if msg.reward.rockets > 0 {
+            parts.push(format!("+{} Rockets", msg.reward.rockets));
+        }
+        if !parts.is_empty() {
+            incoming.push((ToastKind::Success, parts.join("  ")));
+        }
     }
 
     if incoming.is_empty() {
@@ -212,4 +246,16 @@ pub(super) fn animate_toasts_system(
             }
         }
     }
+}
+
+fn format_with_commas(value: u32) -> String {
+    let s = value.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
 }

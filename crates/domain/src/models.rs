@@ -287,6 +287,14 @@ pub enum AlienType {
     Juggernaut,
     /// Long-range kiting marksman.
     Sniper,
+    /// Support drone that orbits near injured allies and restores their shields via tether.
+    AegisWeaver,
+    /// Heavy mothership that periodically deploys fast `Mite` swarm drones.
+    HiveCarrier,
+    /// Tiny carrier-spawned swarm drone (0 shield, fast chase, excluded from sector respawn cap).
+    Mite,
+    /// Kiting mine-layer that deploys armed proximity mines in its wake.
+    Sapper,
 }
 
 /// Static balance stats and kill rewards for an [`AlienType`].

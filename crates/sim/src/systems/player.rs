@@ -45,7 +45,7 @@ pub fn player_movement_and_dash_system(
         input.dash_pressed = false;
         let now_ms = (now_secs * 1000.0) as f32;
         let last_ms = (dash.last_dash_time * 1000.0) as f32;
-        let cooldown_ms = config.dash_cooldown_secs * 1000.0;
+        let cooldown_ms = config.dash_cooldown_secs * 1000.0 * loadout.dash_cooldown_mult();
 
         if can_use_dash(now_ms, last_ms, cooldown_ms) {
             let dir_angle = if input.move_axis.length_squared() > 1e-4 {
@@ -79,8 +79,10 @@ pub fn player_movement_and_dash_system(
         }
     }
 
-    let step_speed =
-        config.player_speed_per_60hz * loadout.stats.total_speed_multiplier * (dt * 60.0);
+    let step_speed = config.player_speed_per_60hz
+        * loadout.speed_mult()
+        * loadout.stats.total_speed_multiplier
+        * (dt * 60.0);
     let move_res = calculate_keyboard_movement(
         from_bevy_vec2(pos.0),
         input.move_axis.y > 0.0,
@@ -142,13 +144,14 @@ pub fn player_auto_repair_system(
         return;
     }
 
+    let repair_mult = loadout.repair_rate_mult();
     let tick = calculate_repair_tick(
         health.current,
         shield.current,
         health.max,
         shield.max,
-        config.auto_repair_hp_per_tick * dt,
-        config.auto_repair_shield_rate * dt,
+        config.auto_repair_hp_per_tick * repair_mult * dt,
+        config.auto_repair_shield_rate * repair_mult * dt,
         true,
     );
     let repaired = apply_repair(

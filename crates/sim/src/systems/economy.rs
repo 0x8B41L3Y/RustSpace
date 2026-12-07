@@ -1,22 +1,22 @@
 //! Economy, Station Shop purchases, Ship Hangar loadout/upgrades, and Dev Bar commands.
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use domain::config::{
-    MAX_GENERATOR_SLOTS, MAX_LASER_SLOTS, PLAYER_MAX_SHIELD, ammo_pack_for, item_catalog,
-    reactor_core_catalog,
-};
+use domain::config::{ammo_pack_for, item_catalog, reactor_core_catalog};
 use domain::economy::{
     calculate_upgrade_cost, calculate_upgraded_item, can_afford, can_purchase_item,
     can_upgrade_item, process_purchase,
 };
-use domain::equipment::{can_equip_item, update_shield_with_bonus};
+use domain::equipment::{can_equip_item, trim_loadout_for_hull, update_shield_with_bonus};
 use domain::models::{AlienType, AmmoPackKind, InventoryItem, ItemType, LaserAmmoType, Position};
 use domain::movement::clamp_to_world_bounds;
+use domain::progression::{MAX_SHIP_UPGRADE_TIER, ship_hull_def, ship_upgrade_cost};
 
 use crate::components::{Health, Player, Position2D, Shield};
 use crate::messages::{
     DevCommandMessage, PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage,
-    ToggleEquipMessage, UpgradeItemMessage,
+    PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, SelectShipHullMessage,
+    ShipHullChangedMessage, ToggleEquipMessage, UpgradeItemMessage,
 };
 use crate::resources::{
     AmmoStock, NextAlienId, PlayerInput, PlayerLoadout, PlayerProgression, SimRng, WorldConfig,
@@ -25,7 +25,22 @@ use crate::to_bevy_vec2;
 
 use super::spawn_alien_entity;
 
-/// Processes Shop purchases, Hangar equip/unequip & upgrades, and Dev Bar commands.
+/// Grouped message readers/writers for `process_economy_and_loadout_system` (keeps parameter count <= 16).
+#[derive(SystemParam)]
+pub struct EconomyMessages<'w, 's> {
+    purchase_item: MessageReader<'w, 's, PurchaseItemMessage>,
+    purchase_reactor: MessageReader<'w, 's, PurchaseReactorMessage>,
+    purchase_ammo: MessageReader<'w, 's, PurchaseAmmoPackMessage>,
+    purchase_hull: MessageReader<'w, 's, PurchaseShipHullMessage>,
+    select_hull: MessageReader<'w, 's, SelectShipHullMessage>,
+    purchase_sys_upg: MessageReader<'w, 's, PurchaseSystemUpgradeMessage>,
+    toggle_equip: MessageReader<'w, 's, ToggleEquipMessage>,
+    upgrade_item: MessageReader<'w, 's, UpgradeItemMessage>,
+    dev_cmd: MessageReader<'w, 's, DevCommandMessage>,
+    hull_changed: MessageWriter<'w, ShipHullChangedMessage>,
+}
+
+/// Processes Shop purchases, Hangar equip/unequip & upgrades, Ship Hull swaps, and Dev Bar commands.
 /// Runs in `Update` even while [`crate::SimPaused`] is `true` so UI modals respond immediately.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn process_economy_and_loadout_system(
@@ -37,18 +52,13 @@ pub fn process_economy_and_loadout_system(
     mut ammo: ResMut<AmmoStock>,
     mut rng: ResMut<SimRng>,
     mut next_alien_id: ResMut<NextAlienId>,
-    mut purchase_item_msgs: MessageReader<PurchaseItemMessage>,
-    mut purchase_reactor_msgs: MessageReader<PurchaseReactorMessage>,
-    mut purchase_ammo_msgs: MessageReader<PurchaseAmmoPackMessage>,
-    mut toggle_equip_msgs: MessageReader<ToggleEquipMessage>,
-    mut upgrade_msgs: MessageReader<UpgradeItemMessage>,
-    mut dev_msgs: MessageReader<DevCommandMessage>,
+    mut msgs: EconomyMessages,
     mut player_q: Query<(&Position2D, &mut Health, &mut Shield), With<Player>>,
 ) {
     let mut loadout_changed = false;
 
     // 1. Developer Debug Commands (processed first so resource grants apply to same-frame purchases)
-    for cmd in dev_msgs.read() {
+    for cmd in msgs.dev_cmd.read() {
         match *cmd {
             DevCommandMessage::AddResources { credits, scrap } => {
                 progression.credits = progression.credits.saturating_add(credits);
@@ -88,7 +98,7 @@ pub fn process_economy_and_loadout_system(
 
     // 2. Purchase Equipment (auto-equips immediately if slot & Reactor MW allow)
     let catalog = item_catalog();
-    for msg in purchase_item_msgs.read() {
+    for msg in msgs.purchase_item.read() {
         let Some(shop_item) = catalog.iter().find(|i| i.id == msg.item_id) else {
             continue;
         };
@@ -113,8 +123,8 @@ pub fn process_economy_and_loadout_system(
                 &loadout.inventory,
                 &loadout.equipped_lasers,
                 &loadout.equipped_generators,
-                MAX_LASER_SLOTS,
-                MAX_GENERATOR_SLOTS,
+                loadout.max_laser_slots(),
+                loadout.max_generator_slots(),
                 loadout.max_power_capacity(),
             )
         {
@@ -133,7 +143,7 @@ pub fn process_economy_and_loadout_system(
 
     // 3. Purchase Reactor Core Upgrades
     let reactors = reactor_core_catalog();
-    for msg in purchase_reactor_msgs.read() {
+    for msg in msgs.purchase_reactor.read() {
         let Some(core) = reactors.iter().find(|r| r.id == msg.reactor_id) else {
             continue;
         };
@@ -151,7 +161,7 @@ pub fn process_economy_and_loadout_system(
     }
 
     // 4. Purchase Repeatable Ammo & Rocket Packs
-    for msg in purchase_ammo_msgs.read() {
+    for msg in msgs.purchase_ammo.read() {
         if ammo.is_pack_full(msg.pack) {
             continue;
         }
@@ -170,7 +180,7 @@ pub fn process_economy_and_loadout_system(
     }
 
     // 5. Toggle Equip / Unequip
-    for msg in toggle_equip_msgs.read() {
+    for msg in msgs.toggle_equip.read() {
         if let Some(pos) = loadout
             .equipped_lasers
             .iter()
@@ -201,8 +211,8 @@ pub fn process_economy_and_loadout_system(
                 &loadout.inventory,
                 &loadout.equipped_lasers,
                 &loadout.equipped_generators,
-                MAX_LASER_SLOTS,
-                MAX_GENERATOR_SLOTS,
+                loadout.max_laser_slots(),
+                loadout.max_generator_slots(),
                 loadout.max_power_capacity(),
             )
         {
@@ -220,7 +230,7 @@ pub fn process_economy_and_loadout_system(
     }
 
     // 6. Scrap + Credits Upgrade (+15% stats, up to Tier 5)
-    for msg in upgrade_msgs.read() {
+    for msg in msgs.upgrade_item.read() {
         let Some(idx) = loadout.inventory.iter().position(|i| i.id == msg.item_id) else {
             continue;
         };
@@ -237,18 +247,95 @@ pub fn process_economy_and_loadout_system(
         }
     }
 
-    // Recompute stats & sync Player max shield when loadout changed
+    // 7. Purchase Playable Ship Hulls (auto-equips upon purchase)
+    for msg in msgs.purchase_hull.read() {
+        if loadout.owns_hull(msg.hull) {
+            continue;
+        }
+        let def = ship_hull_def(msg.hull);
+        if let Some(remaining) = process_purchase(progression.credits, def.price) {
+            progression.credits = remaining;
+            loadout.owned_hulls.push(msg.hull);
+            loadout.active_hull = msg.hull;
+            let max_lasers = loadout.max_laser_slots();
+            let max_gens = loadout.max_generator_slots();
+            let max_mw = loadout.max_power_capacity();
+            let l = &mut *loadout;
+            trim_loadout_for_hull(
+                &l.inventory,
+                &mut l.equipped_lasers,
+                &mut l.equipped_generators,
+                max_lasers,
+                max_gens,
+                max_mw,
+            );
+            msgs.hull_changed
+                .write(ShipHullChangedMessage { hull: msg.hull });
+            loadout_changed = true;
+        }
+    }
+
+    // 8. Select an already-owned Ship Hull (safely trims overflow slots / MW)
+    for msg in msgs.select_hull.read() {
+        if !loadout.owns_hull(msg.hull) || loadout.active_hull == msg.hull {
+            continue;
+        }
+        loadout.active_hull = msg.hull;
+        let max_lasers = loadout.max_laser_slots();
+        let max_gens = loadout.max_generator_slots();
+        let max_mw = loadout.max_power_capacity();
+        let l = &mut *loadout;
+        trim_loadout_for_hull(
+            &l.inventory,
+            &mut l.equipped_lasers,
+            &mut l.equipped_generators,
+            max_lasers,
+            max_gens,
+            max_mw,
+        );
+        msgs.hull_changed
+            .write(ShipHullChangedMessage { hull: msg.hull });
+        loadout_changed = true;
+    }
+
+    // 9. Purchase Permanent Ship System Upgrades (Tier 0 -> Max Tier 4)
+    for msg in msgs.purchase_sys_upg.read() {
+        let current_tier = loadout.system_upgrades.tier(msg.kind);
+        if current_tier >= MAX_SHIP_UPGRADE_TIER {
+            continue;
+        }
+        let cost = ship_upgrade_cost(msg.kind, current_tier + 1);
+        if progression.credits >= cost.credits && progression.scrap >= cost.scrap {
+            progression.credits -= cost.credits;
+            progression.scrap -= cost.scrap;
+            loadout.system_upgrades.increment(msg.kind);
+            ammo.sync_capacities(&loadout.system_upgrades);
+            loadout_changed = true;
+        }
+    }
+
+    // Recompute stats & sync Player max HP and max shield when loadout/hull/upgrades changed
     if loadout_changed {
         let old_shield_bonus = loadout.stats.total_shield_bonus;
         loadout.recalculate_stats();
         let new_shield_bonus = loadout.stats.total_shield_bonus;
+        let new_max_hp = loadout.effective_max_hp();
+        let base_shield = loadout.effective_base_shield();
 
-        if let Ok((_, _, mut player_shield)) = player_q.single_mut() {
-            let bonus_delta = (new_shield_bonus - old_shield_bonus).max(0.0);
+        if let Ok((_, mut player_hp, mut player_shield)) = player_q.single_mut() {
+            let hp_delta = (new_max_hp - player_hp.max).max(0.0);
+            player_hp.max = new_max_hp;
+            player_hp.current = (player_hp.current + hp_delta).min(player_hp.max);
+
+            let prev_max_shield = player_shield.max;
+            let new_max_shield = base_shield + new_shield_bonus;
+            let shield_delta = (new_max_shield - prev_max_shield)
+                .max(new_shield_bonus - old_shield_bonus)
+                .max(0.0);
             let updated = update_shield_with_bonus(
-                PLAYER_MAX_SHIELD,
+                base_shield,
                 new_shield_bonus,
-                player_shield.current + bonus_delta,
+                player_shield.current + shield_delta,
             );
             player_shield.max = updated.max_shield;
             player_shield.current = updated.current_shield;

@@ -1,14 +1,16 @@
 //! Main HUD telemetry bars, collapsible controls guide, and animated bottom action bar.
 
+use bevy::picking::Pickable;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use bevy::ui_widgets::Button as UiButton;
 use domain::config::laser_ammo_stats;
 use domain::models::{LaserAmmoType, WeaponArchetype};
+use domain::sector::{SectorId, sector_definition};
 use sim::{
-    AbilityCooldowns, AmmoStock, DashState, Health, Player, PlayerInput, PlayerLoadout,
-    PlayerProgression, Position2D, Shield, WorldConfig, from_bevy_vec2,
+    AbilityCooldowns, ActiveSector, AmmoStock, DashState, Health, JumpGate, Player, PlayerInput,
+    PlayerLoadout, PlayerProgression, Position2D, Shield, WorldConfig, from_bevy_vec2,
 };
 
 use super::theme::{
@@ -43,7 +45,16 @@ impl Default for HudAnimationState {
 }
 
 #[derive(Component)]
+pub(super) struct HudSectorText;
+
+#[derive(Component)]
 pub(super) struct HudStatusText;
+
+#[derive(Component)]
+pub(super) struct JumpGatePromptPill;
+
+#[derive(Component)]
+pub(super) struct JumpGatePromptText;
 
 #[derive(Component)]
 pub(super) struct HudHpBarFill;
@@ -132,6 +143,16 @@ pub(super) fn spawn_main_hud(mut commands: Commands, config: Res<WorldConfig>) {
                 panel_shadow(),
             ))
             .with_children(|panel| {
+                panel.spawn((
+                    HudSectorText,
+                    Text::new("SECTOR 1: FRONTIER BAY"),
+                    TextFont {
+                        font_size: FontSize::Px(12.0),
+                        ..default()
+                    },
+                    TextColor(Color::srgb(0.35, 0.92, 1.0)),
+                ));
+
                 spawn_telemetry_bar(
                     panel,
                     "HULL",
@@ -209,7 +230,7 @@ pub(super) fn spawn_main_hud(mut commands: Commands, config: Res<WorldConfig>) {
             .with_children(|p| {
                 p.spawn((
                     Text::new(
-                        "WASD / Arrows: Move\nLMB: Primary Fire\nSpace / RMB / F: Homing Rockets\nShift: Micro-Warp Dash\nE: EMP Shockwave\n1-5: Switch Elemental Ammo\nScroll: Camera Zoom\nI: Ship Hangar | B: Station Shop (Base) | O / F10: Settings\n`: Toggle Dev Bar | F1-F4: Test Archetypes (F5: Reset)",
+                        "WASD / Arrows: Move\nLMB: Primary Fire\nSpace / RMB / F: Homing Rockets\nShift: Micro-Warp Dash\nE: EMP Shockwave\nJ: Activate Jump Gate\n1-5: Switch Elemental Ammo\nScroll: Camera Zoom\nI: Ship Hangar | B: Station Shop (Base) | O / F10: Settings\n`: Toggle Dev Bar | F1-F4: Test Archetypes (F5: Reset)",
                     ),
                     TextFont {
                         font_size: FontSize::Px(11.5),
@@ -379,6 +400,48 @@ pub(super) fn spawn_main_hud(mut commands: Commands, config: Res<WorldConfig>) {
                 });
         });
 
+    // --- Jump Gate Proximity Prompt Pill (above bottom action bar) ---
+    commands
+        .spawn((
+            JumpGatePromptPill,
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                bottom: Val::Px(82.0),
+                left: Val::Px(0.0),
+                right: Val::Px(0.0),
+                justify_content: JustifyContent::Center,
+                display: Display::None,
+                ..default()
+            },
+        ))
+        .with_children(|wrap| {
+            wrap.spawn((
+                Pickable::IGNORE,
+                Node {
+                    padding: UiRect::axes(Val::Px(16.0), Val::Px(7.0)),
+                    border: UiRect::all(Val::Px(1.5)),
+                    border_radius: BorderRadius::all(Val::Px(6.0)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.04, 0.12, 0.22, 0.94)),
+                BorderColor::all(Color::srgb(0.35, 0.95, 1.0)),
+                panel_shadow(),
+            ))
+            .with_children(|pill| {
+                pill.spawn((
+                    JumpGatePromptText,
+                    Pickable::IGNORE,
+                    Text::new("[J] WARP"),
+                    TextFont {
+                        font_size: FontSize::Px(13.0),
+                        ..default()
+                    },
+                    TextColor(Color::srgb(0.75, 0.98, 1.0)),
+                ));
+            });
+        });
+
     // --- Bottom-Right: Live Minimap ---
     minimap::spawn_minimap(&mut commands, &config);
 }
@@ -519,6 +582,7 @@ fn spawn_cooldown_tile<Tile: Component, Txt: Component, Bar: Component>(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn update_hud_telemetry_bars_system(
     real_time: Res<Time>,
+    active_sector: Res<ActiveSector>,
     config: Res<WorldConfig>,
     input: Res<PlayerInput>,
     progression: Res<PlayerProgression>,
@@ -531,6 +595,7 @@ pub(super) fn update_hud_telemetry_bars_system(
         Query<&mut Text, With<HudShieldBarText>>,
         Query<&mut Text, With<HudReactorBarText>>,
         Query<&mut Text, With<ShopNavLabel>>,
+        Query<(&mut Text, &mut TextColor), With<HudSectorText>>,
     )>,
     mut bar_q: ParamSet<(
         Query<(&mut Node, &mut BackgroundColor), With<HudHpBarFill>>,
@@ -622,16 +687,35 @@ pub(super) fn update_hud_telemetry_bars_system(
         WeaponArchetype::Railgun => "Railgun",
         WeaponArchetype::Mortar => "Mortar",
     };
-    let in_base = config.safe_zone_rect().contains(from_bevy_vec2(pos.0));
+    let in_base = config.is_in_safe_zone(from_bevy_vec2(pos.0));
+
+    let sector_def = sector_definition(active_sector.current);
+    let sector_header = format!(
+        "SECTOR {}: {}",
+        active_sector.current.number(),
+        sector_def.name.to_uppercase()
+    );
+    let sector_color = match active_sector.current {
+        SectorId::FrontierBay => Color::srgb(0.35, 0.92, 1.0),
+        SectorId::AmberBelt => Color::srgb(1.0, 0.76, 0.30),
+        SectorId::CrimsonRift => Color::srgb(1.0, 0.35, 0.62),
+    };
+    if let Ok((mut text, mut color)) = text_q.p5().single_mut() {
+        if text.0 != sector_header {
+            text.0 = sector_header;
+        }
+        color.0 = sector_color;
+    }
 
     if let Ok(mut text) = text_q.p0().single_mut() {
         text.0 = format!(
-            "XP: {}  |  {} C  |  Scrap: {}\nWeapon: {}{}",
+            "Hull: {}  |  Weapon: {}{}\nXP: {}  |  {} C  |  Scrap: {}",
+            loadout.active_hull_def().name,
+            archetype_label,
+            if in_base { "  |  [DOCKED]" } else { "" },
             progression.xp,
             progression.credits,
             progression.scrap,
-            archetype_label,
-            if in_base { "  |  [DOCKED]" } else { "" }
         );
     }
 
@@ -667,12 +751,42 @@ pub(super) fn update_hud_telemetry_bars_system(
     }
 }
 
+pub(super) fn update_jump_gate_prompt_system(
+    player_q: Query<&Position2D, With<Player>>,
+    gates_q: Query<(&Position2D, &JumpGate), Without<Player>>,
+    mut pill_q: Query<&mut Node, With<JumpGatePromptPill>>,
+    mut text_q: Query<&mut Text, With<JumpGatePromptText>>,
+) {
+    let Ok(mut pill_node) = pill_q.single_mut() else {
+        return;
+    };
+
+    let nearby_label = player_q.single().ok().and_then(|p_pos| {
+        gates_q
+            .iter()
+            .find(|(g_pos, gate)| p_pos.0.distance(g_pos.0) <= gate.radius)
+            .map(|(_, gate)| format!("[J] {}", gate.label))
+    });
+
+    if let Some(label) = nearby_label {
+        pill_node.display = Display::Flex;
+        if let Ok(mut text) = text_q.single_mut()
+            && text.0 != label
+        {
+            text.0 = label;
+        }
+    } else {
+        pill_node.display = Display::None;
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn update_hud_action_bar_system(
     mut commands: Commands,
     sim_time: Res<Time<Fixed>>,
     config: Res<WorldConfig>,
     input: Res<PlayerInput>,
+    loadout: Res<PlayerLoadout>,
     ammo: Res<AmmoStock>,
     mut anim: ResMut<HudAnimationState>,
     player_q: Query<(&DashState, &AbilityCooldowns), With<Player>>,
@@ -700,7 +814,8 @@ pub(super) fn update_hud_action_bar_system(
 ) {
     if let Ok((dash, abilities)) = player_q.single() {
         // Dash cooldown sweep + ready flash
-        let dash_cd = (config.dash_cooldown_secs
+        let effective_dash_cd = config.dash_cooldown_secs * loadout.dash_cooldown_mult();
+        let dash_cd = (effective_dash_cd
             - (sim_time.elapsed_secs_f64() - dash.last_dash_time) as f32)
             .max(0.0);
         let dash_cooling = dash_cd > 0.05;
@@ -714,8 +829,8 @@ pub(super) fn update_hud_action_bar_system(
         }
         anim.dash_was_cooling = dash_cooling;
         if let Ok(mut bar) = cd_bar_q.p0().single_mut() {
-            let ratio = if config.dash_cooldown_secs > 0.0 {
-                (dash_cd / config.dash_cooldown_secs).clamp(0.0, 1.0)
+            let ratio = if effective_dash_cd > 0.0 {
+                (dash_cd / effective_dash_cd).clamp(0.0, 1.0)
             } else {
                 0.0
             };
@@ -741,8 +856,9 @@ pub(super) fn update_hud_action_bar_system(
         }
         anim.rocket_was_cooling = rocket_cooling;
         if let Ok(mut bar) = cd_bar_q.p1().single_mut() {
-            let ratio = if config.rocket_cooldown_secs > 0.0 {
-                (abilities.rocket_remaining / config.rocket_cooldown_secs).clamp(0.0, 1.0)
+            let effective_rocket_cd = config.rocket_cooldown_secs * loadout.rocket_cooldown_mult();
+            let ratio = if effective_rocket_cd > 0.0 {
+                (abilities.rocket_remaining / effective_rocket_cd).clamp(0.0, 1.0)
             } else {
                 0.0
             };

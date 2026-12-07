@@ -10,24 +10,27 @@ mod shop;
 mod theme;
 mod toast;
 
+use bevy::ecs::system::SystemParam;
 use bevy::picking::events::PointerClick;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use bevy::ui::Pressed;
 use bevy::ui_widgets::Button as UiButton;
-use domain::config::{
-    MAX_GENERATOR_SLOTS, MAX_LASER_SLOTS, MAX_UPGRADE_TIER, ammo_pack_for, item_catalog,
-    reactor_core_catalog,
-};
+use domain::config::{MAX_UPGRADE_TIER, ammo_pack_for, item_catalog, reactor_core_catalog};
 use domain::economy::{can_afford, can_purchase_item, can_upgrade_item};
 use domain::equipment::can_equip_item;
 use domain::models::{AmmoPackKind, InventoryItem, LaserAmmoType};
+use domain::progression::{
+    MAX_SHIP_UPGRADE_TIER, ShipHullId, ShipUpgradeKind, ship_hull_def, ship_upgrade_cost,
+    ship_upgrade_name,
+};
 use domain::settings::{BloomPreset, DisplaySettings, FpsLimit};
 use sim::{
     AmmoStock, DevCommandMessage, PlayerInput, PlayerLoadout, PlayerProgression,
-    PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage, SimPaused,
-    ToggleEquipMessage, UpgradeItemMessage,
+    PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage, PurchaseShipHullMessage,
+    PurchaseSystemUpgradeMessage, SelectShipHullMessage, SimPaused, ToggleEquipMessage,
+    UpgradeItemMessage,
 };
 
 use crate::settings::AppSettings;
@@ -54,6 +57,8 @@ pub enum ActiveModal {
 pub enum ShopTab {
     #[default]
     All,
+    Ships,
+    Systems,
     Lasers,
     Shields,
     Engines,
@@ -83,6 +88,9 @@ pub(super) enum UiAction {
     BuyItem(String),
     BuyReactor(String),
     BuyAmmo(AmmoPackKind),
+    BuyShipHull(ShipHullId),
+    SelectShipHull(ShipHullId),
+    BuySystemUpgrade(ShipUpgradeKind),
     ToggleEquip(String),
     UpgradeItem(String),
     SetUiScale(f32),
@@ -129,6 +137,7 @@ impl Plugin for GameUiPlugin {
                     sync_sim_pause,
                     hud::update_hud_telemetry_bars_system,
                     hud::update_hud_action_bar_system,
+                    hud::update_jump_gate_prompt_system,
                     minimap::update_minimap,
                     rebuild_modal_if_dirty,
                     handle_toast_messages_system,
@@ -230,6 +239,20 @@ fn handle_ui_hotkeys(
     }
 }
 
+#[derive(SystemParam)]
+struct UiActionMessages<'w> {
+    buy_item: MessageWriter<'w, PurchaseItemMessage>,
+    buy_reactor: MessageWriter<'w, PurchaseReactorMessage>,
+    buy_ammo: MessageWriter<'w, PurchaseAmmoPackMessage>,
+    buy_hull: MessageWriter<'w, PurchaseShipHullMessage>,
+    select_hull: MessageWriter<'w, SelectShipHullMessage>,
+    buy_sys_upg: MessageWriter<'w, PurchaseSystemUpgradeMessage>,
+    toggle_equip: MessageWriter<'w, ToggleEquipMessage>,
+    upgrade_item: MessageWriter<'w, UpgradeItemMessage>,
+    dev_cmd: MessageWriter<'w, DevCommandMessage>,
+    toasts: MessageWriter<'w, UiToastMessage>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_ui_button_clicks(
     mut click: On<PointerClick>,
@@ -240,13 +263,7 @@ fn handle_ui_button_clicks(
     progression: Res<PlayerProgression>,
     loadout: Res<PlayerLoadout>,
     ammo: Res<AmmoStock>,
-    mut buy_item: MessageWriter<PurchaseItemMessage>,
-    mut buy_reactor: MessageWriter<PurchaseReactorMessage>,
-    mut buy_ammo: MessageWriter<PurchaseAmmoPackMessage>,
-    mut toggle_equip: MessageWriter<ToggleEquipMessage>,
-    mut upgrade_item: MessageWriter<UpgradeItemMessage>,
-    mut dev_cmd: MessageWriter<DevCommandMessage>,
-    mut toasts: MessageWriter<UiToastMessage>,
+    mut msgs: UiActionMessages,
     action_q: Query<&UiAction>,
 ) {
     let Ok(action) = action_q.get(click.entity) else {
@@ -304,13 +321,13 @@ fn handle_ui_button_clicks(
                 if owned_ids.iter().any(|o| o == id) {
                     FLASH_RED
                 } else if !can_purchase_item(progression.credits, shop_item, &owned_ids) {
-                    toasts.write(UiToastMessage {
+                    msgs.toasts.write(UiToastMessage {
                         kind: ToastKind::Error,
                         text: format!("Insufficient Credits for {}", shop_item.name),
                     });
                     FLASH_RED
                 } else {
-                    buy_item.write(PurchaseItemMessage {
+                    msgs.buy_item.write(PurchaseItemMessage {
                         item_id: id.clone(),
                     });
                     let candidate = InventoryItem::from(shop_item.clone());
@@ -321,17 +338,17 @@ fn handle_ui_button_clicks(
                         &preview_inv,
                         &loadout.equipped_lasers,
                         &loadout.equipped_generators,
-                        MAX_LASER_SLOTS,
-                        MAX_GENERATOR_SLOTS,
+                        loadout.max_laser_slots(),
+                        loadout.max_generator_slots(),
                         loadout.max_power_capacity(),
                     );
                     if will_equip {
-                        toasts.write(UiToastMessage {
+                        msgs.toasts.write(UiToastMessage {
                             kind: ToastKind::Success,
                             text: format!("Bought {} (Equipped)", shop_item.name),
                         });
                     } else {
-                        toasts.write(UiToastMessage {
+                        msgs.toasts.write(UiToastMessage {
                             kind: ToastKind::Warning,
                             text: format!(
                                 "Bought {} (Sent to Hangar — Power/Slot Limit)",
@@ -349,22 +366,22 @@ fn handle_ui_button_clicks(
             let reactors = reactor_core_catalog();
             if let Some(core) = reactors.iter().find(|r| &r.id == id) {
                 if loadout.purchased_reactors.contains(&core.id) {
-                    toasts.write(UiToastMessage {
+                    msgs.toasts.write(UiToastMessage {
                         kind: ToastKind::Warning,
                         text: format!("{} Already Installed", core.name),
                     });
                     FLASH_RED
                 } else if !can_afford(progression.credits, core.price) {
-                    toasts.write(UiToastMessage {
+                    msgs.toasts.write(UiToastMessage {
                         kind: ToastKind::Error,
                         text: format!("Insufficient Credits for {}", core.name),
                     });
                     FLASH_RED
                 } else {
-                    buy_reactor.write(PurchaseReactorMessage {
+                    msgs.buy_reactor.write(PurchaseReactorMessage {
                         reactor_id: id.clone(),
                     });
-                    toasts.write(UiToastMessage {
+                    msgs.toasts.write(UiToastMessage {
                         kind: ToastKind::Success,
                         text: format!("Reactor Expanded: +{} MW", core.bonus_mw as u32),
                     });
@@ -377,24 +394,97 @@ fn handle_ui_button_clicks(
         UiAction::BuyAmmo(pack_kind) => {
             let pack = ammo_pack_for(*pack_kind);
             if ammo.is_pack_full(*pack_kind) {
-                toasts.write(UiToastMessage {
+                msgs.toasts.write(UiToastMessage {
                     kind: ToastKind::Warning,
                     text: format!("{} Ammo Full", pack.name),
                 });
                 FLASH_RED
             } else if !can_afford(progression.credits, pack.price) {
-                toasts.write(UiToastMessage {
+                msgs.toasts.write(UiToastMessage {
                     kind: ToastKind::Error,
                     text: "Insufficient Credits".to_string(),
                 });
                 FLASH_RED
             } else {
-                buy_ammo.write(PurchaseAmmoPackMessage { pack: *pack_kind });
-                toasts.write(UiToastMessage {
+                msgs.buy_ammo
+                    .write(PurchaseAmmoPackMessage { pack: *pack_kind });
+                msgs.toasts.write(UiToastMessage {
                     kind: ToastKind::Success,
                     text: format!("+{} {}", pack.amount, pack.name),
                 });
                 FLASH_GREEN
+            }
+        }
+        UiAction::BuyShipHull(hull) => {
+            let def = ship_hull_def(*hull);
+            if loadout.owns_hull(*hull) {
+                if loadout.active_hull != *hull {
+                    msgs.select_hull
+                        .write(SelectShipHullMessage { hull: *hull });
+                    msgs.toasts.write(UiToastMessage {
+                        kind: ToastKind::Success,
+                        text: format!("Switched Hull: {}", def.name),
+                    });
+                    FLASH_CYAN
+                } else {
+                    FLASH_RED
+                }
+            } else if !can_afford(progression.credits, def.price) {
+                msgs.toasts.write(UiToastMessage {
+                    kind: ToastKind::Error,
+                    text: format!("Insufficient Credits for {}", def.name),
+                });
+                FLASH_RED
+            } else {
+                msgs.buy_hull.write(PurchaseShipHullMessage { hull: *hull });
+                msgs.toasts.write(UiToastMessage {
+                    kind: ToastKind::Success,
+                    text: format!("Commissioned: {}", def.name),
+                });
+                FLASH_GREEN
+            }
+        }
+        UiAction::SelectShipHull(hull) => {
+            let def = ship_hull_def(*hull);
+            if loadout.owns_hull(*hull) && loadout.active_hull != *hull {
+                msgs.select_hull
+                    .write(SelectShipHullMessage { hull: *hull });
+                msgs.toasts.write(UiToastMessage {
+                    kind: ToastKind::Success,
+                    text: format!("Switched Hull: {}", def.name),
+                });
+                FLASH_CYAN
+            } else {
+                FLASH_RED
+            }
+        }
+        UiAction::BuySystemUpgrade(kind) => {
+            let cur = loadout.system_upgrades.tier(*kind);
+            let name = ship_upgrade_name(*kind);
+            if cur >= MAX_SHIP_UPGRADE_TIER {
+                msgs.toasts.write(UiToastMessage {
+                    kind: ToastKind::Warning,
+                    text: format!("{name} is Already Max Tier"),
+                });
+                FLASH_RED
+            } else {
+                let next_tier = cur + 1;
+                let cost = ship_upgrade_cost(*kind, next_tier);
+                if progression.credits >= cost.credits && progression.scrap >= cost.scrap {
+                    msgs.buy_sys_upg
+                        .write(PurchaseSystemUpgradeMessage { kind: *kind });
+                    msgs.toasts.write(UiToastMessage {
+                        kind: ToastKind::Success,
+                        text: format!("{name} Upgraded (Tier {next_tier}/{MAX_SHIP_UPGRADE_TIER})"),
+                    });
+                    FLASH_AMBER
+                } else {
+                    msgs.toasts.write(UiToastMessage {
+                        kind: ToastKind::Error,
+                        text: "Insufficient Credits or Scrap".to_string(),
+                    });
+                    FLASH_RED
+                }
             }
         }
         UiAction::ToggleEquip(id) => {
@@ -404,27 +494,27 @@ fn handle_ui_button_clicks(
                 .find(|i| &i.id == id)
                 .map_or("Item", |i| i.name.as_str());
             if loadout.is_equipped(id) {
-                toggle_equip.write(ToggleEquipMessage {
+                msgs.toggle_equip.write(ToggleEquipMessage {
                     item_id: id.clone(),
                 });
-                toasts.write(UiToastMessage {
+                msgs.toasts.write(UiToastMessage {
                     kind: ToastKind::Success,
                     text: format!("Unequipped {name}"),
                 });
                 FLASH_CYAN
             } else if loadout.can_equip_owned(id) {
-                toggle_equip.write(ToggleEquipMessage {
+                msgs.toggle_equip.write(ToggleEquipMessage {
                     item_id: id.clone(),
                 });
-                toasts.write(UiToastMessage {
+                msgs.toasts.write(UiToastMessage {
                     kind: ToastKind::Success,
                     text: format!("Equipped {name}"),
                 });
                 FLASH_CYAN
             } else {
-                toasts.write(UiToastMessage {
+                msgs.toasts.write(UiToastMessage {
                     kind: ToastKind::Error,
-                    text: "Reactor Power Limit Exceeded".to_string(),
+                    text: "Reactor Power or Slot Limit Exceeded".to_string(),
                 });
                 FLASH_RED
             }
@@ -432,22 +522,22 @@ fn handle_ui_button_clicks(
         UiAction::UpgradeItem(id) => {
             if let Some(item) = loadout.inventory.iter().find(|i| &i.id == id) {
                 if item.tier >= MAX_UPGRADE_TIER {
-                    toasts.write(UiToastMessage {
+                    msgs.toasts.write(UiToastMessage {
                         kind: ToastKind::Warning,
                         text: format!("{} is Already Max Tier", item.name),
                     });
                     FLASH_RED
                 } else if can_upgrade_item(item, progression.credits, progression.scrap) {
-                    upgrade_item.write(UpgradeItemMessage {
+                    msgs.upgrade_item.write(UpgradeItemMessage {
                         item_id: id.clone(),
                     });
-                    toasts.write(UiToastMessage {
+                    msgs.toasts.write(UiToastMessage {
                         kind: ToastKind::Success,
                         text: format!("Upgraded {} to Tier {} (+15%)", item.name, item.tier + 1),
                     });
                     FLASH_AMBER
                 } else {
-                    toasts.write(UiToastMessage {
+                    msgs.toasts.write(UiToastMessage {
                         kind: ToastKind::Error,
                         text: "Insufficient Scrap or Credits".to_string(),
                     });
@@ -492,21 +582,21 @@ fn handle_ui_button_clicks(
         UiAction::ResetSettings => {
             settings.0 = DisplaySettings::default();
             ui_state.modal_dirty = true;
-            toasts.write(UiToastMessage {
+            msgs.toasts.write(UiToastMessage {
                 kind: ToastKind::Success,
                 text: "Settings Reset to Defaults".to_string(),
             });
             FLASH_AMBER
         }
         UiAction::Dev(cmd) => {
-            dev_cmd.write(*cmd);
+            msgs.dev_cmd.write(*cmd);
             let msg = match *cmd {
                 DevCommandMessage::AddResources { .. } => "+100k Credits & +200 Scrap",
                 DevCommandMessage::RefillAllAmmo => "All Ammo Refilled",
                 DevCommandMessage::FullHeal => "Hull & Shields Restored",
                 DevCommandMessage::SpawnJuggernautNearPlayer => "Juggernaut Spawned",
             };
-            toasts.write(UiToastMessage {
+            msgs.toasts.write(UiToastMessage {
                 kind: ToastKind::Success,
                 text: msg.to_string(),
             });

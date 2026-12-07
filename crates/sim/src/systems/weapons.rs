@@ -5,7 +5,7 @@ use domain::combat::{
     calculate_ammo_consumption, calculate_projectile_endpoint, calculate_total_damage, can_shoot,
     is_destroyed, line_segment_intersects_circle,
 };
-use domain::config::{ALIEN_HIT_RADIUS, laser_ammo_stats};
+use domain::config::{alien_hit_radius, laser_ammo_stats};
 use domain::models::{LaserAmmoType, Position, WeaponArchetype};
 use domain::movement::clamp_to_world_bounds;
 use domain::projectile::{EmpTarget, calculate_emp_effects, calculate_spread_angle};
@@ -98,7 +98,7 @@ pub fn player_weapons_and_abilities_system(
                 config.base_player_damage,
                 stats.damage_multiplier,
                 loadout.stats.total_damage_bonus,
-            );
+            ) * loadout.weapon_damage_mult();
             let archetype = input
                 .weapon_archetype_override
                 .unwrap_or(loadout.stats.dominant_weapon_archetype);
@@ -160,13 +160,13 @@ pub fn player_weapons_and_abilities_system(
                     // Collect every alien intersecting the piercing line segment
                     let hit_entities: Vec<Entity> = alien_q
                         .iter()
-                        .filter(|(_, _, apos, hp, _, _)| {
+                        .filter(|(_, alien, apos, hp, _, _)| {
                             !is_destroyed(hp.current)
                                 && line_segment_intersects_circle(
                                     from_bevy_vec2(origin),
                                     beam_end_domain,
                                     from_bevy_vec2(apos.0),
-                                    ALIEN_HIT_RADIUS,
+                                    alien_hit_radius(alien.alien_type),
                                 )
                         })
                         .map(|(e, ..)| e)
@@ -230,13 +230,18 @@ pub fn player_weapons_and_abilities_system(
         }
     }
 
-    // --- 2. Homing Rocket Salvo (1–3 rockets, 4.0s cooldown) ---
+    // --- 2. Homing Rocket Salvo (3 rockets default, 5 on AegisTitan) ---
     if input.launch_rockets_pressed {
         input.launch_rockets_pressed = false;
         if abilities.rocket_remaining <= 0.0 {
-            let count = ammo.consume_rockets_up_to(3) as usize;
+            let salvo_cap = loadout.rocket_salvo_count();
+            let count = ammo.consume_rockets_up_to(salvo_cap) as usize;
             if count > 0 {
-                let spread_rad = 36_f32.to_radians();
+                let spread_rad = if count > 3 {
+                    52_f32.to_radians()
+                } else {
+                    36_f32.to_radians()
+                };
                 for i in 0..count {
                     let angle = calculate_spread_angle(aim.angle, i, count, spread_rad);
                     let spawn_pos = player_pos.0 + Vec2::new(angle.cos(), angle.sin()) * 22.0;
@@ -254,7 +259,8 @@ pub fn player_weapons_and_abilities_system(
                             .with_rotation(Quat::from_rotation_z(angle)),
                     ));
                 }
-                abilities.rocket_remaining = config.rocket_cooldown_secs;
+                abilities.rocket_remaining =
+                    config.rocket_cooldown_secs * loadout.rocket_cooldown_mult();
             }
         }
     }

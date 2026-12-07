@@ -7,6 +7,10 @@ use bevy::ui_widgets::Button as UiButton;
 use domain::config::{ammo_pack_catalog, item_catalog, reactor_core_catalog};
 use domain::economy::format_credits_short;
 use domain::models::ItemType;
+use domain::progression::{
+    MAX_SHIP_UPGRADE_TIER, ShipUpgradeKind, ship_hull_catalog, ship_upgrade_cost,
+    ship_upgrade_effect_text, ship_upgrade_name,
+};
 use sim::{AmmoStock, PlayerLoadout, PlayerProgression};
 
 use super::theme::{
@@ -81,8 +85,9 @@ pub(super) fn spawn_shop_modal(
                     .with_children(|hdr| {
                         hdr.spawn((
                             Text::new(format!(
-                                "STATION SHOP   |   Credits: {} C   |   Reactor: {:.0} / {:.0} MW",
+                                "STATION SHOP   |   Credits: {} C   |   Scrap: {}   |   Reactor: {:.0} / {:.0} MW",
                                 progression.credits,
+                                progression.scrap,
                                 loadout.stats.total_power_draw,
                                 loadout.max_power_capacity()
                             )),
@@ -111,6 +116,8 @@ pub(super) fn spawn_shop_modal(
                     .with_children(|tabs| {
                         let list = [
                             (ShopTab::All, "ALL"),
+                            (ShopTab::Ships, "SHIPS"),
+                            (ShopTab::Systems, "SYSTEMS"),
                             (ShopTab::Lasers, "LASERS"),
                             (ShopTab::Shields, "SHIELDS"),
                             (ShopTab::Engines, "ENGINES"),
@@ -189,6 +196,101 @@ pub(super) fn spawn_shop_modal(
                         ..default()
                     })
                     .with_children(|grid| match active_tab {
+                        ShopTab::Ships => {
+                            for hull in ship_hull_catalog() {
+                                let is_active = loadout.active_hull == hull.id;
+                                let owned = loadout.owns_hull(hull.id);
+                                let affordable = progression.credits >= hull.price;
+                                let (btn_label, style, action) = if is_active {
+                                    (
+                                        "ACTIVE ✓".to_string(),
+                                        UiButtonStyle::disabled(),
+                                        UiAction::SelectShipHull(hull.id),
+                                    )
+                                } else if owned {
+                                    (
+                                        "EQUIP HULL".to_string(),
+                                        UiButtonStyle::active(),
+                                        UiAction::SelectShipHull(hull.id),
+                                    )
+                                } else if affordable {
+                                    (
+                                        format!("BUY ({} C)", format_credits_short(hull.price)),
+                                        UiButtonStyle::emerald(),
+                                        UiAction::BuyShipHull(hull.id),
+                                    )
+                                } else {
+                                    (
+                                        format!("{} C", format_credits_short(hull.price)),
+                                        UiButtonStyle::disabled(),
+                                        UiAction::BuyShipHull(hull.id),
+                                    )
+                                };
+                                let subtitle = format!(
+                                    "{}L/{}G  |  HP {:.0}  |  SHD {:.0}  |  {:.0} MW  |  {:.2}x SPD\nPerk: {}",
+                                    hull.laser_slots,
+                                    hull.generator_slots,
+                                    hull.base_hp,
+                                    hull.base_shield,
+                                    hull.base_reactor_mw,
+                                    hull.speed_mult,
+                                    hull.perk_description,
+                                );
+                                spawn_wide_shop_card(
+                                    grid,
+                                    &format!("{}  •  {}", hull.name, hull.class_label),
+                                    &subtitle,
+                                    &btn_label,
+                                    style,
+                                    is_active,
+                                    action,
+                                );
+                            }
+                        }
+                        ShopTab::Systems => {
+                            for kind in ShipUpgradeKind::all() {
+                                let cur_tier = loadout.system_upgrades.tier(kind);
+                                let name = ship_upgrade_name(kind);
+                                let cur_fx = ship_upgrade_effect_text(kind, cur_tier);
+                                let (subtitle, btn_label, style) =
+                                    if cur_tier >= MAX_SHIP_UPGRADE_TIER {
+                                        (
+                                            format!("Current: {cur_fx}\nMaximum tier reached"),
+                                            "MAX TIER".to_string(),
+                                            UiButtonStyle::disabled(),
+                                        )
+                                    } else {
+                                        let next_tier = cur_tier + 1;
+                                        let next_fx = ship_upgrade_effect_text(kind, next_tier);
+                                        let cost = ship_upgrade_cost(kind, next_tier);
+                                        let affordable = progression.credits >= cost.credits
+                                            && progression.scrap >= cost.scrap;
+                                        let btn = format!(
+                                            "UPGRADE ({} C + {} Scrap)",
+                                            format_credits_short(cost.credits),
+                                            cost.scrap
+                                        );
+                                        (
+                                            format!("Current: {cur_fx}\nNext: {next_fx}"),
+                                            btn,
+                                            if affordable {
+                                                UiButtonStyle::active()
+                                            } else {
+                                                UiButtonStyle::disabled()
+                                            },
+                                        )
+                                    };
+                                spawn_wide_shop_card(
+                                    grid,
+                                    &format!("{name}   [TIER {cur_tier} / {MAX_SHIP_UPGRADE_TIER}]"),
+                                    &subtitle,
+                                    &btn_label,
+                                    style,
+                                    cur_tier >= MAX_SHIP_UPGRADE_TIER,
+                                    UiAction::BuySystemUpgrade(kind),
+                                );
+                            }
+                        }
                         ShopTab::Reactors => {
                             for core in reactor_core_catalog() {
                                 let owned = loadout.purchased_reactors.contains(&core.id);
@@ -251,7 +353,10 @@ pub(super) fn spawn_shop_modal(
                                     ShopTab::Lasers => item.item_type == ItemType::Laser,
                                     ShopTab::Shields => item.item_type == ItemType::ShieldGenerator,
                                     ShopTab::Engines => item.item_type == ItemType::SpeedGenerator,
-                                    ShopTab::Reactors | ShopTab::Ammo => false,
+                                    ShopTab::Reactors
+                                    | ShopTab::Ammo
+                                    | ShopTab::Ships
+                                    | ShopTab::Systems => false,
                                 };
                                 if !matches_tab {
                                     continue;
@@ -304,6 +409,79 @@ pub(super) fn spawn_shop_modal(
                         }
                     });
                 });
+        });
+}
+
+fn spawn_wide_shop_card(
+    parent: &mut ChildSpawnerCommands,
+    title: &str,
+    subtitle: &str,
+    btn_label: &str,
+    style: UiButtonStyle,
+    highlight_border: bool,
+    action: UiAction,
+) {
+    parent
+        .spawn((
+            Node {
+                width: Val::Px(340.0),
+                padding: UiRect::all(Val::Px(10.0)),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(6.0),
+                border: UiRect::all(Val::Px(1.5)),
+                border_radius: BorderRadius::all(Val::Px(6.0)),
+                ..default()
+            },
+            BackgroundColor(CARD_BG),
+            BorderColor::all(if highlight_border {
+                CYAN_BORDER
+            } else {
+                DIM_BORDER
+            }),
+        ))
+        .with_children(|card| {
+            card.spawn((
+                Text::new(title),
+                TextFont {
+                    font_size: FontSize::Px(12.5),
+                    ..default()
+                },
+                TextColor(Color::WHITE),
+            ));
+            card.spawn((
+                Text::new(subtitle),
+                TextFont {
+                    font_size: FontSize::Px(11.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.68, 0.86, 0.96)),
+            ));
+            card.spawn((
+                UiButton,
+                Hovered::default(),
+                action,
+                style,
+                UiTransform::IDENTITY,
+                Node {
+                    padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                    align_self: AlignSelf::FlexStart,
+                    ..default()
+                },
+                BackgroundColor(style.normal_bg),
+                BorderColor::all(style.normal_border),
+            ))
+            .with_children(|b| {
+                b.spawn((
+                    Text::new(btn_label),
+                    TextFont {
+                        font_size: FontSize::Px(11.0),
+                        ..default()
+                    },
+                    TextColor(Color::WHITE),
+                ));
+            });
         });
 }
 

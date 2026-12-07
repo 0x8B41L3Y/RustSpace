@@ -6,6 +6,7 @@ use bevy::text::FontSize;
 use bevy::ui_widgets::Button as UiButton;
 use domain::config::MAX_UPGRADE_TIER;
 use domain::economy::{calculate_upgrade_cost, can_upgrade_item, format_credits_short};
+use domain::progression::ship_hull_def;
 use sim::{PlayerLoadout, PlayerProgression};
 
 use super::theme::{
@@ -133,6 +134,90 @@ pub(super) fn spawn_hangar_modal(
                                 Color::srgb(0.2, 0.85, 1.0)
                             }),
                         ));
+                    });
+
+                    // Active Ship Hull info + Quick-Switch bar
+                    let active_def = loadout.active_hull_def();
+                    root.spawn((
+                        Node {
+                            width: Val::Percent(100.0),
+                            padding: UiRect::all(Val::Px(8.0)),
+                            flex_direction: FlexDirection::Row,
+                            justify_content: JustifyContent::SpaceBetween,
+                            align_items: AlignItems::Center,
+                            flex_wrap: FlexWrap::Wrap,
+                            row_gap: Val::Px(6.0),
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(6.0)),
+                            ..default()
+                        },
+                        BackgroundColor(CARD_BG),
+                        BorderColor::all(DIM_BORDER),
+                    ))
+                    .with_children(|hull_bar| {
+                        hull_bar.spawn((
+                            Text::new(format!(
+                                "ACTIVE HULL: {}   |   Lasers: {}/{}   |   Generators: {}/{}\nPerk: {}",
+                                active_def.name,
+                                loadout.equipped_lasers.len(),
+                                loadout.max_laser_slots(),
+                                loadout.equipped_generators.len(),
+                                loadout.max_generator_slots(),
+                                active_def.perk_description
+                            )),
+                            TextFont {
+                                font_size: FontSize::Px(11.5),
+                                ..default()
+                            },
+                            TextColor(Color::srgb(0.80, 0.94, 1.0)),
+                        ));
+
+                        hull_bar
+                            .spawn(Node {
+                                column_gap: Val::Px(6.0),
+                                flex_wrap: FlexWrap::Wrap,
+                                ..default()
+                            })
+                            .with_children(|btns| {
+                                for &owned_hull in &loadout.owned_hulls {
+                                    let def = ship_hull_def(owned_hull);
+                                    let is_active = owned_hull == loadout.active_hull;
+                                    let style = if is_active {
+                                        UiButtonStyle::active()
+                                    } else {
+                                        UiButtonStyle::subtle()
+                                    };
+                                    btns.spawn((
+                                        UiButton,
+                                        Hovered::default(),
+                                        UiAction::SelectShipHull(owned_hull),
+                                        style,
+                                        UiTransform::IDENTITY,
+                                        Node {
+                                            padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+                                            border: UiRect::all(Val::Px(1.0)),
+                                            border_radius: BorderRadius::all(Val::Px(4.0)),
+                                            ..default()
+                                        },
+                                        BackgroundColor(style.normal_bg),
+                                        BorderColor::all(style.normal_border),
+                                    ))
+                                    .with_children(|b| {
+                                        b.spawn((
+                                            Text::new(if is_active {
+                                                format!("{} ✓", def.name)
+                                            } else {
+                                                def.name.to_string()
+                                            }),
+                                            TextFont {
+                                                font_size: FontSize::Px(11.0),
+                                                ..default()
+                                            },
+                                            TextColor(Color::WHITE),
+                                        ));
+                                    });
+                                }
+                            });
                     });
 
                     // Owned items list

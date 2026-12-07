@@ -5,25 +5,33 @@ use domain::combat::{
     calculate_reward_healing, calculate_shield_drain, distribute_damage, is_destroyed,
 };
 use domain::config::{
-    CHAIN_LIGHTNING_DAMAGE_FALLOFF, CHAIN_LIGHTNING_MAX_JUMPS, CHAIN_LIGHTNING_RADIUS,
-    KILL_REWARD_HP_GAIN, KILL_REWARD_SHIELD_GAIN, SHIELD_DAMAGE_RATIO, alien_stats,
-    laser_ammo_stats,
+    BASE_SAFE_ZONE, CHAIN_LIGHTNING_DAMAGE_FALLOFF, CHAIN_LIGHTNING_MAX_JUMPS,
+    CHAIN_LIGHTNING_RADIUS, KILL_REWARD_HP_GAIN, KILL_REWARD_SHIELD_GAIN, SHIELD_DAMAGE_RATIO,
+    alien_stats, laser_ammo_stats,
 };
-use domain::models::LaserAmmoType;
+use domain::loot::{LootKind, roll_enemy_cargo_drop};
+use domain::models::{AlienType, LaserAmmoType};
+use domain::sector::{SectorId, sector_definition};
 use domain::status_effects::{
     ChainLightningCandidate, apply_ammo_status_effect, find_chain_lightning_targets,
 };
 
 use crate::components::{
-    Alien, DashState, Health, HomingRocket, LaserProjectile, LastHitTime, Player, Position2D,
-    Shield, SniperTelegraph, StatusEffects,
+    Alien, AmbientShip, BaseSafeZone, CarrierSpawner, DashState, Health, HomingRocket, JumpGate,
+    LaserProjectile, LastHitTime, LootPickup, MiteOwner, Player, Position2D, ProximityMine, Shield,
+    SniperTelegraph, StatusEffects,
 };
 use crate::messages::{
     AlienDestroyedMessage, AlienHitMessage, ChainLightningMessage, PlayerDestroyedMessage,
-    ShieldDrainMessage,
+    SectorChangedMessage, ShieldDrainMessage,
 };
-use crate::resources::{PendingAlienRespawns, PlayerProgression, WorldConfig};
+use crate::resources::{
+    ActiveSector, NextAlienId, PendingAlienRespawns, PendingBonusBoxRespawns, PlayerProgression,
+    SimRng, WorldConfig,
+};
 use crate::{from_bevy_vec2, to_bevy_vec2};
+
+use super::sectors::{CARGO_DROP_LIFETIME_SECS, populate_sector_entities};
 
 /// Applies direct hit damage + elemental effects (Cryo, Acid, Arc Chain Lightning, SAB drain) to an alien.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -164,27 +172,37 @@ pub(super) fn apply_player_hit_to_alien(
     }
 }
 
-/// Processes destroyed aliens: awards XP/Credits/Scrap, applies kill-heal, schedules respawn, and despawns.
-#[allow(clippy::too_many_arguments)]
+/// Processes destroyed aliens: awards XP/Credits/Scrap, applies kill-heal, spawns physical
+/// Enemy Cargo Drops, schedules respawn, and despawns the alien.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn alien_destruction_system(
     mut commands: Commands,
+    active_sector: Res<ActiveSector>,
     config: Res<WorldConfig>,
+    mut rng: ResMut<SimRng>,
     mut progression: ResMut<PlayerProgression>,
     mut respawns: ResMut<PendingAlienRespawns>,
     mut destroyed_messages: MessageWriter<AlienDestroyedMessage>,
-    alien_q: Query<(Entity, &Alien, &Position2D, &Health), Without<Player>>,
+    alien_q: Query<(Entity, &Alien, &Position2D, &Health, Option<&MiteOwner>), Without<Player>>,
+    mut carrier_q: Query<&mut CarrierSpawner, With<Alien>>,
     mut player_q: Query<(&mut Health, &mut Shield), With<Player>>,
 ) {
-    for (entity, alien, pos, health) in &alien_q {
+    let sector_def = sector_definition(active_sector.current);
+
+    for (entity, alien, pos, health, mite_owner) in &alien_q {
         if !is_destroyed(health.current) {
             continue;
         }
 
         let stats = alien_stats(alien.alien_type);
+        let scaled_credits =
+            (stats.credits_reward as f32 * sector_def.credit_multiplier).round() as u32;
+        let scaled_scrap = (stats.scrap_reward as f32 * sector_def.scrap_multiplier).round() as u32;
+
         progression.aliens_defeated += 1;
         progression.xp = progression.xp.saturating_add(stats.experience_reward);
-        progression.credits = progression.credits.saturating_add(stats.credits_reward);
-        progression.scrap = progression.scrap.saturating_add(stats.scrap_reward);
+        progression.credits = progression.credits.saturating_add(scaled_credits);
+        progression.scrap = progression.scrap.saturating_add(scaled_scrap);
 
         if let Ok((mut player_hp, mut player_shield)) = player_q.single_mut()
             && !is_destroyed(player_hp.current)
@@ -201,24 +219,54 @@ pub fn alien_destruction_system(
             player_shield.current = healed.new_shield;
         }
 
+        if alien.alien_type != AlienType::Mite {
+            let cargo_reward =
+                roll_enemy_cargo_drop(alien.alien_type, active_sector.current, rng.next_f32());
+            commands.spawn((
+                LootPickup {
+                    kind: LootKind::CargoDrop,
+                    reward: cargo_reward,
+                    lifetime_secs: CARGO_DROP_LIFETIME_SECS,
+                    is_being_pulled: false,
+                },
+                Position2D(pos.0),
+                Transform::from_xyz(pos.0.x, pos.0.y, 4.0),
+            ));
+        }
+
         destroyed_messages.write(AlienDestroyedMessage {
             alien_entity: entity,
             alien_id: alien.id,
             alien_type: alien.alien_type,
             position: pos.0,
         });
-        respawns.timers.push(config.alien_respawn_delay_secs);
+
+        if let Some(owner) = mite_owner {
+            if let Ok(mut spawner) = carrier_q.get_mut(owner.0) {
+                spawner.active_mites = spawner.active_mites.saturating_sub(1);
+            }
+        } else if alien.alien_type != AlienType::Mite {
+            respawns.timers.push(config.alien_respawn_delay_secs);
+        }
+
         commands.entity(entity).despawn();
     }
 }
 
-/// Handles player destruction: emits `PlayerDestroyedMessage`, respawns at Base Safe Zone center
-/// with full HP/Shield, resets `DashState` & `LastHitTime`, and clears active `SniperTelegraph` locks.
-#[allow(clippy::type_complexity)]
+/// Handles player destruction: emits `PlayerDestroyedMessage`, respawns at Frontier Bay's
+/// Base Safe Zone with full HP/Shield (repopulating Frontier Bay and emitting `SectorChangedMessage`
+/// if destroyed in a deep sector), resets `DashState` & `LastHitTime`, and clears `SniperTelegraph` locks.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn player_death_and_respawn_system(
     mut commands: Commands,
-    config: Res<WorldConfig>,
+    mut active_sector: ResMut<ActiveSector>,
+    mut config: ResMut<WorldConfig>,
+    mut rng: ResMut<SimRng>,
+    mut next_alien_id: ResMut<NextAlienId>,
+    mut alien_respawns: ResMut<PendingAlienRespawns>,
+    mut box_respawns: ResMut<PendingBonusBoxRespawns>,
     mut destroyed_messages: MessageWriter<PlayerDestroyedMessage>,
+    mut sector_messages: MessageWriter<SectorChangedMessage>,
     mut player_q: Query<
         (
             &mut Position2D,
@@ -230,6 +278,19 @@ pub fn player_death_and_respawn_system(
         With<Player>,
     >,
     sniper_telegraphs: Query<Entity, (With<Alien>, With<SniperTelegraph>)>,
+    old_sector_entities: Query<
+        Entity,
+        Or<(
+            With<Alien>,
+            With<LaserProjectile>,
+            With<HomingRocket>,
+            With<JumpGate>,
+            With<LootPickup>,
+            With<BaseSafeZone>,
+            With<ProximityMine>,
+            With<AmbientShip>,
+        )>,
+    >,
 ) {
     let Ok((mut player_pos, mut player_hp, mut player_shield, mut dash, mut last_hit)) =
         player_q.single_mut()
@@ -245,13 +306,39 @@ pub fn player_death_and_respawn_system(
         position: player_pos.0,
     });
 
-    player_pos.0 = to_bevy_vec2(config.safe_zone_rect().center());
+    if active_sector.current != SectorId::FrontierBay {
+        let from = active_sector.current;
+        for entity in &old_sector_entities {
+            commands.entity(entity).despawn();
+        }
+        alien_respawns.timers.clear();
+        box_respawns.timers.clear();
+
+        active_sector.current = SectorId::FrontierBay;
+        populate_sector_entities(
+            &mut commands,
+            SectorId::FrontierBay,
+            &mut config,
+            &mut rng,
+            &mut next_alien_id,
+        );
+
+        let respawn_pos = to_bevy_vec2(BASE_SAFE_ZONE.center());
+        player_pos.0 = respawn_pos;
+        sector_messages.write(SectorChangedMessage {
+            from,
+            to: SectorId::FrontierBay,
+            arrival_pos: respawn_pos,
+        });
+    } else {
+        player_pos.0 = to_bevy_vec2(config.safe_zone_rect().center());
+        for alien_entity in &sniper_telegraphs {
+            commands.entity(alien_entity).remove::<SniperTelegraph>();
+        }
+    }
+
     player_hp.current = player_hp.max;
     player_shield.current = player_shield.max;
     *dash = DashState::default();
     last_hit.0 = -100.0;
-
-    for alien_entity in &sniper_telegraphs {
-        commands.entity(alien_entity).remove::<SniperTelegraph>();
-    }
 }

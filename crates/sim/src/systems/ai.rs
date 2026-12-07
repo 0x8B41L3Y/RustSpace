@@ -12,7 +12,8 @@ use domain::config::{SHIELD_DAMAGE_RATIO, alien_stats};
 use domain::math::calculate_angle;
 use domain::models::{AlienBehavior, AlienType, LaserAmmoType, Position};
 use domain::movement::clamp_to_world_bounds;
-use domain::spawn::{determine_alien_type, is_advanced_alien};
+use domain::sector::determine_sector_alien_type_with_caps;
+use domain::spawn::is_advanced_alien;
 use domain::status_effects::{
     StatusEffectKind, calculate_corrosion_tick_damage, calculate_effective_enemy_speed,
     prune_expired_effects,
@@ -23,7 +24,7 @@ use crate::components::{
     SniperTelegraph, StatusEffects,
 };
 use crate::messages::AlienHitMessage;
-use crate::resources::{NextAlienId, PendingAlienRespawns, SimRng, WorldConfig};
+use crate::resources::{ActiveSector, NextAlienId, PendingAlienRespawns, SimRng, WorldConfig};
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::{pick_valid_alien_spawn, spawn_alien_entity};
@@ -121,9 +122,9 @@ pub fn alien_ai_system(
     let dt = time.delta_secs();
     let frame_scale = dt * 60.0;
     let player_pos = from_bevy_vec2(player_pos_comp.0);
-    let safe_zone = config.safe_zone_rect();
+    let active_safe_zone = config.active_safe_zone();
     let bounds = config.world_bounds();
-    let player_in_base = safe_zone.contains(player_pos);
+    let player_in_base = active_safe_zone.is_some_and(|sz| sz.contains(player_pos));
 
     for (entity, mut alien, mut alien_pos_comp, mut cooldown, mut wander, status, telegraph) in
         &mut alien_q
@@ -147,7 +148,11 @@ pub fn alien_ai_system(
         let next_pos = match alien.behavior {
             AlienBehavior::Chasing => {
                 let vel = match alien.alien_type {
-                    AlienType::Skirmisher | AlienType::Sniper => calculate_strafe_velocity(
+                    AlienType::Skirmisher
+                    | AlienType::Sniper
+                    | AlienType::AegisWeaver
+                    | AlienType::HiveCarrier
+                    | AlienType::Sapper => calculate_strafe_velocity(
                         alien_pos,
                         player_pos,
                         stats.preferred_range,
@@ -155,7 +160,7 @@ pub fn alien_ai_system(
                         alien.orbit_direction,
                         30.0,
                     ),
-                    AlienType::Swarmer | AlienType::Juggernaut => {
+                    AlienType::Swarmer | AlienType::Juggernaut | AlienType::Mite => {
                         calculate_chase_velocity(alien_pos, player_pos, step_speed)
                     }
                 };
@@ -176,9 +181,9 @@ pub fn alien_ai_system(
         };
 
         let clamped = clamp_to_world_bounds(next_pos, bounds);
-        if !safe_zone.contains(clamped) {
-            alien_pos_comp.0 = to_bevy_vec2(clamped);
-        } else {
+        if let Some(safe_zone) = active_safe_zone
+            && safe_zone.contains(clamped)
+        {
             let away_angle = calculate_angle(safe_zone.center(), alien_pos);
             wander.heading = away_angle;
             let pushed = clamp_to_world_bounds(
@@ -189,6 +194,8 @@ pub fn alien_ai_system(
                 bounds,
             );
             alien_pos_comp.0 = to_bevy_vec2(pushed);
+        } else {
+            alien_pos_comp.0 = to_bevy_vec2(clamped);
         }
 
         let updated_alien_pos = from_bevy_vec2(alien_pos_comp.0);
@@ -253,7 +260,7 @@ pub fn alien_ai_system(
                         timer: SNIPER_TELEGRAPH_SECS,
                     });
                 }
-                AlienType::Juggernaut => {
+                AlienType::Juggernaut | AlienType::HiveCarrier => {
                     let shot_angle = calculate_angle(updated_alien_pos, player_pos);
                     let forward = Vec2::new(shot_angle.cos(), shot_angle.sin());
                     let perp = Vec2::new(-forward.y, forward.x);
@@ -280,7 +287,32 @@ pub fn alien_ai_system(
                     }
                     cooldown.0 = config.alien_shoot_delay_secs;
                 }
-                AlienType::Swarmer | AlienType::Skirmisher => {
+                AlienType::Mite => {
+                    let shot_angle = calculate_angle(updated_alien_pos, player_pos);
+                    let spawn_pos =
+                        alien_pos_comp.0 + Vec2::new(shot_angle.cos(), shot_angle.sin()) * 14.0;
+                    commands.spawn((
+                        LaserProjectile {
+                            owner_is_player: false,
+                            ammo_type: LaserAmmoType::Plasma,
+                            angle: shot_angle,
+                            speed: config.laser_speed * 0.85,
+                            traveled: 0.0,
+                            max_range: 260.0,
+                            damage: config.alien_damage * 0.35,
+                            is_mortar: false,
+                            splash_radius: 0.0,
+                        },
+                        Position2D(spawn_pos),
+                        Transform::from_xyz(spawn_pos.x, spawn_pos.y, 8.0)
+                            .with_rotation(Quat::from_rotation_z(shot_angle)),
+                    ));
+                    cooldown.0 = config.alien_shoot_delay_secs * 0.6;
+                }
+                AlienType::Swarmer
+                | AlienType::Skirmisher
+                | AlienType::AegisWeaver
+                | AlienType::Sapper => {
                     let shot_angle = calculate_angle(updated_alien_pos, player_pos);
                     let spawn_pos =
                         alien_pos_comp.0 + Vec2::new(shot_angle.cos(), shot_angle.sin()) * 24.0;
@@ -307,10 +339,12 @@ pub fn alien_ai_system(
     }
 }
 
-/// Ticks pending alien respawn timers and spawns replacements outside the Base Safe Zone.
+/// Ticks pending alien respawn timers and spawns replacements outside any active Base Safe Zone.
+#[allow(clippy::too_many_arguments)]
 pub fn alien_respawn_system(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
+    active_sector: Res<ActiveSector>,
     config: Res<WorldConfig>,
     mut respawns: ResMut<PendingAlienRespawns>,
     mut rng: ResMut<SimRng>,
@@ -341,16 +375,23 @@ pub fn alien_respawn_system(
         .iter()
         .filter(|a| is_advanced_alien(a.alien_type))
         .count();
+    let mut carriers = aliens_q
+        .iter()
+        .filter(|a| a.alien_type == AlienType::HiveCarrier)
+        .count();
 
     for _ in 0..ready_count {
-        let alien_type = determine_alien_type(
+        let alien_type = determine_sector_alien_type_with_caps(
+            active_sector.current,
             juggernauts,
-            config.alien_max_juggernauts,
-            false,
+            carriers,
             rng.next_f32(),
         );
         if is_advanced_alien(alien_type) {
             juggernauts += 1;
+        }
+        if alien_type == AlienType::HiveCarrier {
+            carriers += 1;
         }
         let pos = pick_valid_alien_spawn(&config, &mut rng);
         spawn_alien_entity(&mut commands, alien_type, pos, &mut next_id, &mut rng);

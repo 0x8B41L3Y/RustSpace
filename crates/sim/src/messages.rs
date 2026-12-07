@@ -1,7 +1,10 @@
 //! Buffered Bevy 0.20.1 messages (`#[derive(Message)]`) for cross-system communication.
 
 use bevy::prelude::*;
+use domain::loot::{LootKind, LootReward};
 use domain::models::{AlienType, AmmoPackKind, LaserAmmoType};
+use domain::progression::{ShipHullId, ShipUpgradeKind};
+use domain::sector::SectorId;
 
 /// Emitted whenever the player fires a primary laser shot.
 #[derive(Message, Debug, Clone, Copy, PartialEq)]
@@ -140,4 +143,58 @@ pub enum DevCommandMessage {
     RefillAllAmmo,
     FullHeal,
     SpawnJuggernautNearPlayer,
+}
+
+/// Emitted whenever the player warps through a Jump Gate or respawns back to Frontier Bay.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct SectorChangedMessage {
+    pub from: SectorId,
+    pub to: SectorId,
+    pub arrival_pos: Vec2,
+}
+
+/// Emitted whenever the player's tractor beam collects a Bonus Box or Enemy Cargo Drop.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct LootCollectedMessage {
+    pub pos: Vec2,
+    pub kind: LootKind,
+    pub reward: LootReward,
+}
+
+/// Emitted whenever an armed `ProximityMine` detonates near the player.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct MineDetonatedMessage {
+    pub pos: Vec2,
+    pub radius: f32,
+}
+
+/// Emitted whenever a `HiveCarrier` deploys a `Mite` swarm drone.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct MiteSpawnedMessage {
+    pub carrier_pos: Vec2,
+    pub mite_pos: Vec2,
+}
+
+/// Request to purchase a new playable Ship Hull (auto-equips upon purchase).
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PurchaseShipHullMessage {
+    pub hull: ShipHullId,
+}
+
+/// Request to switch to an already-owned playable Ship Hull.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectShipHullMessage {
+    pub hull: ShipHullId,
+}
+
+/// Request to upgrade one of the 5 permanent Ship System Upgrades by 1 tier (max tier 4).
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PurchaseSystemUpgradeMessage {
+    pub kind: ShipUpgradeKind,
+}
+
+/// Emitted whenever the player's active ship hull changes (so `crates/app` swaps its procedural mesh).
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShipHullChangedMessage {
+    pub hull: ShipHullId,
 }

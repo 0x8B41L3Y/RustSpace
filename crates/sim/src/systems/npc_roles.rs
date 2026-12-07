@@ -1,0 +1,443 @@
+//! Tactical NPC role systems (`AegisWeaver` shield tether, `HiveCarrier` mite spawning,
+//! `Sapper` proximity mines) and neutral `AmbientShip` cruising in Frontier Bay.
+
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+use bevy::prelude::*;
+use domain::ai::{
+    ShieldHealCandidate, calculate_mine_trigger, calculate_strafe_velocity,
+    find_best_shield_heal_target,
+};
+use domain::combat::{distribute_damage, is_destroyed};
+use domain::config::{BASE_SAFE_ZONE, PLAYER_HIT_RADIUS, SHIELD_DAMAGE_RATIO, alien_stats};
+use domain::models::{AlienBehavior, AlienType, Position};
+use domain::movement::clamp_to_world_bounds;
+use domain::sector::{SectorId, sector_definition};
+
+use crate::components::{
+    Alien, AlienWander, AmbientShip, AmbientShipKind, CarrierSpawner, DashState, FireCooldown,
+    Health, LastHitTime, MineLayerCooldown, MiteOwner, Player, Position2D, ProximityMine, Shield,
+    ShieldTether, StatusEffects,
+};
+use crate::messages::{MineDetonatedMessage, MiteSpawnedMessage, PlayerHitMessage};
+use crate::resources::{NextAlienId, PlayerLoadout, SimRng, WorldConfig};
+use crate::{from_bevy_vec2, to_bevy_vec2};
+
+pub const WEAVER_HEAL_RANGE: f32 = 360.0;
+pub const WEAVER_HEAL_PER_SEC: f32 = 450.0;
+
+pub const CARRIER_SPAWN_RANGE: f32 = 750.0;
+pub const CARRIER_SPAWN_COOLDOWN_SECS: f32 = 6.5;
+pub const CARRIER_MITES_PER_WAVE: u8 = 2;
+pub const CARRIER_MAX_ACTIVE_MITES: u8 = 6;
+
+pub const SAPPER_MINE_COOLDOWN_SECS: f32 = 3.5;
+pub const MINE_ARM_TIME_SECS: f32 = 1.0;
+pub const MINE_LIFETIME_SECS: f32 = 14.0;
+pub const MINE_TRIGGER_RADIUS: f32 = 65.0;
+pub const MINE_BLAST_RADIUS: f32 = 110.0;
+pub const MINE_DAMAGE: f32 = 2_800.0;
+
+/// Spawns neutral `CargoFreighter`s and `BasePatrolDrone`s for `FrontierBay`.
+pub(super) fn spawn_frontier_ambient_ships(commands: &mut Commands) {
+    let base_center = to_bevy_vec2(BASE_SAFE_ZONE.center());
+    let gate_pos = sector_definition(SectorId::FrontierBay)
+        .jump_gates
+        .first()
+        .map_or(Vec2::new(650.0, 3_350.0), |g| to_bevy_vec2(g.position));
+
+    // 2 Cargo Freighters cruising between Base Safe Zone and Sector 1 Jump Gate
+    let freighters = [
+        (base_center.lerp(gate_pos, 0.22), true, 92.0_f32),
+        (base_center.lerp(gate_pos, 0.72), false, 84.0_f32),
+    ];
+    for (start_pos, heading_to_b, speed) in freighters {
+        let target = if heading_to_b { gate_pos } else { base_center };
+        let delta = target - start_pos;
+        let heading = delta.y.atan2(delta.x);
+        commands.spawn((
+            AmbientShip {
+                kind: AmbientShipKind::CargoFreighter,
+                waypoint_a: base_center,
+                waypoint_b: gate_pos,
+                heading_to_b,
+                orbit_angle: 0.0,
+                speed,
+                heading,
+            },
+            Position2D(start_pos),
+            Transform::from_xyz(start_pos.x, start_pos.y, 2.0)
+                .with_rotation(Quat::from_rotation_z(heading)),
+        ));
+    }
+
+    // 2 Base Patrol Drones orbiting the Safe Zone perimeter
+    for angle in [0.0_f32, PI] {
+        let offset = Vec2::new(angle.cos() * 470.0, angle.sin() * 365.0);
+        let pos = base_center + offset;
+        let heading = angle + FRAC_PI_2;
+        commands.spawn((
+            AmbientShip {
+                kind: AmbientShipKind::BasePatrolDrone,
+                waypoint_a: base_center,
+                waypoint_b: base_center,
+                heading_to_b: true,
+                orbit_angle: angle,
+                speed: 0.35,
+                heading,
+            },
+            Position2D(pos),
+            Transform::from_xyz(pos.x, pos.y, 2.5).with_rotation(Quat::from_rotation_z(heading)),
+        ));
+    }
+}
+
+/// `AegisWeaver` support drone system: locates the best injured ally within `360px`,
+/// orbits near it, regenerates `450 shield/sec`, and maintains `ShieldTether` for VFX.
+#[allow(clippy::type_complexity)]
+pub fn aegis_weaver_support_system(
+    mut commands: Commands,
+    time: Res<Time<Fixed>>,
+    config: Res<WorldConfig>,
+    mut alien_q: Query<
+        (
+            Entity,
+            &mut Alien,
+            &mut Position2D,
+            &Health,
+            &mut Shield,
+            Option<&ShieldTether>,
+        ),
+        Without<Player>,
+    >,
+) {
+    let dt = time.delta_secs();
+    let frame_scale = dt * 60.0;
+    let bounds = config.world_bounds();
+
+    // Snapshot all live aliens for target evaluation
+    let candidates: Vec<(Entity, ShieldHealCandidate)> = alien_q
+        .iter()
+        .filter(|(_, _, _, hp, _, _)| !is_destroyed(hp.current))
+        .map(|(e, a, p, _, sh, _)| {
+            (
+                e,
+                ShieldHealCandidate {
+                    id: a.id,
+                    alien_type: a.alien_type,
+                    position: from_bevy_vec2(p.0),
+                    shield_current: sh.current,
+                    shield_max: sh.max,
+                },
+            )
+        })
+        .collect();
+    let domain_candidates: Vec<ShieldHealCandidate> = candidates.iter().map(|(_, c)| *c).collect();
+
+    let weavers: Vec<(Entity, u64, Vec2, f32, bool)> = alien_q
+        .iter()
+        .filter(|(_, a, _, hp, _, _)| {
+            a.alien_type == AlienType::AegisWeaver && !is_destroyed(hp.current)
+        })
+        .map(|(e, a, p, _, _, tether)| (e, a.id, p.0, a.orbit_direction, tether.is_some()))
+        .collect();
+
+    let mut heal_ops: Vec<(Entity, f32)> = Vec::new();
+    let mut tether_updates: Vec<(Entity, Option<(Entity, Vec2)>)> = Vec::new();
+
+    for (weaver_entity, weaver_id, weaver_pos, orbit_dir, had_tether) in weavers {
+        let best_id = find_best_shield_heal_target(
+            weaver_id,
+            from_bevy_vec2(weaver_pos),
+            WEAVER_HEAL_RANGE,
+            &domain_candidates,
+        );
+
+        if let Some(target_id) = best_id
+            && let Some(&(target_entity, target_cand)) =
+                candidates.iter().find(|(_, c)| c.id == target_id)
+        {
+            let target_pos = to_bevy_vec2(target_cand.position);
+            heal_ops.push((target_entity, WEAVER_HEAL_PER_SEC * dt));
+            tether_updates.push((weaver_entity, Some((target_entity, target_pos))));
+
+            // Gently orbit around the healed ally
+            if let Ok((_, mut weaver_alien, mut weaver_pos_comp, _, _, _)) =
+                alien_q.get_mut(weaver_entity)
+            {
+                let step_speed = alien_stats(AlienType::AegisWeaver).chase_speed * frame_scale;
+                let vel = calculate_strafe_velocity(
+                    from_bevy_vec2(weaver_pos_comp.0),
+                    target_cand.position,
+                    125.0,
+                    step_speed,
+                    orbit_dir,
+                    25.0,
+                );
+                let next = clamp_to_world_bounds(
+                    Position::new(weaver_pos_comp.0.x + vel.dx, weaver_pos_comp.0.y + vel.dy),
+                    bounds,
+                );
+                if !config.is_in_safe_zone(next) {
+                    weaver_pos_comp.0 = to_bevy_vec2(next);
+                }
+                let delta = target_pos - weaver_pos_comp.0;
+                if delta.length_squared() > 1e-4 {
+                    weaver_alien.heading = delta.y.atan2(delta.x);
+                }
+            }
+        } else if had_tether {
+            tether_updates.push((weaver_entity, None));
+        }
+    }
+
+    for (target_entity, amount) in heal_ops {
+        if let Ok((_, _, _, hp, mut shield, _)) = alien_q.get_mut(target_entity)
+            && !is_destroyed(hp.current)
+        {
+            shield.current = (shield.current + amount).min(shield.max);
+        }
+    }
+
+    for (weaver_entity, maybe_tether) in tether_updates {
+        if let Some((target_entity, target_pos)) = maybe_tether {
+            commands.entity(weaver_entity).insert(ShieldTether {
+                target_entity,
+                target_pos,
+            });
+        } else {
+            commands.entity(weaver_entity).remove::<ShieldTether>();
+        }
+    }
+}
+
+/// `HiveCarrier` system: periodically deploys up to `2` `Mite` drones (capped at `6` active per carrier)
+/// whenever the player is within `750px` and outside any safe zone.
+#[allow(clippy::too_many_arguments)]
+pub fn hive_carrier_spawn_system(
+    mut commands: Commands,
+    time: Res<Time<Fixed>>,
+    config: Res<WorldConfig>,
+    mut rng: ResMut<SimRng>,
+    mut next_id: ResMut<NextAlienId>,
+    mut mite_msgs: MessageWriter<MiteSpawnedMessage>,
+    player_q: Query<&Position2D, With<Player>>,
+    mut carrier_q: Query<(Entity, &Position2D, &Health, &mut CarrierSpawner), With<Alien>>,
+) {
+    let Ok(player_pos) = player_q.single() else {
+        return;
+    };
+    let dt = time.delta_secs();
+    let player_in_base = config.is_in_safe_zone(from_bevy_vec2(player_pos.0));
+    let bounds = config.world_bounds();
+    let mite_stats = alien_stats(AlienType::Mite);
+
+    for (carrier_entity, carrier_pos, hp, mut spawner) in &mut carrier_q {
+        if is_destroyed(hp.current) {
+            continue;
+        }
+        spawner.cooldown = (spawner.cooldown - dt).max(0.0);
+        if spawner.cooldown > 0.0
+            || player_in_base
+            || spawner.active_mites >= CARRIER_MAX_ACTIVE_MITES
+        {
+            continue;
+        }
+
+        if carrier_pos.0.distance(player_pos.0) > CARRIER_SPAWN_RANGE {
+            continue;
+        }
+
+        let remaining_cap = CARRIER_MAX_ACTIVE_MITES.saturating_sub(spawner.active_mites);
+        let to_spawn = CARRIER_MITES_PER_WAVE.min(remaining_cap);
+
+        for _ in 0..to_spawn {
+            let angle = rng.next_f32() * TAU;
+            let raw_pos = carrier_pos.0 + Vec2::new(angle.cos(), angle.sin()) * 46.0;
+            let clamped = to_bevy_vec2(clamp_to_world_bounds(from_bevy_vec2(raw_pos), bounds));
+            let id = next_id.allocate();
+
+            commands.spawn((
+                Alien {
+                    id,
+                    alien_type: AlienType::Mite,
+                    behavior: AlienBehavior::Chasing,
+                    orbit_direction: 1.0,
+                    heading: angle,
+                },
+                MiteOwner(carrier_entity),
+                Position2D(clamped),
+                Transform::from_xyz(clamped.x, clamped.y, 5.5)
+                    .with_rotation(Quat::from_rotation_z(angle)),
+                Health {
+                    current: mite_stats.hp,
+                    max: mite_stats.hp,
+                },
+                Shield {
+                    current: mite_stats.shield,
+                    max: mite_stats.shield,
+                },
+                FireCooldown(0.4 + rng.next_f32() * 0.5),
+                StatusEffects::default(),
+                AlienWander {
+                    heading: angle,
+                    retarget_timer: 2.0,
+                },
+            ));
+
+            spawner.active_mites = spawner.active_mites.saturating_add(1);
+            mite_msgs.write(MiteSpawnedMessage {
+                carrier_pos: carrier_pos.0,
+                mite_pos: clamped,
+            });
+        }
+
+        spawner.cooldown = CARRIER_SPAWN_COOLDOWN_SECS;
+    }
+}
+
+/// `Sapper` mine-laying & `ProximityMine` arming/detonation system.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn sapper_mine_system(
+    mut commands: Commands,
+    time: Res<Time<Fixed>>,
+    config: Res<WorldConfig>,
+    loadout: Res<PlayerLoadout>,
+    mut player_hit_msgs: MessageWriter<PlayerHitMessage>,
+    mut mine_det_msgs: MessageWriter<MineDetonatedMessage>,
+    mut player_q: Query<
+        (
+            &Position2D,
+            &DashState,
+            &mut Health,
+            &mut Shield,
+            &mut LastHitTime,
+        ),
+        With<Player>,
+    >,
+    mut sapper_q: Query<
+        (&Position2D, &Health, &mut MineLayerCooldown),
+        (With<Alien>, Without<Player>, Without<ProximityMine>),
+    >,
+    mut mines_q: Query<
+        (Entity, &Position2D, &mut ProximityMine),
+        (Without<Player>, Without<Alien>),
+    >,
+) {
+    let Ok((player_pos, dash, mut player_hp, mut player_shield, mut last_hit)) =
+        player_q.single_mut()
+    else {
+        return;
+    };
+
+    let dt = time.delta_secs();
+    let now_secs = time.elapsed_secs_f64();
+    let player_in_base = config.is_in_safe_zone(from_bevy_vec2(player_pos.0));
+
+    // 1. Sappers deploy proximity mines while engaged with the player
+    for (sapper_pos, hp, mut cd) in &mut sapper_q {
+        if is_destroyed(hp.current) {
+            continue;
+        }
+        cd.0 = (cd.0 - dt).max(0.0);
+        if cd.0 <= 0.0
+            && !player_in_base
+            && sapper_pos.0.distance(player_pos.0) <= config.alien_detection_range
+        {
+            commands.spawn((
+                ProximityMine {
+                    arm_timer: MINE_ARM_TIME_SECS,
+                    lifetime: MINE_LIFETIME_SECS,
+                    trigger_radius: MINE_TRIGGER_RADIUS,
+                    blast_radius: MINE_BLAST_RADIUS,
+                    damage: MINE_DAMAGE,
+                },
+                Position2D(sapper_pos.0),
+                Transform::from_xyz(sapper_pos.0.x, sapper_pos.0.y, 4.5),
+            ));
+            cd.0 = SAPPER_MINE_COOLDOWN_SECS;
+        }
+    }
+
+    // 2. Tick active mines and detonate on armed player proximity
+    for (mine_entity, mine_pos, mut mine) in &mut mines_q {
+        mine.arm_timer = (mine.arm_timer - dt).max(0.0);
+        mine.lifetime -= dt;
+
+        if mine.lifetime <= 0.0 {
+            commands.entity(mine_entity).despawn();
+            continue;
+        }
+
+        let effective_trigger =
+            (mine.trigger_radius + (loadout.hit_radius() - PLAYER_HIT_RADIUS)).max(24.0);
+        if calculate_mine_trigger(
+            from_bevy_vec2(mine_pos.0),
+            from_bevy_vec2(player_pos.0),
+            mine.arm_timer,
+            effective_trigger,
+        ) && !dash.is_dashing()
+            && !player_in_base
+        {
+            let dmg = distribute_damage(
+                mine.damage,
+                player_shield.current,
+                player_hp.current,
+                SHIELD_DAMAGE_RATIO,
+            );
+            player_shield.current = dmg.remaining_shield;
+            player_hp.current = dmg.remaining_hp;
+            last_hit.0 = now_secs;
+
+            player_hit_msgs.write(PlayerHitMessage {
+                position: player_pos.0,
+                damage: mine.damage,
+                shield_damage: dmg.shield_damage,
+                hp_damage: dmg.hp_damage,
+            });
+            mine_det_msgs.write(MineDetonatedMessage {
+                pos: mine_pos.0,
+                radius: mine.blast_radius,
+            });
+            commands.entity(mine_entity).despawn();
+        }
+    }
+}
+
+/// Steps neutral `AmbientShip`s cruising in Frontier Bay (`CargoFreighter`s & `BasePatrolDrone`s).
+pub fn ambient_ships_system(
+    time: Res<Time<Fixed>>,
+    mut ships_q: Query<(&mut AmbientShip, &mut Position2D)>,
+) {
+    let dt = time.delta_secs();
+
+    for (mut ship, mut pos) in &mut ships_q {
+        match ship.kind {
+            AmbientShipKind::CargoFreighter => {
+                let target = if ship.heading_to_b {
+                    ship.waypoint_b
+                } else {
+                    ship.waypoint_a
+                };
+                let to_target = target - pos.0;
+                let dist = to_target.length();
+                if dist <= 40.0 {
+                    ship.heading_to_b = !ship.heading_to_b;
+                } else {
+                    let dir = to_target / dist;
+                    pos.0 += dir * (ship.speed * dt).min(dist);
+                    ship.heading = dir.y.atan2(dir.x);
+                }
+            }
+            AmbientShipKind::BasePatrolDrone => {
+                ship.orbit_angle = (ship.orbit_angle + ship.speed * dt).rem_euclid(TAU);
+                let rx = 470.0_f32;
+                let ry = 365.0_f32;
+                pos.0 = ship.waypoint_a
+                    + Vec2::new(ship.orbit_angle.cos() * rx, ship.orbit_angle.sin() * ry);
+                let tangent = Vec2::new(-ship.orbit_angle.sin() * rx, ship.orbit_angle.cos() * ry);
+                ship.heading = tangent.y.atan2(tangent.x);
+            }
+        }
+    }
+}

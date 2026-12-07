@@ -242,7 +242,81 @@ pub const fn alien_stats(alien_type: AlienType) -> AlienStats {
             credits_reward: 3_500,
             scrap_reward: 25,
         },
+        AlienType::AegisWeaver => AlienStats {
+            hp: 4_500.0,
+            shield: 9_000.0,
+            chase_speed: 2.8,
+            preferred_range: 280.0,
+            experience_reward: 2_000,
+            credits_reward: 4_500,
+            scrap_reward: 35,
+        },
+        AlienType::HiveCarrier => AlienStats {
+            hp: 18_000.0,
+            shield: 16_000.0,
+            chase_speed: 1.5,
+            preferred_range: 420.0,
+            experience_reward: 8_000,
+            credits_reward: 35_000,
+            scrap_reward: 80,
+        },
+        AlienType::Mite => AlienStats {
+            hp: 800.0,
+            shield: 0.0,
+            chase_speed: 4.6,
+            preferred_range: 80.0,
+            experience_reward: 150,
+            credits_reward: 250,
+            scrap_reward: 2,
+        },
+        AlienType::Sapper => AlienStats {
+            hp: 4_500.0,
+            shield: 4_500.0,
+            chase_speed: 3.1,
+            preferred_range: 360.0,
+            experience_reward: 1_400,
+            credits_reward: 3_000,
+            scrap_reward: 24,
+        },
     }
+}
+
+/// Uppercase HUD/nameplate display label for an [`AlienType`].
+#[must_use]
+pub const fn alien_display_name(alien_type: AlienType) -> &'static str {
+    match alien_type {
+        AlienType::Swarmer => "SWARMER",
+        AlienType::Skirmisher => "SKIRMISHER",
+        AlienType::Sniper => "SNIPER",
+        AlienType::Juggernaut => "JUGGERNAUT",
+        AlienType::AegisWeaver => "AEGIS WEAVER",
+        AlienType::HiveCarrier => "HIVE CARRIER",
+        AlienType::Mite => "MITE",
+        AlienType::Sapper => "SAPPER",
+    }
+}
+
+/// Collision hit radius in world pixels for an [`AlienType`].
+#[must_use]
+pub const fn alien_hit_radius(alien_type: AlienType) -> f32 {
+    match alien_type {
+        AlienType::Mite => 14.0,
+        AlienType::Juggernaut | AlienType::HiveCarrier => 44.0,
+        AlienType::Swarmer
+        | AlienType::Skirmisher
+        | AlienType::Sniper
+        | AlienType::AegisWeaver
+        | AlienType::Sapper => ALIEN_HIT_RADIUS,
+    }
+}
+
+/// Returns `true` for high-priority elite or boss-class enemies (used for threat coloring).
+#[must_use]
+pub const fn is_sector_boss_or_elite(alien_type: AlienType) -> bool {
+    matches!(
+        alien_type,
+        AlienType::Sniper | AlienType::AegisWeaver | AlienType::HiveCarrier | AlienType::Juggernaut
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -754,5 +828,24 @@ mod tests {
     fn player_spawn_is_inside_base_safe_zone() {
         assert!(BASE_SAFE_ZONE.contains(PLAYER_SPAWN_POSITION));
         assert!(WORLD_BOUNDS.contains(PLAYER_SPAWN_POSITION));
+    }
+
+    #[test]
+    fn new_alien_types_have_expected_radii_names_and_elite_flags() {
+        assert_eq!(alien_display_name(AlienType::AegisWeaver), "AEGIS WEAVER");
+        assert_eq!(alien_display_name(AlienType::HiveCarrier), "HIVE CARRIER");
+        assert_eq!(alien_display_name(AlienType::Mite), "MITE");
+        assert_eq!(alien_display_name(AlienType::Sapper), "SAPPER");
+
+        assert!(alien_hit_radius(AlienType::Mite) < alien_hit_radius(AlienType::Swarmer));
+        assert!(alien_hit_radius(AlienType::HiveCarrier) > alien_hit_radius(AlienType::Swarmer));
+        assert_eq!(alien_stats(AlienType::Mite).shield, 0.0);
+
+        assert!(is_sector_boss_or_elite(AlienType::AegisWeaver));
+        assert!(is_sector_boss_or_elite(AlienType::HiveCarrier));
+        assert!(is_sector_boss_or_elite(AlienType::Sniper));
+        assert!(is_sector_boss_or_elite(AlienType::Juggernaut));
+        assert!(!is_sector_boss_or_elite(AlienType::Sapper));
+        assert!(!is_sector_boss_or_elite(AlienType::Mite));
     }
 }

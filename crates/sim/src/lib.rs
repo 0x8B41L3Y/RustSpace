@@ -12,20 +12,23 @@ use bevy::prelude::*;
 use domain::Vec2d;
 
 pub use components::{
-    AbilityCooldowns, AimState, Alien, AlienWander, BaseSafeZone, DashState, FireCooldown, Health,
-    HomingRocket, LaserProjectile, LastHitTime, Player, Position2D, Shield, SniperTelegraph,
-    StatusEffects,
+    AbilityCooldowns, AimState, Alien, AlienWander, AmbientShip, AmbientShipKind, BaseSafeZone,
+    CarrierSpawner, DashState, FireCooldown, Health, HomingRocket, JumpGate, LaserProjectile,
+    LastHitTime, LootPickup, MineLayerCooldown, MiteOwner, Player, Position2D, ProximityMine,
+    Shield, ShieldTether, SniperTelegraph, StatusEffects,
 };
 pub use messages::{
     AlienDestroyedMessage, AlienHitMessage, ChainLightningMessage, DevCommandMessage,
-    EmpBurstMessage, MortarExplodedMessage, PlayerDashMessage, PlayerDestroyedMessage,
-    PlayerHitMessage, PlayerShotMessage, PurchaseAmmoPackMessage, PurchaseItemMessage,
-    PurchaseReactorMessage, RailgunFiredMessage, RocketExplodedMessage, ShieldDrainMessage,
-    ThornsArcMessage, ToggleEquipMessage, UpgradeItemMessage,
+    EmpBurstMessage, LootCollectedMessage, MineDetonatedMessage, MiteSpawnedMessage,
+    MortarExplodedMessage, PlayerDashMessage, PlayerDestroyedMessage, PlayerHitMessage,
+    PlayerShotMessage, PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage,
+    PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, RailgunFiredMessage,
+    RocketExplodedMessage, SectorChangedMessage, SelectShipHullMessage, ShieldDrainMessage,
+    ShipHullChangedMessage, ThornsArcMessage, ToggleEquipMessage, UpgradeItemMessage,
 };
 pub use resources::{
-    AmmoStock, NextAlienId, PendingAlienRespawns, PlayerInput, PlayerLoadout, PlayerProgression,
-    SimPaused, SimRng, SimTickCounter, WorldConfig,
+    ActiveSector, AmmoStock, NextAlienId, PendingAlienRespawns, PendingBonusBoxRespawns,
+    PlayerInput, PlayerLoadout, PlayerProgression, SimPaused, SimRng, SimTickCounter, WorldConfig,
 };
 pub use systems::SimSet;
 
@@ -39,6 +42,7 @@ impl Plugin for SimPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Time::<Fixed>::from_hz(SIM_FIXED_HZ))
             .init_resource::<SimPaused>()
+            .init_resource::<ActiveSector>()
             .init_resource::<PlayerInput>()
             .init_resource::<PlayerLoadout>()
             .init_resource::<PlayerProgression>()
@@ -47,11 +51,21 @@ impl Plugin for SimPlugin {
             .init_resource::<SimRng>()
             .init_resource::<NextAlienId>()
             .init_resource::<PendingAlienRespawns>()
+            .init_resource::<PendingBonusBoxRespawns>()
             .init_resource::<SimTickCounter>()
             // Register reflected types for Bevy Remote Protocol (BRP) inspection
             .register_type::<Player>()
             .register_type::<Alien>()
             .register_type::<BaseSafeZone>()
+            .register_type::<JumpGate>()
+            .register_type::<LootPickup>()
+            .register_type::<ShieldTether>()
+            .register_type::<CarrierSpawner>()
+            .register_type::<MiteOwner>()
+            .register_type::<MineLayerCooldown>()
+            .register_type::<ProximityMine>()
+            .register_type::<AmbientShipKind>()
+            .register_type::<AmbientShip>()
             .register_type::<Position2D>()
             .register_type::<AimState>()
             .register_type::<Health>()
@@ -66,6 +80,7 @@ impl Plugin for SimPlugin {
             .register_type::<SniperTelegraph>()
             .register_type::<AlienWander>()
             .register_type::<SimPaused>()
+            .register_type::<ActiveSector>()
             .register_type::<PlayerInput>()
             .register_type::<PlayerLoadout>()
             .register_type::<PlayerProgression>()
@@ -74,6 +89,7 @@ impl Plugin for SimPlugin {
             .register_type::<SimRng>()
             .register_type::<NextAlienId>()
             .register_type::<PendingAlienRespawns>()
+            .register_type::<PendingBonusBoxRespawns>()
             .register_type::<SimTickCounter>()
             // Buffered Bevy 0.20.1 messages
             .add_message::<PlayerShotMessage>()
@@ -95,6 +111,14 @@ impl Plugin for SimPlugin {
             .add_message::<ToggleEquipMessage>()
             .add_message::<UpgradeItemMessage>()
             .add_message::<DevCommandMessage>()
+            .add_message::<SectorChangedMessage>()
+            .add_message::<LootCollectedMessage>()
+            .add_message::<MineDetonatedMessage>()
+            .add_message::<MiteSpawnedMessage>()
+            .add_message::<PurchaseShipHullMessage>()
+            .add_message::<SelectShipHullMessage>()
+            .add_message::<PurchaseSystemUpgradeMessage>()
+            .add_message::<ShipHullChangedMessage>()
             // Explicit deterministic system set chain in FixedUpdate
             .configure_sets(
                 FixedUpdate,
@@ -119,7 +143,11 @@ impl Plugin for SimPlugin {
                     systems::increment_sim_tick
                         .run_if(systems::sim_is_playing)
                         .in_set(SimSet::Input),
-                    systems::player_movement_and_dash_system
+                    (
+                        systems::player_movement_and_dash_system,
+                        systems::jump_gate_system,
+                    )
+                        .chain()
                         .run_if(systems::sim_is_playing)
                         .in_set(SimSet::Movement),
                     systems::player_aiming_system
@@ -138,6 +166,10 @@ impl Plugin for SimPlugin {
                     (
                         systems::tick_status_effects_system,
                         systems::alien_ai_system,
+                        systems::aegis_weaver_support_system,
+                        systems::hive_carrier_spawn_system,
+                        systems::sapper_mine_system,
+                        systems::ambient_ships_system,
                     )
                         .chain()
                         .run_if(systems::sim_is_playing)
@@ -154,6 +186,7 @@ impl Plugin for SimPlugin {
                         .in_set(SimSet::Repair),
                     (
                         systems::alien_respawn_system,
+                        systems::step_loot_and_tractor_system,
                         systems::sync_position_to_transform_system,
                     )
                         .chain()

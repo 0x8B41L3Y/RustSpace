@@ -5,17 +5,24 @@ use domain::config::{
     ALIEN_BASE_DAMAGE, ALIEN_DETECTION_RANGE, ALIEN_INITIAL_COUNT, ALIEN_MAX_JUGGERNAUT_COUNT,
     ALIEN_RESPAWN_DELAY_MS, ALIEN_SHOOT_DELAY_MS, AUTO_REPAIR_DELAY_MS, AUTO_REPAIR_HP_REGEN_RATE,
     AUTO_REPAIR_SHIELD_REGEN_RATE, BASE_PLAYER_DAMAGE, BASE_SAFE_ZONE, EMP_COOLDOWN_MS, EMP_RADIUS,
-    EMP_SHIELD_STRIP_RATIO, LASER_SPEED, MAX_GENERATOR_SLOTS, MAX_LASER_SLOTS,
-    MICRO_WARP_DASH_COOLDOWN_MS, MICRO_WARP_DASH_DISTANCE, MICRO_WARP_DASH_DURATION_MS,
-    PLAYER_BASE_MOVEMENT_SPEED, PLAYER_BASE_REACTOR_POWER_MW, PLAYER_SHOOT_DELAY_MS,
-    ROCKET_COOLDOWN_MS, ROCKET_DAMAGE, ROCKET_DEFAULT_COUNT, ROCKET_HIT_RADIUS,
-    ROCKET_LIFETIME_SECS, ROCKET_MAX_CAPACITY, ROCKET_SPEED, ROCKET_TURN_RATE_RAD_PER_SEC,
-    SHOOTING_RANGE, WORLD_BOUNDS, default_ammo_capacity, default_ammo_quantity,
+    EMP_SHIELD_STRIP_RATIO, LASER_SPEED, MICRO_WARP_DASH_COOLDOWN_MS, MICRO_WARP_DASH_DISTANCE,
+    MICRO_WARP_DASH_DURATION_MS, PLAYER_BASE_MOVEMENT_SPEED, PLAYER_BASE_REACTOR_POWER_MW,
+    PLAYER_SHOOT_DELAY_MS, ROCKET_COOLDOWN_MS, ROCKET_DAMAGE, ROCKET_DEFAULT_COUNT,
+    ROCKET_HIT_RADIUS, ROCKET_LIFETIME_SECS, ROCKET_MAX_CAPACITY, ROCKET_SPEED,
+    ROCKET_TURN_RATE_RAD_PER_SEC, SHOOTING_RANGE, WORLD_BOUNDS, default_ammo_capacity,
+    default_ammo_quantity,
 };
 use domain::equipment::{calculate_equipment_bonuses, can_equip_item};
 use domain::models::{
-    AmmoPackKind, CalculatedStats, InventoryItem, LaserAmmoType, Rect, WeaponArchetype, WorldBounds,
+    AmmoPackKind, CalculatedStats, InventoryItem, LaserAmmoType, Position, Rect, WeaponArchetype,
+    WorldBounds,
 };
+use domain::progression::{
+    HullAndPerkStats, ShipHullDef, ShipHullId, ShipSystemUpgrades,
+    calculate_effective_ammo_capacities, calculate_hull_and_perk_stats, calculate_tractor_params,
+    ship_hull_def,
+};
+use domain::sector::SectorId;
 
 /// Pauses simulation ticks (movement, AI, cooldowns, combat) while Shop/Hangar modals are open.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq, Reflect)]
@@ -32,6 +39,7 @@ pub struct PlayerInput {
     pub dash_pressed: bool,
     pub launch_rockets_pressed: bool,
     pub emp_pressed: bool,
+    pub jump_gate_pressed: bool,
     #[reflect(ignore)]
     pub selected_ammo: LaserAmmoType,
     /// Optional debug/test override for active weapon archetype (overrides `PlayerLoadout`).
@@ -48,16 +56,23 @@ impl Default for PlayerInput {
             dash_pressed: false,
             launch_rockets_pressed: false,
             emp_pressed: false,
+            jump_gate_pressed: false,
             selected_ammo: LaserAmmoType::Plasma,
             weapon_archetype_override: None,
         }
     }
 }
 
-/// Active player inventory, equipped slots, reactor cores, and derived stats.
+/// Active player ship hull, permanent upgrades, inventory, equipped slots, reactor cores, and derived stats.
 #[derive(Resource, Debug, Clone, PartialEq, Reflect)]
 #[reflect(Resource)]
 pub struct PlayerLoadout {
+    #[reflect(ignore)]
+    pub active_hull: ShipHullId,
+    #[reflect(ignore)]
+    pub owned_hulls: Vec<ShipHullId>,
+    #[reflect(ignore)]
+    pub system_upgrades: ShipSystemUpgrades,
     #[reflect(ignore)]
     pub inventory: Vec<InventoryItem>,
     pub equipped_lasers: Vec<String>,
@@ -71,6 +86,9 @@ pub struct PlayerLoadout {
 impl Default for PlayerLoadout {
     fn default() -> Self {
         let mut loadout = Self {
+            active_hull: ShipHullId::DartMk1,
+            owned_hulls: vec![ShipHullId::DartMk1],
+            system_upgrades: ShipSystemUpgrades::default(),
             inventory: Vec::new(),
             equipped_lasers: Vec::new(),
             equipped_generators: Vec::new(),
@@ -95,8 +113,88 @@ impl Default for PlayerLoadout {
 
 impl PlayerLoadout {
     #[must_use]
+    pub fn owns_hull(&self, hull: ShipHullId) -> bool {
+        self.owned_hulls.contains(&hull)
+    }
+
+    #[must_use]
+    pub const fn active_hull_def(&self) -> ShipHullDef {
+        ship_hull_def(self.active_hull)
+    }
+
+    #[must_use]
+    pub fn hull_and_perk_stats(&self) -> HullAndPerkStats {
+        calculate_hull_and_perk_stats(self.active_hull, &self.system_upgrades)
+    }
+
+    #[must_use]
+    pub const fn max_laser_slots(&self) -> usize {
+        self.active_hull_def().laser_slots
+    }
+
+    #[must_use]
+    pub const fn max_generator_slots(&self) -> usize {
+        self.active_hull_def().generator_slots
+    }
+
+    #[must_use]
     pub fn max_power_capacity(&self) -> f32 {
-        PLAYER_BASE_REACTOR_POWER_MW + self.reactor_bonus_mw
+        self.active_hull_def().base_reactor_mw + self.reactor_bonus_mw
+    }
+
+    #[must_use]
+    pub fn effective_max_hp(&self) -> f32 {
+        self.hull_and_perk_stats().max_hp
+    }
+
+    #[must_use]
+    pub const fn effective_base_shield(&self) -> f32 {
+        self.active_hull_def().base_shield
+    }
+
+    #[must_use]
+    pub const fn speed_mult(&self) -> f32 {
+        self.active_hull_def().speed_mult
+    }
+
+    #[must_use]
+    pub const fn hit_radius(&self) -> f32 {
+        self.active_hull_def().hit_radius
+    }
+
+    #[must_use]
+    pub const fn dash_cooldown_mult(&self) -> f32 {
+        self.active_hull_def().dash_cooldown_mult
+    }
+
+    #[must_use]
+    pub const fn weapon_damage_mult(&self) -> f32 {
+        self.active_hull_def().weapon_damage_mult
+    }
+
+    #[must_use]
+    pub const fn rocket_salvo_count(&self) -> u32 {
+        self.active_hull_def().rocket_salvo_count
+    }
+
+    #[must_use]
+    pub fn rocket_cooldown_mult(&self) -> f32 {
+        self.hull_and_perk_stats().rocket_cooldown_mult
+    }
+
+    #[must_use]
+    pub fn tractor_pull_radius(&self) -> f32 {
+        calculate_tractor_params(&self.system_upgrades).pull_radius
+    }
+
+    #[must_use]
+    pub fn tractor_pull_speed(&self) -> f32 {
+        calculate_tractor_params(&self.system_upgrades).pull_speed
+    }
+
+    #[must_use]
+    pub fn repair_rate_mult(&self) -> f32 {
+        self.hull_and_perk_stats().repair_rate_mult
     }
 
     pub fn recalculate_stats(&mut self) {
@@ -133,8 +231,8 @@ impl PlayerLoadout {
             &self.inventory,
             &self.equipped_lasers,
             &self.equipped_generators,
-            MAX_LASER_SLOTS,
-            MAX_GENERATOR_SLOTS,
+            self.max_laser_slots(),
+            self.max_generator_slots(),
             self.max_power_capacity(),
         )
     }
@@ -267,6 +365,17 @@ impl AmmoStock {
         self.rockets = self.rockets_capacity;
     }
 
+    /// Synchronizes all 6 ammo & rocket capacities from permanent [`ShipSystemUpgrades`].
+    pub fn sync_capacities(&mut self, upgrades: &ShipSystemUpgrades) {
+        let caps = calculate_effective_ammo_capacities(upgrades);
+        self.plasma_capacity = caps.plasma;
+        self.cryo_capacity = caps.cryo;
+        self.acid_capacity = caps.acid;
+        self.arc_capacity = caps.arc;
+        self.sab_capacity = caps.sab;
+        self.rockets_capacity = caps.rockets;
+    }
+
     /// Returns `true` if the reserve for `kind` is already at maximum capacity.
     #[must_use]
     pub const fn is_pack_full(&self, kind: AmmoPackKind) -> bool {
@@ -300,6 +409,7 @@ impl AmmoStock {
 pub struct WorldConfig {
     pub width: f32,
     pub height: f32,
+    pub has_safe_zone: bool,
     pub safe_zone_x: f32,
     pub safe_zone_y: f32,
     pub safe_zone_width: f32,
@@ -337,6 +447,7 @@ impl Default for WorldConfig {
         Self {
             width: WORLD_BOUNDS.max_x,
             height: WORLD_BOUNDS.max_y,
+            has_safe_zone: true,
             safe_zone_x: BASE_SAFE_ZONE.x,
             safe_zone_y: BASE_SAFE_ZONE.y,
             safe_zone_width: BASE_SAFE_ZONE.width,
@@ -385,6 +496,22 @@ impl WorldConfig {
             self.safe_zone_width,
             self.safe_zone_height,
         )
+    }
+
+    /// Returns `Some(Rect)` only when the active sector has a Base Safe Zone.
+    #[must_use]
+    pub const fn active_safe_zone(&self) -> Option<Rect> {
+        if self.has_safe_zone {
+            Some(self.safe_zone_rect())
+        } else {
+            None
+        }
+    }
+
+    /// Returns `true` when the active sector has a Base Safe Zone and `pos` is inside it.
+    #[must_use]
+    pub fn is_in_safe_zone(&self, pos: Position) -> bool {
+        self.has_safe_zone && self.safe_zone_rect().contains(pos)
     }
 }
 
@@ -439,6 +566,21 @@ impl NextAlienId {
 #[reflect(Resource)]
 pub struct PendingAlienRespawns {
     pub timers: Vec<f32>,
+}
+
+/// Queue of pending Bonus Box respawn countdown timers (seconds).
+#[derive(Resource, Debug, Default, Clone, Reflect)]
+#[reflect(Resource)]
+pub struct PendingBonusBoxRespawns {
+    pub timers: Vec<f32>,
+}
+
+/// Currently active sector in the 3-sector connected universe.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq, Reflect)]
+#[reflect(Resource)]
+pub struct ActiveSector {
+    #[reflect(ignore)]
+    pub current: SectorId,
 }
 
 /// Counts how many simulation `FixedUpdate` ticks have elapsed.

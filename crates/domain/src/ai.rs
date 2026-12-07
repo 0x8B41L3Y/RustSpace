@@ -2,7 +2,7 @@
 //! tangential orbit/strafing for Skirmisher & Sniper, and shooting checks.
 
 use crate::math::{calculate_angle, distance, normalize_vector};
-use crate::models::{AlienBehavior, Position, Rect, Velocity};
+use crate::models::{AlienBehavior, AlienType, Position, Rect, Velocity};
 
 /// High-level AI evaluation output.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -165,6 +165,69 @@ pub fn angle_to_player(alien_pos: Position, player_pos: Position) -> f32 {
     calculate_angle(alien_pos, player_pos)
 }
 
+/// Candidate ally evaluated by an `AegisWeaver` for shield tether regeneration.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShieldHealCandidate {
+    pub id: u64,
+    pub alien_type: AlienType,
+    pub position: Position,
+    pub shield_current: f32,
+    pub shield_max: f32,
+}
+
+/// Selects the best allied alien within `max_range` (`360px`) that is missing shield.
+///
+/// Prioritizes high-value heavy allies (`Juggernaut` / `HiveCarrier`), then lowest
+/// remaining shield ratio, then closest distance.
+#[must_use]
+pub fn find_best_shield_heal_target(
+    weaver_id: u64,
+    weaver_pos: Position,
+    max_range: f32,
+    candidates: &[ShieldHealCandidate],
+) -> Option<u64> {
+    candidates
+        .iter()
+        .filter(|c| {
+            c.id != weaver_id
+                && c.shield_max > 0.0
+                && c.shield_current < c.shield_max
+                && distance(weaver_pos, c.position) <= max_range
+        })
+        .min_by(|a, b| {
+            let a_priority = u8::from(!matches!(
+                a.alien_type,
+                AlienType::Juggernaut | AlienType::HiveCarrier
+            ));
+            let b_priority = u8::from(!matches!(
+                b.alien_type,
+                AlienType::Juggernaut | AlienType::HiveCarrier
+            ));
+            let a_ratio = (a.shield_current / a.shield_max).clamp(0.0, 1.0);
+            let b_ratio = (b.shield_current / b.shield_max).clamp(0.0, 1.0);
+            let a_dist = distance(weaver_pos, a.position);
+            let b_dist = distance(weaver_pos, b.position);
+
+            a_priority
+                .cmp(&b_priority)
+                .then_with(|| a_ratio.total_cmp(&b_ratio))
+                .then_with(|| a_dist.total_cmp(&b_dist))
+        })
+        .map(|c| c.id)
+}
+
+/// Returns `true` if an armed `ProximityMine` (`arm_timer <= 0.0`) is within `trigger_radius`
+/// of the player.
+#[must_use]
+pub fn calculate_mine_trigger(
+    mine_pos: Position,
+    player_pos: Position,
+    arm_timer: f32,
+    trigger_radius: f32,
+) -> bool {
+    arm_timer <= 0.0 && distance(mine_pos, player_pos) <= trigger_radius
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,5 +282,56 @@ mod tests {
             calculate_strafe_velocity(Position::new(600.0, 0.0), player, 320.0, 3.0, 1.0, 20.0);
         assert!(approximately(close_in.speed(), 3.0, 1e-4));
         assert!(close_in.dx < 0.0);
+    }
+
+    #[test]
+    fn shield_heal_target_prefers_injured_heavy_allies_within_range() {
+        let weaver_pos = Position::new(500.0, 500.0);
+        let candidates = [
+            ShieldHealCandidate {
+                id: 1,
+                alien_type: AlienType::AegisWeaver,
+                position: weaver_pos,
+                shield_current: 1_000.0,
+                shield_max: 9_000.0,
+            },
+            ShieldHealCandidate {
+                id: 2,
+                alien_type: AlienType::Swarmer,
+                position: Position::new(550.0, 500.0),
+                shield_current: 500.0,
+                shield_max: 3_000.0,
+            },
+            ShieldHealCandidate {
+                id: 3,
+                alien_type: AlienType::Juggernaut,
+                position: Position::new(720.0, 500.0),
+                shield_current: 12_000.0,
+                shield_max: 20_000.0,
+            },
+            ShieldHealCandidate {
+                id: 4,
+                alien_type: AlienType::HiveCarrier,
+                position: Position::new(950.0, 500.0), // outside 360px
+                shield_current: 2_000.0,
+                shield_max: 16_000.0,
+            },
+        ];
+
+        assert_eq!(
+            find_best_shield_heal_target(1, weaver_pos, 360.0, &candidates),
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn mine_trigger_requires_armed_timer_and_player_within_radius() {
+        let mine = Position::new(200.0, 200.0);
+        let near = Position::new(250.0, 200.0); // 50px <= 65px
+        let far = Position::new(300.0, 200.0); // 100px > 65px
+
+        assert!(!calculate_mine_trigger(mine, near, 0.5, 65.0));
+        assert!(calculate_mine_trigger(mine, near, 0.0, 65.0));
+        assert!(!calculate_mine_trigger(mine, far, 0.0, 65.0));
     }
 }

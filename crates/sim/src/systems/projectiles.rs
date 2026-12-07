@@ -5,8 +5,7 @@ use std::f32::consts::FRAC_PI_2;
 use bevy::prelude::*;
 use domain::combat::{check_circle_hit, distribute_damage, is_destroyed};
 use domain::config::{
-    ALIEN_HIT_RADIUS, LASER_HIT_RADIUS, PLAYER_HIT_RADIUS, SHIELD_DAMAGE_RATIO,
-    THORNS_RETALIATION_RANGE,
+    LASER_HIT_RADIUS, SHIELD_DAMAGE_RATIO, THORNS_RETALIATION_RANGE, alien_hit_radius,
 };
 use domain::math::distance;
 use domain::models::LaserAmmoType;
@@ -74,7 +73,6 @@ pub fn step_projectiles_system(
     let dt = time.delta_secs();
     let now_secs = time.elapsed_secs_f64();
     let bounds = config.world_bounds();
-    let safe_zone = config.safe_zone_rect();
 
     for (proj_entity, mut proj_pos, mut proj) in &mut proj_q {
         let step = proj.speed * dt;
@@ -86,7 +84,7 @@ pub fn step_projectiles_system(
         let mut hit_player = false;
 
         if proj.owner_is_player {
-            for (alien_entity, _, alien_pos, health, _, _) in &alien_q {
+            for (alien_entity, alien, alien_pos, health, _, _) in &alien_q {
                 if is_destroyed(health.current) {
                     continue;
                 }
@@ -94,7 +92,7 @@ pub fn step_projectiles_system(
                     from_bevy_vec2(proj_pos.0),
                     LASER_HIT_RADIUS,
                     from_bevy_vec2(alien_pos.0),
-                    ALIEN_HIT_RADIUS,
+                    alien_hit_radius(alien.alien_type),
                 ) {
                     hit_alien = Some(alien_entity);
                     break;
@@ -158,10 +156,10 @@ pub fn step_projectiles_system(
                 from_bevy_vec2(proj_pos.0),
                 LASER_HIT_RADIUS,
                 from_bevy_vec2(player_pos.0),
-                PLAYER_HIT_RADIUS,
+                loadout.hit_radius(),
             )
         {
-            let in_safe_zone = safe_zone.contains(from_bevy_vec2(player_pos.0));
+            let in_safe_zone = config.is_in_safe_zone(from_bevy_vec2(player_pos.0));
             if !dash.is_dashing() && !in_safe_zone {
                 let had_shield = shield.current > 0.0;
                 let dmg = distribute_damage(
@@ -314,7 +312,7 @@ pub fn step_homing_rockets_system(
                 from_bevy_vec2(pos.0),
                 rocket.impact_radius,
                 from_bevy_vec2(alien_pos.0),
-                ALIEN_HIT_RADIUS,
+                alien_hit_radius(alien.alien_type),
             ) {
                 let dmg = distribute_damage(
                     rocket.damage,

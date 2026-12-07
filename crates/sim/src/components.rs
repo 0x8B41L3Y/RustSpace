@@ -1,7 +1,9 @@
 //! Reflected ECS components for the headless Spacegame simulation.
 
 use bevy::prelude::*;
+use domain::loot::{LootKind, LootReward};
 use domain::models::{AlienBehavior, AlienType, LaserAmmoType};
+use domain::sector::SectorId;
 use domain::status_effects::ActiveStatusEffect;
 
 /// Marker component for the player ship entity.
@@ -160,4 +162,85 @@ pub struct SniperTelegraph {
 pub struct AlienWander {
     pub heading: f32,
     pub retarget_timer: f32,
+}
+
+/// Interactive Jump Gate connecting the active sector to a destination sector.
+#[derive(Component, Debug, Clone, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct JumpGate {
+    #[reflect(ignore)]
+    pub destination: SectorId,
+    pub arrival_pos: Vec2,
+    pub radius: f32,
+    pub label: String,
+}
+
+/// Collectible world-space Bonus Box or physical Enemy Cargo Drop pulled by the tractor beam.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct LootPickup {
+    #[reflect(ignore)]
+    pub kind: LootKind,
+    #[reflect(ignore)]
+    pub reward: LootReward,
+    pub lifetime_secs: f32,
+    pub is_being_pulled: bool,
+}
+
+/// Active shield-regeneration tether attached to an `AegisWeaver` while healing an ally.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct ShieldTether {
+    pub target_entity: Entity,
+    pub target_pos: Vec2,
+}
+
+/// Drone bay spawner state on a `HiveCarrier`.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct CarrierSpawner {
+    pub cooldown: f32,
+    pub active_mites: u8,
+}
+
+/// Tracks the parent `HiveCarrier` entity that deployed a `Mite` drone.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Reflect)]
+#[reflect(Component)]
+pub struct MiteOwner(pub Entity);
+
+/// Remaining cooldown (seconds) before a `Sapper` drops another `ProximityMine`.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct MineLayerCooldown(pub f32);
+
+/// Armed proximity mine deployed by a kiting `Sapper`.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct ProximityMine {
+    pub arm_timer: f32,
+    pub lifetime: f32,
+    pub trigger_radius: f32,
+    pub blast_radius: f32,
+    pub damage: f32,
+}
+
+/// Category of neutral ambient ship cruising in Frontier Bay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Reflect)]
+pub enum AmbientShipKind {
+    #[default]
+    CargoFreighter,
+    BasePatrolDrone,
+}
+
+/// Neutral ambient ship (untargetable, non-hostile) adding life to Frontier Bay.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct AmbientShip {
+    pub kind: AmbientShipKind,
+    pub waypoint_a: Vec2,
+    pub waypoint_b: Vec2,
+    pub heading_to_b: bool,
+    pub orbit_angle: f32,
+    pub speed: f32,
+    pub heading: f32,
 }
