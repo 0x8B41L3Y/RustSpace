@@ -10,7 +10,7 @@ use domain::save::SaveData;
 use domain::sector::{SectorId, sector_definition};
 
 use crate::components::{
-    AbilityCooldowns, Alien, AmbientShip, BaseSafeZone, DashState, FireCooldown, Health,
+    AbilityCooldowns, Alien, AmbientShip, BaseSafeZone, Combatant, DashState, FireCooldown, Health,
     HomingRocket, JumpGate, LaserProjectile, LastHitTime, LootPickup, Player, Position2D,
     ProximityMine, Shield,
 };
@@ -110,6 +110,7 @@ type PlayerRestoreQuery<'w, 's> = Query<
         &'static mut Transform,
         &'static mut Health,
         &'static mut Shield,
+        &'static mut Combatant,
         &'static mut DashState,
         &'static mut LastHitTime,
         &'static mut FireCooldown,
@@ -182,6 +183,7 @@ pub fn save_load_system(
             mut transform,
             mut hp,
             mut shield,
+            mut combatant,
             mut dash,
             mut last_hit,
             mut fire_cd,
@@ -195,6 +197,7 @@ pub fn save_load_system(
             hp.current = max_hp;
             shield.max = max_shield;
             shield.current = max_shield;
+            combatant.hit_radius = loadout.hit_radius();
             *dash = DashState::default();
             last_hit.0 = -100.0;
             fire_cd.0 = 0.0;
@@ -295,6 +298,7 @@ pub fn save_load_system(
         mut transform,
         mut hp,
         mut shield,
+        mut combatant,
         mut dash,
         mut last_hit,
         mut fire_cd,
@@ -308,6 +312,7 @@ pub fn save_load_system(
         hp.current = data.player_hp.clamp(0.0, new_max_hp);
         shield.max = new_max_shield;
         shield.current = data.player_shield.clamp(0.0, new_max_shield);
+        combatant.hit_radius = loadout.hit_radius();
         *dash = DashState::default();
         last_hit.0 = -100.0;
         fire_cd.0 = 0.0;

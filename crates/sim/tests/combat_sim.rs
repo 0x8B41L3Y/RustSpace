@@ -9,11 +9,12 @@ use std::time::Duration;
 use bevy::ecs::schedule::{LogLevel, ScheduleBuildSettings, SingleThreadedExecutor};
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
-use domain::models::{AlienBehavior, AlienType, LaserAmmoType, WeaponArchetype};
+use domain::config::alien_hit_radius;
+use domain::models::{AlienBehavior, AlienType, Faction, LaserAmmoType, WeaponArchetype};
 use sim::{
-    Alien, AlienWander, AmmoStock, DashState, FireCooldown, Health, HomingRocket, LaserProjectile,
-    LastHitTime, Player, PlayerDestroyedMessage, PlayerInput, PlayerProgression, Position2D,
-    SIM_FIXED_HZ, Shield, SimPlugin, SniperTelegraph, StatusEffects, WorldConfig,
+    Alien, AlienWander, AmmoStock, Combatant, DashState, FireCooldown, Health, HomingRocket,
+    LaserProjectile, LastHitTime, Player, PlayerDestroyedMessage, PlayerInput, PlayerProgression,
+    Position2D, SIM_FIXED_HZ, Shield, SimPlugin, SniperTelegraph, StatusEffects, WorldConfig,
 };
 
 fn build_headless_sim_app(shuffle_seed: u64) -> App {
@@ -77,6 +78,11 @@ fn spawn_test_alien(
                 behavior: AlienBehavior::Wandering,
                 orbit_direction: 1.0,
                 heading: 0.0,
+            },
+            Combatant {
+                faction: Faction::Enemy,
+                hit_radius: alien_hit_radius(alien_type),
+                is_targetable: true,
             },
             Position2D(pos),
             Transform::from_xyz(pos.x, pos.y, 5.0),
@@ -246,7 +252,7 @@ fn test_headless_bot_dogfight_kills_alien() {
 
         if !saw_projectile {
             let mut pq = app.world_mut().query::<&LaserProjectile>();
-            if pq.iter(app.world()).any(|p| p.owner_is_player) {
+            if pq.iter(app.world()).any(|p| p.faction == Faction::Player) {
                 saw_projectile = true;
             }
         }
@@ -607,7 +613,9 @@ fn test_weapon_archetypes_flak_railgun_mortar() {
         step_fixed_ticks(&mut app, 1);
         let bolts = {
             let mut pq = app.world_mut().query::<&LaserProjectile>();
-            pq.iter(app.world()).filter(|p| p.owner_is_player).count()
+            pq.iter(app.world())
+                .filter(|p| p.faction == Faction::Player)
+                .count()
         };
         assert_eq!(bolts, 5, "Flak must spawn 5 bolts per shot");
     }

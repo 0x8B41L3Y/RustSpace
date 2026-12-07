@@ -1,5 +1,6 @@
 //! Combat damage application, alien destruction rewards, and player death/respawn handling.
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use domain::combat::{
     calculate_reward_healing, calculate_shield_drain, distribute_damage, is_destroyed,
@@ -7,121 +8,293 @@ use domain::combat::{
 use domain::config::{
     BASE_SAFE_ZONE, CHAIN_LIGHTNING_DAMAGE_FALLOFF, CHAIN_LIGHTNING_MAX_JUMPS,
     CHAIN_LIGHTNING_RADIUS, KILL_REWARD_HP_GAIN, KILL_REWARD_SHIELD_GAIN, SHIELD_DAMAGE_RATIO,
-    alien_stats, laser_ammo_stats,
+    THORNS_RETALIATION_RANGE, alien_stats, laser_ammo_stats,
 };
 use domain::loot::{LootKind, roll_enemy_cargo_drop};
-use domain::models::{AlienType, LaserAmmoType};
+use domain::math::distance;
+use domain::models::{AlienType, Faction, LaserAmmoType};
 use domain::sector::{SectorId, sector_definition};
 use domain::status_effects::{
     ChainLightningCandidate, apply_ammo_status_effect, find_chain_lightning_targets,
 };
 
 use crate::components::{
-    Alien, AmbientShip, BaseSafeZone, CarrierSpawner, DashState, Health, HomingRocket, JumpGate,
-    LaserProjectile, LastHitTime, LootPickup, MiteOwner, Player, Position2D, ProximityMine, Shield,
-    SniperTelegraph, StatusEffects,
+    Alien, AmbientShip, BaseSafeZone, CarrierSpawner, Combatant, DashState, Health, HomingRocket,
+    JumpGate, LaserProjectile, LastHitTime, LootPickup, MiteOwner, Player, Position2D,
+    ProximityMine, Shield, SniperTelegraph, StatusEffects,
 };
 use crate::messages::{
     AlienDestroyedMessage, AlienHitMessage, ChainLightningMessage, PlayerDestroyedMessage,
-    SectorChangedMessage, ShieldDrainMessage,
+    PlayerHitMessage, SectorChangedMessage, ShieldDrainMessage, ThornsArcMessage,
 };
 use crate::resources::{
     ActiveSector, NextAlienId, PendingAlienRespawns, PendingBonusBoxRespawns, PlayerProgression,
-    SimRng, WorldConfig,
+    SimRng, SpatialIndex, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::sectors::{CARGO_DROP_LIFETIME_SECS, populate_sector_entities};
 
-/// Applies direct hit damage + elemental effects (Cryo, Acid, Arc Chain Lightning, SAB drain) to an alien.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub(super) fn apply_player_hit_to_alien(
+/// Unified query over all combatant entities for multi-faction hit resolution.
+pub type CombatantHitQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static Combatant,
+        &'static Position2D,
+        &'static mut Health,
+        &'static mut Shield,
+        Option<&'static mut StatusEffects>,
+        Option<&'static mut LastHitTime>,
+        Option<&'static DashState>,
+        Option<&'static Alien>,
+        Option<&'static Player>,
+    ),
+    (
+        Without<LaserProjectile>,
+        Without<HomingRocket>,
+        Without<ProximityMine>,
+    ),
+>;
+
+/// Grouped message writers emitted during unified combat hit resolution.
+#[derive(SystemParam)]
+pub struct CombatHitMessages<'w> {
+    pub alien_hit: MessageWriter<'w, AlienHitMessage>,
+    pub player_hit: MessageWriter<'w, PlayerHitMessage>,
+    pub chain: MessageWriter<'w, ChainLightningMessage>,
+    pub drain: MessageWriter<'w, ShieldDrainMessage>,
+    pub thorns: MessageWriter<'w, ThornsArcMessage>,
+}
+
+/// Applies direct hit damage, elemental effects (`Cryo`, `Acid`, `Arc` Chain Lightning, `SAB`
+/// shield drain), and Reactive Shield Thorns retaliation from any attacker faction against any
+/// hostile [`Combatant`] target.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_combat_hit(
+    attacker_faction: Faction,
+    owner_entity: Option<Entity>,
     target_entity: Entity,
     damage: f32,
     ammo_type: LaserAmmoType,
-    player_pos: Vec2,
-    player_shield: &mut Shield,
-    alien_q: &mut Query<
-        (
-            Entity,
-            &Alien,
-            &Position2D,
-            &mut Health,
-            &mut Shield,
-            &mut StatusEffects,
-        ),
-        (
-            Without<LaserProjectile>,
-            Without<HomingRocket>,
-            Without<Player>,
-        ),
-    >,
-    alien_hit_messages: &mut MessageWriter<AlienHitMessage>,
-    chain_messages: &mut MessageWriter<ChainLightningMessage>,
-    drain_messages: &mut MessageWriter<ShieldDrainMessage>,
+    now_secs: f64,
+    config: &WorldConfig,
+    player_thorns_ratio: f32,
+    spatial_index: &SpatialIndex,
+    combatants_q: &mut CombatantHitQuery,
+    msgs: &mut CombatHitMessages,
 ) {
+    let (target_pos, target_faction, is_player, alien_id_opt, had_shield) = {
+        let Ok((_, combatant, pos, health, shield, _, _, dash, alien, player)) =
+            combatants_q.get(target_entity)
+        else {
+            return;
+        };
+        if !combatant.is_targetable
+            || is_destroyed(health.current)
+            || !attacker_faction.is_hostile_to(combatant.faction)
+        {
+            return;
+        }
+        if dash.is_some_and(DashState::is_dashing) {
+            return;
+        }
+        if combatant.faction == Faction::Player && config.is_in_safe_zone(from_bevy_vec2(pos.0)) {
+            return;
+        }
+        (
+            pos.0,
+            combatant.faction,
+            player.is_some(),
+            alien.map(|a| a.id),
+            shield.current > 0.0,
+        )
+    };
+
     let ammo_stats = laser_ammo_stats(ammo_type);
 
-    // Snapshot alien positions for Arc Chain Lightning before mutating target
-    let chain_candidates: Vec<(Entity, u64, Vec2)> = if ammo_type == LaserAmmoType::Arc {
-        alien_q
-            .iter()
-            .filter(|(_, _, _, hp, _, _)| !is_destroyed(hp.current))
-            .map(|(e, a, p, _, _, _)| (e, a.id, p.0))
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    let Ok((entity, alien, pos, mut health, mut shield, mut status)) =
-        alien_q.get_mut(target_entity)
-    else {
-        return;
-    };
-    if is_destroyed(health.current) {
-        return;
+    // Gather Arc (X4) Chain Lightning candidates via SpatialIndex before mutating target
+    let mut chain_candidates: Vec<(Entity, u64, Vec2)> = Vec::new();
+    if ammo_type == LaserAmmoType::Arc {
+        let mut nearby = Vec::with_capacity(16);
+        spatial_index.query_radius(target_pos, CHAIN_LIGHTNING_RADIUS, &mut nearby);
+        for cand_entity in nearby {
+            if cand_entity == target_entity {
+                continue;
+            }
+            if let Ok((_, cand_c, cand_pos, cand_hp, _, _, _, _, _, _)) =
+                combatants_q.get(cand_entity)
+                && cand_c.is_targetable
+                && !is_destroyed(cand_hp.current)
+                && attacker_faction.is_hostile_to(cand_c.faction)
+                && !(cand_c.faction == Faction::Player
+                    && config.is_in_safe_zone(from_bevy_vec2(cand_pos.0)))
+            {
+                chain_candidates.push((cand_entity, cand_entity.to_bits(), cand_pos.0));
+            }
+        }
     }
 
-    let target_pos = pos.0;
-    let target_id = alien.id;
-
-    let (shield_damage, hp_damage) = if ammo_stats.shield_drain {
-        let drain = calculate_shield_drain(
-            shield.current,
-            player_shield.current,
-            player_shield.max,
-            damage,
-        );
-        shield.current = drain.remaining_target_shield;
-        player_shield.current = drain.new_player_shield;
-        if drain.drained_amount > 0.0 {
-            drain_messages.write(ShieldDrainMessage {
-                from: target_pos,
-                to: player_pos,
-                amount: drain.drained_amount,
-            });
-        }
-        (drain.drained_amount, 0.0)
+    // Read owner shield state before mutating target when applying SAB (X5) shield drain
+    let owner_shield_info = if ammo_stats.shield_drain {
+        owner_entity.and_then(|owner| {
+            if owner == target_entity {
+                return None;
+            }
+            combatants_q
+                .get(owner)
+                .ok()
+                .filter(|(_, _, _, hp, ..)| !is_destroyed(hp.current))
+                .map(|(_, _, pos, _, sh, ..)| (owner, pos.0, sh.current, sh.max))
+        })
     } else {
-        let dmg = distribute_damage(damage, shield.current, health.current, SHIELD_DAMAGE_RATIO);
-        shield.current = dmg.remaining_shield;
-        health.current = dmg.remaining_hp;
-        (dmg.shield_damage, dmg.hp_damage)
+        None
     };
 
-    apply_ammo_status_effect(&mut status.active, ammo_type);
+    let mut owner_new_shield: Option<(Entity, f32, Vec2, f32)> = None;
 
-    alien_hit_messages.write(AlienHitMessage {
-        alien_entity: entity,
-        alien_id: target_id,
-        position: target_pos,
-        damage: shield_damage + hp_damage,
-        shield_damage,
-        hp_damage,
-        ammo_type,
-    });
+    let (shield_damage, hp_damage) = {
+        let Ok((_, _, _, mut health, mut shield, mut status, mut last_hit, _, _, _)) =
+            combatants_q.get_mut(target_entity)
+        else {
+            return;
+        };
 
-    // Arc (X4) Chain Lightning jumps to up to 2 nearby aliens within 300px for 50% damage
+        let result = if ammo_stats.shield_drain {
+            let (owner_cur, owner_max) =
+                owner_shield_info.map_or((0.0, 0.0), |(_, _, cur, max)| (cur, max));
+            let drain = calculate_shield_drain(shield.current, owner_cur, owner_max, damage);
+            shield.current = drain.remaining_target_shield;
+            if let Some((owner, owner_pos, _, _)) = owner_shield_info {
+                owner_new_shield = Some((
+                    owner,
+                    drain.new_player_shield,
+                    owner_pos,
+                    drain.drained_amount,
+                ));
+            }
+            (drain.drained_amount, 0.0)
+        } else {
+            let dmg =
+                distribute_damage(damage, shield.current, health.current, SHIELD_DAMAGE_RATIO);
+            shield.current = dmg.remaining_shield;
+            health.current = dmg.remaining_hp;
+            (dmg.shield_damage, dmg.hp_damage)
+        };
+
+        if let Some(ref mut last) = last_hit {
+            last.0 = now_secs;
+        }
+        if let Some(ref mut st) = status {
+            apply_ammo_status_effect(&mut st.active, ammo_type);
+        }
+
+        result
+    };
+
+    // Credit drained shield back to live owner entity
+    if let Some((owner, new_shield, owner_pos, drained_amount)) = owner_new_shield {
+        if let Ok((_, _, _, _, mut owner_sh, ..)) = combatants_q.get_mut(owner) {
+            owner_sh.current = new_shield;
+        }
+        if drained_amount > 0.0 {
+            msgs.drain.write(ShieldDrainMessage {
+                from: target_pos,
+                to: owner_pos,
+                amount: drained_amount,
+            });
+        }
+    }
+
+    if is_player {
+        msgs.player_hit.write(PlayerHitMessage {
+            position: target_pos,
+            damage: if ammo_stats.shield_drain {
+                shield_damage + hp_damage
+            } else {
+                damage
+            },
+            shield_damage,
+            hp_damage,
+        });
+    }
+
+    if let Some(alien_id) = alien_id_opt {
+        msgs.alien_hit.write(AlienHitMessage {
+            alien_entity: target_entity,
+            alien_id,
+            position: target_pos,
+            damage: shield_damage + hp_damage,
+            shield_damage,
+            hp_damage,
+            ammo_type,
+        });
+    }
+
+    // Reactive Shield Thorns retaliation against nearest live hostile within 600px when player is hit
+    if is_player && had_shield && player_thorns_ratio > 0.0 {
+        let mut nearby = Vec::with_capacity(16);
+        spatial_index.query_radius(target_pos, THORNS_RETALIATION_RANGE, &mut nearby);
+        let nearest = nearby
+            .into_iter()
+            .filter_map(|cand_entity| {
+                let (_, cand_c, cand_pos, cand_hp, ..) = combatants_q.get(cand_entity).ok()?;
+                if !cand_c.is_targetable
+                    || is_destroyed(cand_hp.current)
+                    || !target_faction.is_hostile_to(cand_c.faction)
+                {
+                    return None;
+                }
+                let dist = distance(from_bevy_vec2(target_pos), from_bevy_vec2(cand_pos.0));
+                if dist <= THORNS_RETALIATION_RANGE {
+                    Some((cand_entity, cand_pos.0.distance_squared(target_pos)))
+                } else {
+                    None
+                }
+            })
+            .min_by(|(_, da), (_, db)| da.total_cmp(db))
+            .map(|(e, _)| e);
+
+        if let Some(thorns_target) = nearest
+            && let Ok((te, _, tpos, mut thp, mut tsh, _, mut tlast, _, talien, tplayer)) =
+                combatants_q.get_mut(thorns_target)
+        {
+            let thorns_dmg = damage * player_thorns_ratio;
+            let tdmg = distribute_damage(thorns_dmg, tsh.current, thp.current, SHIELD_DAMAGE_RATIO);
+            tsh.current = tdmg.remaining_shield;
+            thp.current = tdmg.remaining_hp;
+            if let Some(ref mut last) = tlast {
+                last.0 = now_secs;
+            }
+
+            msgs.thorns.write(ThornsArcMessage {
+                from: target_pos,
+                to: tpos.0,
+            });
+            if let Some(alien) = talien {
+                msgs.alien_hit.write(AlienHitMessage {
+                    alien_entity: te,
+                    alien_id: alien.id,
+                    position: tpos.0,
+                    damage: tdmg.shield_damage + tdmg.hp_damage,
+                    shield_damage: tdmg.shield_damage,
+                    hp_damage: tdmg.hp_damage,
+                    ammo_type: LaserAmmoType::Arc,
+                });
+            }
+            if tplayer.is_some() {
+                msgs.player_hit.write(PlayerHitMessage {
+                    position: tpos.0,
+                    damage: thorns_dmg,
+                    shield_damage: tdmg.shield_damage,
+                    hp_damage: tdmg.hp_damage,
+                });
+            }
+        }
+    }
+
+    // Arc (X4) Chain Lightning jumps to up to 2 nearby hostiles within 300px for 50% damage
     if ammo_type == LaserAmmoType::Arc && !chain_candidates.is_empty() {
         let domain_candidates: Vec<ChainLightningCandidate> = chain_candidates
             .iter()
@@ -132,7 +305,7 @@ pub(super) fn apply_player_hit_to_alien(
             .collect();
 
         let jumped_ids = find_chain_lightning_targets(
-            target_id,
+            target_entity.to_bits(),
             from_bevy_vec2(target_pos),
             &domain_candidates,
             CHAIN_LIGHTNING_MAX_JUMPS,
@@ -145,27 +318,41 @@ pub(super) fn apply_player_hit_to_alien(
         for jump_id in jumped_ids {
             if let Some(&(jump_entity, _, jump_pos)) =
                 chain_candidates.iter().find(|&&(_, id, _)| id == jump_id)
-                && let Ok((je, ja, jp, mut jhp, mut jsh, _)) = alien_q.get_mut(jump_entity)
+                && let Ok((je, _, jp, mut jhp, mut jsh, _, mut jlast, _, jalien, jplayer)) =
+                    combatants_q.get_mut(jump_entity)
                 && !is_destroyed(jhp.current)
             {
                 let dmg =
                     distribute_damage(chain_damage, jsh.current, jhp.current, SHIELD_DAMAGE_RATIO);
                 jsh.current = dmg.remaining_shield;
                 jhp.current = dmg.remaining_hp;
+                if let Some(ref mut last) = jlast {
+                    last.0 = now_secs;
+                }
 
-                chain_messages.write(ChainLightningMessage {
+                msgs.chain.write(ChainLightningMessage {
                     from: prev_pos,
                     to: jump_pos,
                 });
-                alien_hit_messages.write(AlienHitMessage {
-                    alien_entity: je,
-                    alien_id: ja.id,
-                    position: jp.0,
-                    damage: dmg.shield_damage + dmg.hp_damage,
-                    shield_damage: dmg.shield_damage,
-                    hp_damage: dmg.hp_damage,
-                    ammo_type,
-                });
+                if let Some(alien) = jalien {
+                    msgs.alien_hit.write(AlienHitMessage {
+                        alien_entity: je,
+                        alien_id: alien.id,
+                        position: jp.0,
+                        damage: dmg.shield_damage + dmg.hp_damage,
+                        shield_damage: dmg.shield_damage,
+                        hp_damage: dmg.hp_damage,
+                        ammo_type,
+                    });
+                }
+                if jplayer.is_some() {
+                    msgs.player_hit.write(PlayerHitMessage {
+                        position: jp.0,
+                        damage: chain_damage,
+                        shield_damage: dmg.shield_damage,
+                        hp_damage: dmg.hp_damage,
+                    });
+                }
                 prev_pos = jump_pos;
             }
         }

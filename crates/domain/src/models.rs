@@ -309,10 +309,67 @@ pub struct AlienStats {
     pub scrap_reward: u32,
 }
 
+/// World bounds and faction affiliation for unified multi-faction combat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum Faction {
+    Player,
+    Enemy,
+    #[default]
+    Neutral,
+}
+
+impl Faction {
+    /// Returns `true` when `self` and `other` are actively hostile (`Player` <-> `Enemy`).
+    /// `Neutral` is never hostile to any faction.
+    #[must_use]
+    pub const fn is_hostile_to(self, other: Faction) -> bool {
+        matches!(
+            (self, other),
+            (Faction::Player, Faction::Enemy) | (Faction::Enemy, Faction::Player)
+        )
+    }
+
+    /// Returns `true` when `self` and `other` belong to the same non-neutral faction.
+    #[must_use]
+    pub const fn is_allied_with(self, other: Faction) -> bool {
+        !matches!(self, Faction::Neutral)
+            && matches!(
+                (self, other),
+                (Faction::Player, Faction::Player) | (Faction::Enemy, Faction::Enemy)
+            )
+    }
+}
+
 /// Alien AI high-level state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum AlienBehavior {
     Chasing,
     #[default]
     Wandering,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn faction_hostility_and_alliance_rules() {
+        assert!(Faction::Player.is_hostile_to(Faction::Enemy));
+        assert!(Faction::Enemy.is_hostile_to(Faction::Player));
+        assert!(!Faction::Player.is_hostile_to(Faction::Player));
+        assert!(!Faction::Enemy.is_hostile_to(Faction::Enemy));
+        assert!(!Faction::Neutral.is_hostile_to(Faction::Player));
+        assert!(!Faction::Neutral.is_hostile_to(Faction::Enemy));
+        assert!(!Faction::Neutral.is_hostile_to(Faction::Neutral));
+        assert!(!Faction::Player.is_hostile_to(Faction::Neutral));
+        assert!(!Faction::Enemy.is_hostile_to(Faction::Neutral));
+
+        assert!(Faction::Player.is_allied_with(Faction::Player));
+        assert!(Faction::Enemy.is_allied_with(Faction::Enemy));
+        assert!(!Faction::Player.is_allied_with(Faction::Enemy));
+        assert!(!Faction::Enemy.is_allied_with(Faction::Player));
+        assert!(!Faction::Neutral.is_allied_with(Faction::Neutral));
+        assert!(!Faction::Neutral.is_allied_with(Faction::Player));
+        assert!(!Faction::Player.is_allied_with(Faction::Neutral));
+    }
 }

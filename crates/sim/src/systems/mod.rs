@@ -28,16 +28,22 @@ pub use weapons::player_weapons_and_abilities_system;
 use std::f32::consts::TAU;
 
 use bevy::prelude::*;
-use domain::config::{PLAYER_MAX_HP, PLAYER_MAX_SHIELD, PLAYER_SPAWN_POSITION, alien_stats};
-use domain::models::{AlienBehavior, AlienType};
+use domain::combat::is_destroyed;
+use domain::config::{
+    PLAYER_MAX_HP, PLAYER_MAX_SHIELD, PLAYER_SPAWN_POSITION, alien_hit_radius, alien_stats,
+};
+use domain::models::{AlienBehavior, AlienType, Faction};
 use domain::spawn::{generate_random_position, validate_spawn_position};
 
 use crate::components::{
-    AbilityCooldowns, AimState, Alien, AlienWander, AmbientShip, CarrierSpawner, DashState,
-    FireCooldown, Health, LastHitTime, MineLayerCooldown, Player, Position2D, Shield,
+    AbilityCooldowns, AimState, Alien, AlienWander, AmbientShip, CarrierSpawner, Combatant,
+    DashState, FireCooldown, Health, LastHitTime, MineLayerCooldown, Player, Position2D, Shield,
     StatusEffects,
 };
-use crate::resources::{ActiveSector, NextAlienId, SimPaused, SimRng, SimTickCounter, WorldConfig};
+use crate::resources::{
+    ActiveSector, NextAlienId, PlayerLoadout, SimPaused, SimRng, SimTickCounter, SpatialIndex,
+    WorldConfig,
+};
 use crate::to_bevy_vec2;
 
 /// Ordered simulation phases executed inside `FixedUpdate` (60 Hz).
@@ -65,10 +71,25 @@ pub fn increment_sim_tick(mut counter: ResMut<SimTickCounter>) {
     counter.ticks += 1;
 }
 
+/// Rebuilds the 2D uniform [`SpatialIndex`] once per `FixedUpdate` tick with all live,
+/// targetable [`Combatant`] entities.
+pub fn rebuild_spatial_index_system(
+    mut index: ResMut<SpatialIndex>,
+    combatants_q: Query<(Entity, &Combatant, &Position2D, &Health)>,
+) {
+    index.clear();
+    for (entity, combatant, pos, health) in &combatants_q {
+        if combatant.is_targetable && !is_destroyed(health.current) {
+            index.insert(entity, pos.0, combatant.hit_radius);
+        }
+    }
+}
+
 /// Spawns the Player ship and populates the initial sector (`FrontierBay`) at `Startup`.
 pub fn spawn_initial_world(
     mut commands: Commands,
     active_sector: Res<ActiveSector>,
+    loadout: Res<PlayerLoadout>,
     mut config: ResMut<WorldConfig>,
     mut rng: ResMut<SimRng>,
     mut next_alien_id: ResMut<NextAlienId>,
@@ -76,6 +97,11 @@ pub fn spawn_initial_world(
     let spawn_pos = to_bevy_vec2(PLAYER_SPAWN_POSITION);
     commands.spawn((
         Player,
+        Combatant {
+            faction: Faction::Player,
+            hit_radius: loadout.hit_radius(),
+            is_targetable: true,
+        },
         Position2D(spawn_pos),
         Transform::from_xyz(spawn_pos.x, spawn_pos.y, 10.0),
         AimState {
@@ -138,6 +164,11 @@ pub(super) fn spawn_alien_entity(
             behavior: AlienBehavior::Wandering,
             orbit_direction,
             heading,
+        },
+        Combatant {
+            faction: Faction::Enemy,
+            hit_radius: alien_hit_radius(alien_type),
+            is_targetable: true,
         },
         Position2D(pos),
         Transform::from_xyz(pos.x, pos.y, 5.0).with_rotation(Quat::from_rotation_z(heading)),

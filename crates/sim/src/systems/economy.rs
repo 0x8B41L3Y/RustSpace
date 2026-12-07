@@ -12,7 +12,7 @@ use domain::models::{AlienType, AmmoPackKind, InventoryItem, ItemType, LaserAmmo
 use domain::movement::clamp_to_world_bounds;
 use domain::progression::{MAX_SHIP_UPGRADE_TIER, ship_hull_def, ship_upgrade_cost};
 
-use crate::components::{Health, Player, Position2D, Shield};
+use crate::components::{Combatant, Health, Player, Position2D, Shield};
 use crate::messages::{
     DevCommandMessage, PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage,
     PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, SelectShipHullMessage,
@@ -53,7 +53,7 @@ pub fn process_economy_and_loadout_system(
     mut rng: ResMut<SimRng>,
     mut next_alien_id: ResMut<NextAlienId>,
     mut msgs: EconomyMessages,
-    mut player_q: Query<(&Position2D, &mut Health, &mut Shield), With<Player>>,
+    mut player_q: Query<(&Position2D, &mut Health, &mut Shield, &mut Combatant), With<Player>>,
 ) {
     let mut loadout_changed = false;
 
@@ -68,13 +68,13 @@ pub fn process_economy_and_loadout_system(
                 ammo.refill_all();
             }
             DevCommandMessage::FullHeal => {
-                if let Ok((_, mut hp, mut shield)) = player_q.single_mut() {
+                if let Ok((_, mut hp, mut shield, _)) = player_q.single_mut() {
                     hp.current = hp.max;
                     shield.current = shield.max;
                 }
             }
             DevCommandMessage::SpawnJuggernautNearPlayer => {
-                if let Ok((p_pos, _, _)) = player_q.single() {
+                if let Ok((p_pos, _, _, _)) = player_q.single() {
                     let candidate = clamp_to_world_bounds(
                         Position::new(p_pos.0.x - 320.0, p_pos.0.y + 120.0),
                         config.world_bounds(),
@@ -322,7 +322,10 @@ pub fn process_economy_and_loadout_system(
         let new_max_hp = loadout.effective_max_hp();
         let base_shield = loadout.effective_base_shield();
 
-        if let Ok((_, mut player_hp, mut player_shield)) = player_q.single_mut() {
+        if let Ok((_, mut player_hp, mut player_shield, mut player_combatant)) =
+            player_q.single_mut()
+        {
+            player_combatant.hit_radius = loadout.hit_radius();
             let hp_delta = (new_max_hp - player_hp.max).max(0.0);
             player_hp.max = new_max_hp;
             player_hp.current = (player_hp.current + hp_delta).min(player_hp.max);

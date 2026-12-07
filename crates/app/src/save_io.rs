@@ -13,6 +13,7 @@ use sim::{
     SimPaused, extract_save_data,
 };
 
+use crate::AppSet;
 use crate::audio::UiSoundEvent;
 use crate::ui::toast::{ToastKind, UiToastMessage};
 use crate::ui::{ActiveModal, UiState};
@@ -68,11 +69,14 @@ impl Plugin for SavePersistencePlugin {
                 Update,
                 handle_save_ui_commands_system
                     .after(sim::systems::process_economy_and_loadout_system)
-                    .before(sim::systems::save_load_system),
+                    .before(sim::systems::save_load_system)
+                    .in_set(AppSet::Ui),
             )
             .add_systems(
                 Update,
-                autosave_system.after(sim::systems::save_load_system),
+                autosave_system
+                    .after(sim::systems::save_load_system)
+                    .in_set(AppSet::Ui),
             );
     }
 }

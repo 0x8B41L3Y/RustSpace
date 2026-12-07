@@ -13,9 +13,9 @@ use domain::Vec2d;
 
 pub use components::{
     AbilityCooldowns, AimState, Alien, AlienWander, AmbientShip, AmbientShipKind, BaseSafeZone,
-    CarrierSpawner, DashState, FireCooldown, Health, HomingRocket, JumpGate, LaserProjectile,
-    LastHitTime, LootPickup, MineLayerCooldown, MiteOwner, Player, Position2D, ProximityMine,
-    Shield, ShieldTether, SniperTelegraph, StatusEffects,
+    CarrierSpawner, Combatant, DashState, FireCooldown, Health, HomingRocket, JumpGate,
+    LaserProjectile, LastHitTime, LootPickup, MineLayerCooldown, MiteOwner, Player, Position2D,
+    ProximityMine, Shield, ShieldTether, SniperTelegraph, StatusEffects,
 };
 pub use messages::{
     AlienDestroyedMessage, AlienHitMessage, ChainLightningMessage, DevCommandMessage,
@@ -29,7 +29,8 @@ pub use messages::{
 };
 pub use resources::{
     ActiveSector, AmmoStock, NextAlienId, PendingAlienRespawns, PendingBonusBoxRespawns,
-    PlayerInput, PlayerLoadout, PlayerProgression, SimPaused, SimRng, SimTickCounter, WorldConfig,
+    PlayerInput, PlayerLoadout, PlayerProgression, SimPaused, SimRng, SimTickCounter, SpatialIndex,
+    WorldConfig,
 };
 pub use systems::{SimSet, extract_save_data, extract_save_data_from_world};
 
@@ -54,8 +55,10 @@ impl Plugin for SimPlugin {
             .init_resource::<PendingAlienRespawns>()
             .init_resource::<PendingBonusBoxRespawns>()
             .init_resource::<SimTickCounter>()
+            .init_resource::<SpatialIndex>()
             // Register reflected types for Bevy Remote Protocol (BRP) inspection
             .register_type::<Player>()
+            .register_type::<Combatant>()
             .register_type::<Alien>()
             .register_type::<BaseSafeZone>()
             .register_type::<JumpGate>()
@@ -163,7 +166,11 @@ impl Plugin for SimPlugin {
                     systems::player_aiming_system
                         .run_if(systems::sim_is_playing)
                         .in_set(SimSet::Aiming),
-                    systems::player_weapons_and_abilities_system
+                    (
+                        systems::rebuild_spatial_index_system,
+                        systems::player_weapons_and_abilities_system,
+                    )
+                        .chain()
                         .run_if(systems::sim_is_playing)
                         .in_set(SimSet::Weapons),
                     (

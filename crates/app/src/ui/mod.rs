@@ -33,7 +33,10 @@ use sim::{
     UpgradeItemMessage,
 };
 
+use crate::AppSet;
 use crate::audio::{AudioCategory, UiSoundEvent};
+use crate::camera::LiveCameraState;
+use crate::input::{ControlMode, toggle_control_mode};
 use crate::save_io::{SaveRuntimeState, SaveUiCommand, list_save_files};
 use crate::settings::AppSettings;
 
@@ -88,6 +91,7 @@ pub struct UiState {
 
 #[derive(Component)]
 pub(super) enum UiAction {
+    ToggleControlMode,
     ToggleControls,
     ToggleDevBar,
     OpenShop,
@@ -151,6 +155,7 @@ impl Plugin for GameUiPlugin {
         app.init_resource::<UiState>()
             .init_resource::<ToastSequence>()
             .init_resource::<hud::HudAnimationState>()
+            .init_resource::<minimap::MinimapBlipPool>()
             .add_message::<UiToastMessage>()
             .add_observer(handle_ui_button_clicks)
             .add_systems(Startup, (hud::spawn_main_hud, spawn_toast_container))
@@ -159,6 +164,7 @@ impl Plugin for GameUiPlugin {
                 (
                     handle_ui_hotkeys,
                     sync_sim_pause,
+                    hud::update_control_mode_pill_system,
                     hud::update_hud_telemetry_bars_system,
                     hud::update_hud_action_bar_system,
                     hud::update_jump_gate_prompt_system,
@@ -171,7 +177,8 @@ impl Plugin for GameUiPlugin {
                     sync_ui_cursor_system,
                 )
                     .chain()
-                    .after(sim::systems::process_economy_and_loadout_system),
+                    .after(sim::systems::process_economy_and_loadout_system)
+                    .in_set(AppSet::Ui),
             );
     }
 }
@@ -289,6 +296,8 @@ fn handle_ui_button_clicks(
     mut click: On<PointerClick>,
     mut commands: Commands,
     mut ui_state: ResMut<UiState>,
+    mut control_mode: ResMut<ControlMode>,
+    mut live_cam: ResMut<LiveCameraState>,
     mut settings: ResMut<AppSettings>,
     mut save_state: ResMut<SaveRuntimeState>,
     mut player_input: ResMut<PlayerInput>,
@@ -296,6 +305,7 @@ fn handle_ui_button_clicks(
     loadout: Res<PlayerLoadout>,
     ammo: Res<AmmoStock>,
     mut msgs: UiActionMessages,
+    player_q: Query<&sim::Position2D, With<sim::Player>>,
     action_q: Query<&UiAction>,
 ) {
     let Ok(action) = action_q.get(click.entity) else {
@@ -304,6 +314,22 @@ fn handle_ui_button_clicks(
     click.propagate(false);
 
     let (flash_color, sound_event) = match action {
+        UiAction::ToggleControlMode => {
+            let player_pos = player_q.single().ok().map(|p| p.0);
+            toggle_control_mode(
+                &mut control_mode,
+                &mut live_cam,
+                player_pos,
+                &mut msgs.ui_sound,
+                &mut msgs.toasts,
+            );
+            let flash = if *control_mode == ControlMode::TacticalCommand {
+                FLASH_AMBER
+            } else {
+                FLASH_CYAN
+            };
+            (flash, None)
+        }
         UiAction::ToggleControls => {
             ui_state.show_controls = !ui_state.show_controls;
             (FLASH_CYAN, Some(UiSoundEvent::Click))

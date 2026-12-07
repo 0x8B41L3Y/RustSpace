@@ -5,15 +5,15 @@ use std::time::{Duration, Instant};
 
 use bevy::camera::ScalingMode;
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
-use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::picking::Pickable;
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use bevy::window::{PresentMode, PrimaryWindow};
-use domain::settings::{BloomPreset, CAMERA_ZOOM_MAX, CAMERA_ZOOM_MIN, DisplaySettings, FpsLimit};
+use domain::settings::{BloomPreset, DisplaySettings, FpsLimit};
 
-use crate::ui::{ActiveModal, UiState};
+use crate::AppSet;
+use crate::camera::LiveCameraState;
 
 const SETTINGS_FILE_PATH: &str = "spacegame_settings.json";
 pub const CAMERA_VIEWPORT_HEIGHT: f32 = 900.0;
@@ -83,12 +83,12 @@ impl Plugin for DisplaySettingsPlugin {
             .add_systems(
                 Update,
                 (
-                    handle_mouse_wheel_zoom_system,
                     apply_display_settings_system,
                     persist_settings_on_change_system,
                     update_fps_overlay_system,
                 )
-                    .chain(),
+                    .chain()
+                    .in_set(AppSet::Ui),
             )
             .add_systems(Last, frame_pacer_system);
     }
@@ -131,37 +131,11 @@ fn spawn_fps_overlay_pill(mut commands: Commands, settings: Res<AppSettings>) {
         });
 }
 
-fn handle_mouse_wheel_zoom_system(
-    ui_state: Res<UiState>,
-    mut wheel_msgs: MessageReader<MouseWheel>,
-    mut settings: ResMut<AppSettings>,
-) {
-    if ui_state.active_modal != ActiveModal::None {
-        wheel_msgs.clear();
-        return;
-    }
-
-    let mut delta_zoom = 0.0_f32;
-    for msg in wheel_msgs.read() {
-        let step = match msg.unit {
-            MouseScrollUnit::Line => -msg.y * 0.06,
-            MouseScrollUnit::Pixel => -msg.y * 0.0015,
-        };
-        delta_zoom += step;
-    }
-
-    if delta_zoom.abs() > f32::EPSILON {
-        let next = (settings.camera_zoom + delta_zoom).clamp(CAMERA_ZOOM_MIN, CAMERA_ZOOM_MAX);
-        if (next - settings.camera_zoom).abs() > 1e-4 {
-            settings.camera_zoom = next;
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn apply_display_settings_system(
     mut commands: Commands,
     settings: Res<AppSettings>,
+    mut live_cam: ResMut<LiveCameraState>,
     mut ui_scale: ResMut<UiScale>,
     mut window_q: Query<&mut Window, With<PrimaryWindow>>,
     mut camera_q: Query<(Entity, &mut Projection, Option<&mut Bloom>), With<Camera2d>>,
@@ -172,6 +146,9 @@ fn apply_display_settings_system(
     }
 
     let clean = settings.0.sanitized();
+
+    // Reset live pilot zoom whenever the persisted Settings preset changes
+    live_cam.pilot_zoom = clean.camera_zoom;
 
     // Live UI scaling
     if (ui_scale.0 - clean.ui_scale).abs() > f32::EPSILON {
@@ -186,13 +163,12 @@ fn apply_display_settings_system(
         }
     }
 
-    // Camera zoom + HDR Bloom preset
+    // Camera viewport scaling mode + HDR Bloom preset (ortho.scale is smoothly driven by LiveCameraState)
     if let Ok((cam_entity, mut projection, bloom_opt)) = camera_q.single_mut() {
         if let Projection::Orthographic(ref mut ortho) = *projection {
             ortho.scaling_mode = ScalingMode::FixedVertical {
                 viewport_height: CAMERA_VIEWPORT_HEIGHT,
             };
-            ortho.scale = clean.camera_zoom;
         }
 
         match bloom_for_preset(clean.bloom_preset) {

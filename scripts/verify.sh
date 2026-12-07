@@ -26,7 +26,7 @@ cargo test -p domain
 echo "[4/5] cargo test -p sim"
 cargo test -p sim
 
-echo "[5/5] cargo check -p app"
-cargo check -p app
+echo "[5/5] cargo test -p app"
+cargo test -p app
 
 echo "All 5 verification checks passed."

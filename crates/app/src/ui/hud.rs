@@ -13,6 +13,8 @@ use sim::{
     PlayerLoadout, PlayerProgression, Position2D, Shield, WorldConfig, from_bevy_vec2,
 };
 
+use crate::input::ControlMode;
+
 use super::theme::{
     CARD_BG, CYAN_BORDER, DIM_BORDER, EMERALD_BORDER, FLASH_AMBER, FLASH_CYAN, PANEL_BG,
     UiButtonStyle, UiClickFlash, UiTileBaseColors, active_glow_shadow, lerp_color, panel_shadow,
@@ -115,6 +117,12 @@ pub(super) struct ShopNavButton;
 
 #[derive(Component)]
 pub(super) struct ShopNavLabel;
+
+#[derive(Component)]
+pub(super) struct ControlModePillButton;
+
+#[derive(Component)]
+pub(super) struct ControlModePillText;
 
 pub(super) fn spawn_main_hud(mut commands: Commands, config: Res<WorldConfig>) {
     // --- Top-Left: Telemetry Panel with Animated Bars + [? CONTROLS] Toggle ---
@@ -230,7 +238,7 @@ pub(super) fn spawn_main_hud(mut commands: Commands, config: Res<WorldConfig>) {
             .with_children(|p| {
                 p.spawn((
                     Text::new(
-                        "WASD / Arrows: Move\nLMB: Primary Fire\nSpace / RMB / F: Homing Rockets\nShift: Micro-Warp Dash\nE: EMP Shockwave\nJ: Activate Jump Gate\n1-5: Switch Elemental Ammo\nScroll: Camera Zoom\nI: Ship Hangar | B: Station Shop (Base) | O / F10: Settings\n`: Toggle Dev Bar | F1-F4: Test Archetypes (F5: Reset)",
+                        "WASD / Arrows: Move (Pilot) / Pan Camera (Tactical)\nTab: Toggle Pilot / Tactical Command View\nC / Home: Center Camera on Flagship (Tactical)\nLMB: Primary Fire (Pilot)\nSpace / RMB / F: Homing Rockets | Shift: Dash | E: EMP\nJ: Activate Jump Gate | 1-5: Switch Elemental Ammo\nScroll: Live Camera Zoom | MMB Drag: Pan (Tactical)\nI: Ship Hangar | B: Station Shop (Base) | O / F10: Settings\n`: Toggle Dev Bar | F1-F4: Test Archetypes (F5: Reset)",
                     ),
                     TextFont {
                         font_size: FontSize::Px(11.5),
@@ -239,6 +247,53 @@ pub(super) fn spawn_main_hud(mut commands: Commands, config: Res<WorldConfig>) {
                     TextColor(Color::srgb(0.78, 0.88, 0.95)),
                 ));
             });
+        });
+
+    // --- Top-Center: Clickable Control Mode Pill ([PILOT • TAB] / [TACTICAL COMMAND • TAB]) ---
+    let mode_style = UiButtonStyle::primary();
+    commands
+        .spawn((
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                top: Val::Px(12.0),
+                left: Val::Px(0.0),
+                right: Val::Px(0.0),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+        ))
+        .with_children(|center| {
+            center
+                .spawn((
+                    ControlModePillButton,
+                    UiButton,
+                    Hovered::default(),
+                    UiAction::ToggleControlMode,
+                    mode_style,
+                    UiTransform::IDENTITY,
+                    Node {
+                        padding: UiRect::axes(Val::Px(14.0), Val::Px(6.0)),
+                        border: UiRect::all(Val::Px(1.5)),
+                        border_radius: BorderRadius::all(Val::Px(6.0)),
+                        ..default()
+                    },
+                    BackgroundColor(mode_style.normal_bg),
+                    BorderColor::all(CYAN_BORDER),
+                    panel_shadow(),
+                ))
+                .with_children(|btn| {
+                    btn.spawn((
+                        ControlModePillText,
+                        Pickable::IGNORE,
+                        Text::new("[PILOT • TAB]"),
+                        TextFont {
+                            font_size: FontSize::Px(12.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(0.45, 0.96, 1.0)),
+                    ));
+                });
         });
 
     // --- Top-Right: [DEV ~] Collapsible Toolbar ---
@@ -937,5 +992,46 @@ pub(super) fn update_hud_action_bar_system(
             LaserAmmoType::Sab => "5 SAB",
         };
         text.0 = format!("{label}\n{}", ammo.quantity(slot.0));
+    }
+}
+
+/// Syncs the top-center clickable Control Mode pill whenever `ControlMode` changes.
+#[allow(clippy::type_complexity)]
+pub(super) fn update_control_mode_pill_system(
+    control_mode: Res<ControlMode>,
+    mut btn_q: Query<
+        (&mut UiButtonStyle, &mut BackgroundColor, &mut BorderColor),
+        With<ControlModePillButton>,
+    >,
+    mut text_q: Query<(&mut Text, &mut TextColor), With<ControlModePillText>>,
+) {
+    if !control_mode.is_changed() {
+        return;
+    }
+
+    let (label, text_color, style, border_color) = match *control_mode {
+        ControlMode::Pilot => (
+            "[PILOT • TAB]",
+            Color::srgb(0.45, 0.96, 1.0),
+            UiButtonStyle::primary(),
+            CYAN_BORDER,
+        ),
+        ControlMode::TacticalCommand => (
+            "[TACTICAL COMMAND • TAB]",
+            Color::srgb(1.0, 0.88, 0.35),
+            UiButtonStyle::amber(),
+            Color::srgba(1.0, 0.78, 0.22, 0.95),
+        ),
+    };
+
+    if let Ok((mut btn_style, mut bg, mut border)) = btn_q.single_mut() {
+        *btn_style = style;
+        bg.0 = style.normal_bg;
+        *border = BorderColor::all(border_color);
+    }
+
+    if let Ok((mut text, mut color)) = text_q.single_mut() {
+        text.0 = label.to_string();
+        color.0 = text_color;
     }
 }

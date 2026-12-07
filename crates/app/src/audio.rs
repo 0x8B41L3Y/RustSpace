@@ -18,6 +18,7 @@ use sim::{
     ThornsArcMessage,
 };
 
+use crate::AppSet;
 use crate::settings::AppSettings;
 
 const SAMPLE_RATE: u32 = 44_100;
@@ -233,7 +234,7 @@ impl Plugin for ProceduralAudioPlugin {
             .add_systems(Startup, init_synth_audio_assets)
             .add_systems(
                 Update,
-                (play_combat_and_world_audio_system, play_ui_audio_system),
+                (play_combat_and_world_audio_system, play_ui_audio_system).in_set(AppSet::Audio),
             );
     }
 }

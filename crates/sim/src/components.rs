@@ -2,7 +2,7 @@
 
 use bevy::prelude::*;
 use domain::loot::{LootKind, LootReward};
-use domain::models::{AlienBehavior, AlienType, LaserAmmoType};
+use domain::models::{AlienBehavior, AlienType, Faction, LaserAmmoType};
 use domain::sector::SectorId;
 use domain::status_effects::ActiveStatusEffect;
 
@@ -10,6 +10,26 @@ use domain::status_effects::ActiveStatusEffect;
 #[derive(Component, Debug, Default, Clone, Copy, Reflect)]
 #[reflect(Component)]
 pub struct Player;
+
+/// Unified multi-faction combatant metadata for ships, allies, aliens, turrets, and structures.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct Combatant {
+    #[reflect(ignore)]
+    pub faction: Faction,
+    pub hit_radius: f32,
+    pub is_targetable: bool,
+}
+
+impl Default for Combatant {
+    fn default() -> Self {
+        Self {
+            faction: Faction::Neutral,
+            hit_radius: 24.0,
+            is_targetable: true,
+        }
+    }
+}
 
 /// Alien enemy identity and AI state.
 #[derive(Component, Debug, Clone, Copy, Reflect)]
@@ -113,7 +133,9 @@ pub struct FireCooldown(pub f32);
 #[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
 #[reflect(Component)]
 pub struct LaserProjectile {
-    pub owner_is_player: bool,
+    #[reflect(ignore)]
+    pub faction: Faction,
+    pub owner_entity: Option<Entity>,
     #[reflect(ignore)]
     pub ammo_type: LaserAmmoType,
     pub angle: f32,
@@ -126,10 +148,12 @@ pub struct LaserProjectile {
     pub splash_radius: f32,
 }
 
-/// Active homing rocket projectile launched by the player.
+/// Active homing rocket projectile launched by a combatant.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
 #[reflect(Component)]
 pub struct HomingRocket {
+    #[reflect(ignore)]
+    pub faction: Faction,
     pub angle: f32,
     pub speed: f32,
     pub turn_rate: f32,
@@ -213,10 +237,12 @@ pub struct MiteOwner(pub Entity);
 #[reflect(Component)]
 pub struct MineLayerCooldown(pub f32);
 
-/// Armed proximity mine deployed by a kiting `Sapper`.
+/// Armed proximity mine deployed by a kiting `Sapper` (or allied minelayer).
 #[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
 #[reflect(Component)]
 pub struct ProximityMine {
+    #[reflect(ignore)]
+    pub faction: Faction,
     pub arm_timer: f32,
     pub lifetime: f32,
     pub trigger_radius: f32,

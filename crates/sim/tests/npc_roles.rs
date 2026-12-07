@@ -6,13 +6,14 @@ use std::time::Duration;
 use bevy::ecs::schedule::{LogLevel, ScheduleBuildSettings, SingleThreadedExecutor};
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
-use domain::config::alien_stats;
-use domain::models::{AlienBehavior, AlienType};
+use domain::config::{alien_hit_radius, alien_stats};
+use domain::models::{AlienBehavior, AlienType, Faction};
 use domain::sector::SectorId;
 use sim::{
-    Alien, AlienWander, AmbientShip, AmbientShipKind, CarrierSpawner, FireCooldown, Health,
-    JumpGate, MineDetonatedMessage, MineLayerCooldown, PendingAlienRespawns, Player, PlayerInput,
-    Position2D, ProximityMine, SIM_FIXED_HZ, Shield, ShieldTether, SimPlugin, StatusEffects,
+    Alien, AlienWander, AmbientShip, AmbientShipKind, CarrierSpawner, Combatant, FireCooldown,
+    Health, JumpGate, MineDetonatedMessage, MineLayerCooldown, PendingAlienRespawns, Player,
+    PlayerInput, Position2D, ProximityMine, SIM_FIXED_HZ, Shield, ShieldTether, SimPlugin,
+    StatusEffects,
 };
 
 fn build_headless_sim_app(shuffle_seed: u64) -> App {
@@ -61,6 +62,11 @@ fn spawn_custom_alien(app: &mut App, id: u64, alien_type: AlienType, pos: Vec2) 
             behavior: AlienBehavior::Wandering,
             orbit_direction: 1.0,
             heading: 0.0,
+        },
+        Combatant {
+            faction: Faction::Enemy,
+            hit_radius: alien_hit_radius(alien_type),
+            is_targetable: true,
         },
         Position2D(pos),
         Transform::from_xyz(pos.x, pos.y, 5.0),

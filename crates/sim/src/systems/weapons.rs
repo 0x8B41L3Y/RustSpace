@@ -1,27 +1,26 @@
 //! Player primary weapons (Pulse, Flak, Railgun, Mortar) and secondary abilities (Rockets, EMP).
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use domain::combat::{
     calculate_ammo_consumption, calculate_projectile_endpoint, calculate_total_damage, can_shoot,
     is_destroyed, line_segment_intersects_circle,
 };
-use domain::config::{alien_hit_radius, laser_ammo_stats};
-use domain::models::{LaserAmmoType, Position, WeaponArchetype};
+use domain::config::laser_ammo_stats;
+use domain::models::{Faction, LaserAmmoType, Position, WeaponArchetype};
 use domain::movement::clamp_to_world_bounds;
 use domain::projectile::{EmpTarget, calculate_emp_effects, calculate_spread_angle};
 
 use crate::components::{
-    AbilityCooldowns, AimState, Alien, FireCooldown, Health, HomingRocket, LaserProjectile, Player,
-    Position2D, Shield, StatusEffects,
+    AbilityCooldowns, AimState, FireCooldown, HomingRocket, LaserProjectile, Player, Position2D,
 };
 use crate::messages::{
-    AlienHitMessage, ChainLightningMessage, EmpBurstMessage, PlayerShotMessage,
-    RailgunFiredMessage, ShieldDrainMessage,
+    AlienHitMessage, EmpBurstMessage, PlayerHitMessage, PlayerShotMessage, RailgunFiredMessage,
 };
-use crate::resources::{AmmoStock, PlayerInput, PlayerLoadout, WorldConfig};
+use crate::resources::{AmmoStock, PlayerInput, PlayerLoadout, SpatialIndex, WorldConfig};
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
-use super::combat::apply_player_hit_to_alien;
+use super::combat::{CombatHitMessages, CombatantHitQuery, apply_combat_hit};
 
 const FLAK_BOLT_COUNT: usize = 5;
 const FLAK_SPREAD_DEG: f32 = 25.0;
@@ -35,6 +34,14 @@ const RAILGUN_RECOIL_PX: f32 = 12.0;
 const MORTAR_SPEED_MULT: f32 = 0.75;
 const MORTAR_SPLASH_RADIUS: f32 = 120.0;
 
+/// Grouped weapon/ability VFX message writers for `player_weapons_and_abilities_system`.
+#[derive(SystemParam)]
+pub struct WeaponAbilityMessages<'w> {
+    shot: MessageWriter<'w, PlayerShotMessage>,
+    railgun: MessageWriter<'w, RailgunFiredMessage>,
+    emp: MessageWriter<'w, EmpBurstMessage>,
+}
+
 /// Handles all 4 primary weapon archetypes (`Pulse`, `Flak`, `Railgun`, `Mortar`),
 /// plus Homing Rocket Salvo (`4.0s` cooldown) and EMP Shockwave (`8.0s` cooldown).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -43,47 +50,26 @@ pub fn player_weapons_and_abilities_system(
     time: Res<Time<Fixed>>,
     config: Res<WorldConfig>,
     loadout: Res<PlayerLoadout>,
+    spatial_index: Res<SpatialIndex>,
     mut input: ResMut<PlayerInput>,
     mut ammo: ResMut<AmmoStock>,
-    mut shot_messages: MessageWriter<PlayerShotMessage>,
-    mut railgun_messages: MessageWriter<RailgunFiredMessage>,
-    mut emp_messages: MessageWriter<EmpBurstMessage>,
-    mut alien_hit_messages: MessageWriter<AlienHitMessage>,
-    mut chain_messages: MessageWriter<ChainLightningMessage>,
-    mut drain_messages: MessageWriter<ShieldDrainMessage>,
-    mut player_q: Query<
-        (
-            &mut Position2D,
-            &AimState,
-            &mut FireCooldown,
-            &mut AbilityCooldowns,
-            &mut Shield,
-        ),
+    mut weapon_msgs: WeaponAbilityMessages,
+    mut hit_msgs: CombatHitMessages,
+    mut player_meta_q: Query<
+        (Entity, &AimState, &mut FireCooldown, &mut AbilityCooldowns),
         With<Player>,
     >,
-    mut alien_q: Query<
-        (
-            Entity,
-            &Alien,
-            &Position2D,
-            &mut Health,
-            &mut Shield,
-            &mut StatusEffects,
-        ),
-        (
-            Without<LaserProjectile>,
-            Without<HomingRocket>,
-            Without<Player>,
-        ),
-    >,
+    mut pos_and_combatants: ParamSet<(Query<&mut Position2D, With<Player>>, CombatantHitQuery)>,
 ) {
-    let Ok((mut player_pos, aim, mut cooldown, mut abilities, mut player_shield)) =
-        player_q.single_mut()
-    else {
+    let Ok((player_entity, aim, mut cooldown, mut abilities)) = player_meta_q.single_mut() else {
+        return;
+    };
+    let Some(mut player_pos) = pos_and_combatants.p0().single().ok().map(|p| p.0) else {
         return;
     };
 
     let dt = time.delta_secs();
+    let now_secs = time.elapsed_secs_f64();
     cooldown.0 = (cooldown.0 - dt).max(0.0);
     abilities.rocket_remaining = (abilities.rocket_remaining - dt).max(0.0);
     abilities.emp_remaining = (abilities.emp_remaining - dt).max(0.0);
@@ -103,13 +89,14 @@ pub fn player_weapons_and_abilities_system(
                 .weapon_archetype_override
                 .unwrap_or(loadout.stats.dominant_weapon_archetype);
 
-            let origin = player_pos.0 + Vec2::new(aim.angle.cos(), aim.angle.sin()) * 24.0;
+            let origin = player_pos + Vec2::new(aim.angle.cos(), aim.angle.sin()) * 24.0;
 
             match archetype {
                 WeaponArchetype::Pulse => {
                     commands.spawn((
                         LaserProjectile {
-                            owner_is_player: true,
+                            faction: Faction::Player,
+                            owner_entity: Some(player_entity),
                             ammo_type: selected,
                             angle: aim.angle,
                             speed: config.laser_speed,
@@ -131,7 +118,8 @@ pub fn player_weapons_and_abilities_system(
                             calculate_spread_angle(aim.angle, i, FLAK_BOLT_COUNT, spread_rad);
                         commands.spawn((
                             LaserProjectile {
-                                owner_is_player: true,
+                                faction: Faction::Player,
+                                owner_entity: Some(player_entity),
                                 ammo_type: selected,
                                 angle,
                                 speed: config.laser_speed,
@@ -157,46 +145,58 @@ pub fn player_weapons_and_abilities_system(
                     let beam_end = to_bevy_vec2(beam_end_domain);
                     let rail_dmg = base_dmg * RAILGUN_DAMAGE_MULT;
 
-                    // Collect every alien intersecting the piercing line segment
-                    let hit_entities: Vec<Entity> = alien_q
-                        .iter()
-                        .filter(|(_, alien, apos, hp, _, _)| {
-                            !is_destroyed(hp.current)
-                                && line_segment_intersects_circle(
-                                    from_bevy_vec2(origin),
-                                    beam_end_domain,
-                                    from_bevy_vec2(apos.0),
-                                    alien_hit_radius(alien.alien_type),
-                                )
+                    // Query SpatialIndex along the piercing beam segment and filter to hostile hits
+                    let mut segment_candidates = Vec::with_capacity(16);
+                    spatial_index.query_segment(origin, beam_end, 0.0, &mut segment_candidates);
+
+                    let mut combatants_q = pos_and_combatants.p1();
+                    let hit_entities: Vec<Entity> = segment_candidates
+                        .into_iter()
+                        .filter(|&cand| {
+                            combatants_q.get(cand).is_ok_and(|(_, c, cpos, hp, ..)| {
+                                c.is_targetable
+                                    && !is_destroyed(hp.current)
+                                    && Faction::Player.is_hostile_to(c.faction)
+                                    && line_segment_intersects_circle(
+                                        from_bevy_vec2(origin),
+                                        beam_end_domain,
+                                        from_bevy_vec2(cpos.0),
+                                        c.hit_radius,
+                                    )
+                            })
                         })
-                        .map(|(e, ..)| e)
                         .collect();
 
-                    for alien_entity in hit_entities {
-                        apply_player_hit_to_alien(
-                            alien_entity,
+                    for target_entity in hit_entities {
+                        apply_combat_hit(
+                            Faction::Player,
+                            Some(player_entity),
+                            target_entity,
                             rail_dmg,
                             selected,
-                            player_pos.0,
-                            &mut player_shield,
-                            &mut alien_q,
-                            &mut alien_hit_messages,
-                            &mut chain_messages,
-                            &mut drain_messages,
+                            now_secs,
+                            &config,
+                            loadout.stats.thorns_damage_ratio,
+                            &spatial_index,
+                            &mut combatants_q,
+                            &mut hit_msgs,
                         );
                     }
 
                     // Apply 12px backward recoil, clamped to world bounds
                     let recoil_pos = clamp_to_world_bounds(
                         Position::new(
-                            player_pos.0.x - aim.angle.cos() * RAILGUN_RECOIL_PX,
-                            player_pos.0.y - aim.angle.sin() * RAILGUN_RECOIL_PX,
+                            player_pos.x - aim.angle.cos() * RAILGUN_RECOIL_PX,
+                            player_pos.y - aim.angle.sin() * RAILGUN_RECOIL_PX,
                         ),
                         config.world_bounds(),
                     );
-                    player_pos.0 = to_bevy_vec2(recoil_pos);
+                    player_pos = to_bevy_vec2(recoil_pos);
+                    if let Ok(mut p_pos) = pos_and_combatants.p0().single_mut() {
+                        p_pos.0 = player_pos;
+                    }
 
-                    railgun_messages.write(RailgunFiredMessage {
+                    weapon_msgs.railgun.write(RailgunFiredMessage {
                         start: origin,
                         end: beam_end,
                     });
@@ -204,7 +204,8 @@ pub fn player_weapons_and_abilities_system(
                 WeaponArchetype::Mortar => {
                     commands.spawn((
                         LaserProjectile {
-                            owner_is_player: true,
+                            faction: Faction::Player,
+                            owner_entity: Some(player_entity),
                             ammo_type: selected,
                             angle: aim.angle,
                             speed: config.laser_speed * MORTAR_SPEED_MULT,
@@ -222,7 +223,7 @@ pub fn player_weapons_and_abilities_system(
             }
 
             cooldown.0 = config.player_shoot_delay_secs;
-            shot_messages.write(PlayerShotMessage {
+            weapon_msgs.shot.write(PlayerShotMessage {
                 origin,
                 angle: aim.angle,
                 ammo_type: selected,
@@ -244,9 +245,10 @@ pub fn player_weapons_and_abilities_system(
                 };
                 for i in 0..count {
                     let angle = calculate_spread_angle(aim.angle, i, count, spread_rad);
-                    let spawn_pos = player_pos.0 + Vec2::new(angle.cos(), angle.sin()) * 22.0;
+                    let spawn_pos = player_pos + Vec2::new(angle.cos(), angle.sin()) * 22.0;
                     commands.spawn((
                         HomingRocket {
+                            faction: Faction::Player,
                             angle,
                             speed: config.rocket_speed,
                             turn_rate: config.rocket_turn_rate,
@@ -269,29 +271,45 @@ pub fn player_weapons_and_abilities_system(
     if input.emp_pressed {
         input.emp_pressed = false;
         if abilities.emp_remaining <= 0.0 {
-            let targets: Vec<EmpTarget> = alien_q
-                .iter()
-                .filter(|(_, _, _, hp, _, _)| !is_destroyed(hp.current))
-                .map(|(_, a, p, _, sh, _)| EmpTarget {
-                    id: a.id,
-                    position: from_bevy_vec2(p.0),
-                    shield: sh.current,
+            let mut nearby = Vec::with_capacity(24);
+            spatial_index.query_radius(player_pos, config.emp_radius, &mut nearby);
+
+            let mut combatants_q = pos_and_combatants.p1();
+            let targets: Vec<EmpTarget> = nearby
+                .into_iter()
+                .filter_map(|cand| {
+                    let (_, c, cpos, hp, sh, ..) = combatants_q.get(cand).ok()?;
+                    if c.is_targetable
+                        && !is_destroyed(hp.current)
+                        && Faction::Player.is_hostile_to(c.faction)
+                    {
+                        Some(EmpTarget {
+                            id: cand.to_bits(),
+                            position: from_bevy_vec2(cpos.0),
+                            shield: sh.current,
+                        })
+                    } else {
+                        None
+                    }
                 })
                 .collect();
 
             let effects = calculate_emp_effects(
-                from_bevy_vec2(player_pos.0),
+                from_bevy_vec2(player_pos),
                 config.emp_radius,
                 config.emp_strip_ratio,
                 &targets,
             );
 
             for effect in effects {
-                for (entity, alien, pos, _, mut shield, _) in &mut alien_q {
-                    if alien.id == effect.id {
-                        shield.current = effect.remaining_shield;
-                        if effect.shield_stripped > 0.0 {
-                            alien_hit_messages.write(AlienHitMessage {
+                let target_entity = Entity::from_bits(effect.id);
+                if let Ok((entity, _, pos, _, mut shield, _, _, _, alien, player)) =
+                    combatants_q.get_mut(target_entity)
+                {
+                    shield.current = effect.remaining_shield;
+                    if effect.shield_stripped > 0.0 {
+                        if let Some(alien) = alien {
+                            hit_msgs.alien_hit.write(AlienHitMessage {
                                 alien_entity: entity,
                                 alien_id: alien.id,
                                 position: pos.0,
@@ -301,14 +319,21 @@ pub fn player_weapons_and_abilities_system(
                                 ammo_type: LaserAmmoType::Arc,
                             });
                         }
-                        break;
+                        if player.is_some() {
+                            hit_msgs.player_hit.write(PlayerHitMessage {
+                                position: pos.0,
+                                damage: effect.shield_stripped,
+                                shield_damage: effect.shield_stripped,
+                                hp_damage: 0.0,
+                            });
+                        }
                     }
                 }
             }
 
             abilities.emp_remaining = config.emp_cooldown_secs;
-            emp_messages.write(EmpBurstMessage {
-                pos: player_pos.0,
+            weapon_msgs.emp.write(EmpBurstMessage {
+                pos: player_pos,
                 radius: config.emp_radius,
             });
         }

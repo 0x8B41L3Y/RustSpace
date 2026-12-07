@@ -23,13 +23,12 @@ use sim::{
     ThornsArcMessage,
 };
 
+use crate::AppSet;
+use crate::camera::CameraShake;
 use crate::settings::AppSettings;
+use crate::visuals::VectorAssets;
 
-/// Global camera shake intensity resource (decayed in `follow_player_camera`).
-#[derive(Resource, Default)]
-pub struct CameraShake {
-    pub intensity: f32,
-}
+const FIXED_TRAIL_INTERVAL_SECS: f32 = 1.0 / 60.0;
 
 /// Cached procedural meshes for combat VFX (100% procedural geometry, zero external assets).
 #[derive(Resource)]
@@ -114,7 +113,7 @@ pub struct FloatingTextVfx {
     pub base_color: Color,
 }
 
-/// Directional glowing hull-shatter shard with radial velocity, drag, spin, scale shrink, and fade.
+/// Directional glowing hull-shatter shard with radial velocity, drag, spin, and scale shrink.
 #[derive(Component)]
 pub struct DebrisShardVfx {
     pub velocity: Vec2,
@@ -122,7 +121,6 @@ pub struct DebrisShardVfx {
     pub initial_scale: f32,
     pub elapsed: f32,
     pub duration: f32,
-    pub base_color: Color,
 }
 
 /// Curved HDR shield-ripple arc drawn via `Gizmos::arc_2d` on shield impacts.
@@ -157,7 +155,8 @@ impl Plugin for CombatVfxPlugin {
                     tick_debris_shards_vfx.run_if(sim::systems::sim_is_playing),
                     tick_and_draw_shield_ripples_vfx.run_if(sim::systems::sim_is_playing),
                 )
-                    .chain(),
+                    .chain()
+                    .in_set(AppSet::Vfx),
             );
     }
 }
@@ -240,7 +239,7 @@ fn spawn_combat_vfx_from_messages(
     settings: Res<AppSettings>,
     loadout: Res<PlayerLoadout>,
     vfx_assets: Res<VfxAssets>,
-    mut materials: ResMut<Assets<ColorMaterial>>,
+    vector_assets: Res<VectorAssets>,
     mut shake: ResMut<CameraShake>,
     mut rng: ResMut<VfxRng>,
     player_q: Query<(Entity, &Position2D), With<Player>>,
@@ -322,10 +321,9 @@ fn spawn_combat_vfx_from_messages(
         spawn_debris_burst(
             &mut commands,
             &vfx_assets,
-            &mut materials,
+            vector_assets.alien_base_mat(msg.alien_type),
             &mut rng,
             msg.position,
-            class_color,
             shard_count,
             if is_heavy { 1.35 } else { 1.0 },
         );
@@ -386,10 +384,9 @@ fn spawn_combat_vfx_from_messages(
         spawn_debris_burst(
             &mut commands,
             &vfx_assets,
-            &mut materials,
+            vector_assets.debris_player_mat.clone(),
             &mut rng,
             msg.position,
-            hull_color,
             22,
             1.3,
         );
@@ -648,10 +645,9 @@ fn spawn_loot_popup(
 fn spawn_debris_burst(
     commands: &mut Commands,
     assets: &VfxAssets,
-    materials: &mut Assets<ColorMaterial>,
+    shared_mat: Handle<ColorMaterial>,
     rng: &mut VfxRng,
     origin: Vec2,
-    base_color: Color,
     count: usize,
     scale_mult: f32,
 ) {
@@ -669,7 +665,6 @@ fn spawn_debris_burst(
         } else {
             assets.shard_triangle_mesh.clone()
         };
-        let mat = materials.add(ColorMaterial::from_color(base_color));
 
         commands.spawn((
             DebrisShardVfx {
@@ -678,10 +673,9 @@ fn spawn_debris_burst(
                 initial_scale,
                 elapsed: 0.0,
                 duration,
-                base_color,
             },
             Mesh2d(mesh),
-            MeshMaterial2d(mat),
+            MeshMaterial2d(shared_mat.clone()),
             Transform::from_xyz(origin.x, origin.y, 11.0)
                 .with_rotation(Quat::from_rotation_z(angle))
                 .with_scale(Vec3::splat(initial_scale)),
@@ -689,7 +683,22 @@ fn spawn_debris_burst(
     }
 }
 
-fn spawn_rocket_ember_trails(mut commands: Commands, rockets: Query<(&Position2D, &HomingRocket)>) {
+fn spawn_rocket_ember_trails(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut trail_timer: Local<f32>,
+    rockets: Query<(&Position2D, &HomingRocket)>,
+) {
+    if rockets.is_empty() {
+        *trail_timer = 0.0;
+        return;
+    }
+    *trail_timer += time.delta_secs();
+    if *trail_timer < FIXED_TRAIL_INTERVAL_SECS {
+        return;
+    }
+    *trail_timer = (*trail_timer - FIXED_TRAIL_INTERVAL_SECS).min(FIXED_TRAIL_INTERVAL_SECS);
+
     for (pos, rocket) in &rockets {
         let back = Vec2::new(-rocket.angle.cos(), -rocket.angle.sin());
         commands.spawn((
@@ -791,18 +800,12 @@ fn tick_floating_text_vfx(
 fn tick_debris_shards_vfx(
     mut commands: Commands,
     time: Res<Time>,
-    mut materials: ResMut<Assets<ColorMaterial>>,
-    mut q: Query<(
-        Entity,
-        &mut DebrisShardVfx,
-        &mut Transform,
-        &MeshMaterial2d<ColorMaterial>,
-    )>,
+    mut q: Query<(Entity, &mut DebrisShardVfx, &mut Transform)>,
 ) {
     let dt = time.delta_secs();
     let drag = (-3.5 * dt).exp();
 
-    for (entity, mut shard, mut transform, mat_handle) in &mut q {
+    for (entity, mut shard, mut transform) in &mut q {
         shard.elapsed += dt;
         let t = (shard.elapsed / shard.duration).clamp(0.0, 1.0);
 
@@ -811,12 +814,8 @@ fn tick_debris_shards_vfx(
         transform.translation.y += shard.velocity.y * dt;
         transform.rotate_z(shard.spin_speed * dt);
 
-        let scale = (shard.initial_scale * (1.0 - 0.85 * t)).max(0.05);
+        let scale = (shard.initial_scale * (1.0 - 0.95 * t)).max(0.02);
         transform.scale = Vec3::splat(scale);
-
-        if let Some(mut mat) = materials.get_mut(&mat_handle.0) {
-            mat.color = shard.base_color.with_alpha(1.0 - t);
-        }
 
         if shard.elapsed >= shard.duration {
             commands.entity(entity).despawn();

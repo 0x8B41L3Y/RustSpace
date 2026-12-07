@@ -23,6 +23,9 @@ use domain::progression::{
     ship_hull_def,
 };
 use domain::sector::SectorId;
+use domain::spatial::SpatialGrid;
+
+use crate::from_bevy_vec2;
 
 /// Pauses simulation ticks (movement, AI, cooldowns, combat) while Shop/Hangar modals are open.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq, Reflect)]
@@ -588,4 +591,29 @@ pub struct ActiveSector {
 #[reflect(Resource)]
 pub struct SimTickCounter {
     pub ticks: u64,
+}
+
+/// Per-tick 2D uniform spatial hash index of all live, targetable [`crate::Combatant`] entities.
+#[derive(Resource, Debug, Default, Clone)]
+pub struct SpatialIndex {
+    pub grid: SpatialGrid<Entity>,
+}
+
+impl SpatialIndex {
+    pub fn clear(&mut self) {
+        self.grid.clear();
+    }
+
+    pub fn insert(&mut self, entity: Entity, pos: Vec2, radius: f32) {
+        self.grid.insert(entity, from_bevy_vec2(pos), radius);
+    }
+
+    pub fn query_radius(&self, center: Vec2, radius: f32, out: &mut Vec<Entity>) {
+        self.grid.query_radius(from_bevy_vec2(center), radius, out);
+    }
+
+    pub fn query_segment(&self, start: Vec2, end: Vec2, padding: f32, out: &mut Vec<Entity>) {
+        self.grid
+            .query_segment(from_bevy_vec2(start), from_bevy_vec2(end), padding, out);
+    }
 }

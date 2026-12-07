@@ -6,12 +6,15 @@ use std::time::Duration;
 use bevy::ecs::schedule::{LogLevel, ScheduleBuildSettings, SingleThreadedExecutor};
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
-use domain::models::{AlienBehavior, AlienType, AmmoPackKind, LaserAmmoType, WeaponArchetype};
+use domain::config::alien_hit_radius;
+use domain::models::{
+    AlienBehavior, AlienType, AmmoPackKind, Faction, LaserAmmoType, WeaponArchetype,
+};
 use sim::{
-    Alien, AlienWander, AmmoStock, DevCommandMessage, FireCooldown, Health, LaserProjectile,
-    Player, PlayerInput, PlayerLoadout, PlayerProgression, Position2D, PurchaseAmmoPackMessage,
-    PurchaseItemMessage, PurchaseReactorMessage, SIM_FIXED_HZ, Shield, SimPaused, SimPlugin,
-    StatusEffects, ThornsArcMessage, ToggleEquipMessage, UpgradeItemMessage,
+    Alien, AlienWander, AmmoStock, Combatant, DevCommandMessage, FireCooldown, Health,
+    LaserProjectile, Player, PlayerInput, PlayerLoadout, PlayerProgression, Position2D,
+    PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage, SIM_FIXED_HZ, Shield,
+    SimPaused, SimPlugin, StatusEffects, ThornsArcMessage, ToggleEquipMessage, UpgradeItemMessage,
 };
 
 fn build_headless_sim_app(shuffle_seed: u64) -> App {
@@ -248,6 +251,11 @@ fn test_reactive_shield_thorns_retaliation() {
                 orbit_direction: 1.0,
                 heading: 0.0,
             },
+            Combatant {
+                faction: Faction::Enemy,
+                hit_radius: alien_hit_radius(AlienType::Juggernaut),
+                is_targetable: true,
+            },
             Position2D(Vec2::new(2250.0, 2000.0)),
             Transform::from_xyz(2250.0, 2000.0, 5.0),
             Health {
@@ -269,7 +277,8 @@ fn test_reactive_shield_thorns_retaliation() {
 
     app.world_mut().spawn((
         LaserProjectile {
-            owner_is_player: false,
+            faction: Faction::Enemy,
+            owner_entity: Some(attacker),
             ammo_type: LaserAmmoType::Acid,
             angle: std::f32::consts::PI,
             speed: 600.0,
