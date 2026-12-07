@@ -543,4 +543,85 @@ mod tests {
         assert!(decoded.player_hp <= ship_hull_def(ShipHullId::DartMk1).base_hp);
         assert_ne!(decoded.player_pos, PLAYER_SPAWN_POSITION);
     }
+
+    #[test]
+    fn golden_v1_save_remains_loadable() {
+        // Frozen v1 SaveFileEnvelope JSON fixture — DO NOT regenerate unless bumping
+        // SAVE_FORMAT_VERSION with a verified migration path in `decode_and_validate_save`.
+        const FROZEN_V1_SAVE_JSON: &str = r#"{
+  "version": 1,
+  "checksum": 3946468669727667133,
+  "saved_at_unix": 1733600000,
+  "data": {
+    "sector": "AmberBelt",
+    "player_pos": {
+      "x": 1500.0,
+      "y": 2200.0
+    },
+    "player_hp": 18500.0,
+    "player_shield": 9200.0,
+    "xp": 12340,
+    "credits": 85000,
+    "scrap": 140,
+    "aliens_defeated": 42,
+    "active_hull": "Bastion",
+    "owned_hulls": [
+      "DartMk1",
+      "Bastion"
+    ],
+    "inventory": [
+      {
+        "id": "las_1",
+        "name": "Pulse Laser Mk-I",
+        "item_type": "Laser",
+        "tier": 1,
+        "price": 10000,
+        "description": "Entry-level rapid pulse cannon",
+        "stats": {
+          "damage": 100.0,
+          "shield": null,
+          "speed_bonus": null,
+          "power_draw": 6.0,
+          "weapon_archetype": "Pulse",
+          "shield_archetype": null,
+          "regen_delay_reduction_ms": null,
+          "thorns_ratio": null
+        },
+        "equipped": true
+      }
+    ],
+    "equipped_lasers": [
+      "las_1"
+    ],
+    "equipped_generators": [],
+    "purchased_reactors": [
+      "reactor_1"
+    ],
+    "system_upgrades": {
+      "munitions_bay": 2,
+      "missile_silo": 1,
+      "tractor_beam": 3,
+      "nanite_repair": 1,
+      "hull_plating": 2
+    },
+    "ammo_plasma": 1800,
+    "ammo_cryo": 120,
+    "ammo_acid": 60,
+    "ammo_arc": 25,
+    "ammo_sab": 900,
+    "ammo_rockets": 45
+  }
+}"#;
+
+        let decoded = decode_and_validate_save(FROZEN_V1_SAVE_JSON)
+            .expect("frozen v1 golden save must remain loadable");
+        assert_eq!(decoded.sector, SectorId::AmberBelt);
+        assert_eq!(decoded.active_hull, ShipHullId::Bastion);
+        assert_eq!(decoded.credits, 85_000);
+        assert_eq!(decoded.scrap, 140);
+        assert_eq!(decoded.equipped_lasers, vec!["las_1".to_string()]);
+        assert_eq!(decoded.purchased_reactors, vec!["reactor_1".to_string()]);
+        assert_eq!(decoded.system_upgrades.munitions_bay, 2);
+        assert_eq!(decoded.ammo_rockets, 45);
+    }
 }

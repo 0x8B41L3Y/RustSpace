@@ -24,6 +24,15 @@ alwaysApply: true
 2. `crates/sim`: Headless ECS Components, Resources, Messages/Events, States, and Systems. Minimal `bevy` (`default-features = false`, no windowing or GPU rendering). Must have multi-frame headless `App` tests in `cargo test -p sim` with schedule randomization enabled.
 3. `crates/app`: Thin shell for windowing, cameras, sprites, 2D materials/bloom, particles, audio, UI, and OS input mapping into `sim` intents.
 
+## Save-Schema Synchronization & Backward Compatibility
+- Whenever ANY task adds, renames, or modifies persistent player state (progression counters, inventory/equipment, ship hulls, system upgrades, sectors, quests/bounties, or ammo types), you MUST audit and update:
+  1. `crates/domain/src/save.rs` (`SaveData` fields + `decode_and_validate_save` checks).
+  2. `crates/sim` (`extract_save_data` and `LoadSaveDataMessage` / `ResetProgressMessage` handlers).
+  3. `crates/sim/tests/save_load.rs` (asserting the new field survives a full save -> encode -> decode -> restore round-trip).
+- **Backward Compatibility Policy:**
+  - Additive fields on `SaveData` MUST use `#[serde(default)]` so existing `saves/autosave.json` and exported save files remain loadable.
+  - Breaking structural changes MUST increment `SAVE_FORMAT_VERSION` and include an explicit migration step from previous versions in `decode_and_validate_save`.
+
 ## Mandatory Verification Gate
 Before finishing any task, run `./scripts/verify.sh` (which runs inside the `rust-dev` Distrobox container):
 1. `cargo fmt --all -- --check`
