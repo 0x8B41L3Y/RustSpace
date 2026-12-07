@@ -20,6 +20,8 @@ pub struct Alien {
     pub behavior: AlienBehavior,
     /// Strafe orbit direction (`+1.0` CCW, `-1.0` CW) for Skirmisher & Sniper.
     pub orbit_direction: f32,
+    /// Facing angle in radians (`0.0` = `+X`), synced to `Transform::rotation`.
+    pub heading: f32,
 }
 
 /// Marker component for the Base Safe Zone entity.

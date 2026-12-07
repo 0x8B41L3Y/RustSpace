@@ -41,6 +41,12 @@ pub struct PlayerHitMessage {
     pub hp_damage: f32,
 }
 
+/// Emitted whenever the player's hull reaches 0 and they are respawned at the Base Safe Zone.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct PlayerDestroyedMessage {
+    pub position: Vec2,
+}
+
 /// Emitted whenever the player triggers a Micro-Warp Dash.
 #[derive(Message, Debug, Clone, Copy, PartialEq)]
 pub struct PlayerDashMessage {

@@ -1,0 +1,358 @@
+//! Alien status effects, tactical AI movement/firing, heading updates, and respawn wave logic.
+
+use std::f32::consts::TAU;
+
+use bevy::prelude::*;
+use domain::ai::{
+    calculate_chase_velocity, calculate_strafe_velocity, determine_alien_behavior,
+    should_alien_shoot,
+};
+use domain::combat::{distribute_damage, is_destroyed};
+use domain::config::{SHIELD_DAMAGE_RATIO, alien_stats};
+use domain::math::calculate_angle;
+use domain::models::{AlienBehavior, AlienType, LaserAmmoType, Position};
+use domain::movement::clamp_to_world_bounds;
+use domain::spawn::{determine_alien_type, is_advanced_alien};
+use domain::status_effects::{
+    StatusEffectKind, calculate_corrosion_tick_damage, calculate_effective_enemy_speed,
+    prune_expired_effects,
+};
+
+use crate::components::{
+    Alien, AlienWander, FireCooldown, Health, LaserProjectile, Player, Position2D, Shield,
+    SniperTelegraph, StatusEffects,
+};
+use crate::messages::AlienHitMessage;
+use crate::resources::{NextAlienId, PendingAlienRespawns, SimRng, WorldConfig};
+use crate::{from_bevy_vec2, to_bevy_vec2};
+
+use super::{pick_valid_alien_spawn, spawn_alien_entity};
+
+const SNIPER_RANGE: f32 = 550.0;
+const SNIPER_TELEGRAPH_SECS: f32 = 0.35;
+const SNIPER_DAMAGE_MULT: f32 = 1.8;
+
+const JUGGERNAUT_BOLT_DAMAGE_MULT: f32 = 0.75; // 2 parallel bolts = 1.5x total
+const JUGGERNAUT_BOLT_OFFSET_PX: f32 = 14.0;
+
+/// Ticks alien status effects (`Chill`, `Corrode`), prunes expired ones, and applies 1.0s Acid DoT ticks.
+pub fn tick_status_effects_system(
+    time: Res<Time<Fixed>>,
+    mut alien_hit_messages: MessageWriter<AlienHitMessage>,
+    mut alien_q: Query<(
+        Entity,
+        &Alien,
+        &Position2D,
+        &mut Health,
+        &mut Shield,
+        &mut StatusEffects,
+    )>,
+) {
+    let dt = time.delta_secs();
+    let dt_ms = dt * 1000.0;
+
+    for (entity, alien, pos, mut health, mut shield, mut status) in &mut alien_q {
+        if status.active.is_empty() || is_destroyed(health.current) {
+            status.corrosion_tick_timer = 0.0;
+            continue;
+        }
+
+        let has_corrode = status
+            .active
+            .iter()
+            .any(|e| e.kind == StatusEffectKind::Corrode && e.remaining_ms > 0.0);
+
+        if has_corrode {
+            status.corrosion_tick_timer += dt;
+            if status.corrosion_tick_timer >= 1.0 {
+                status.corrosion_tick_timer -= 1.0;
+                let dot = calculate_corrosion_tick_damage(&status.active, 1.0);
+                if dot > 0.0 {
+                    let dmg =
+                        distribute_damage(dot, shield.current, health.current, SHIELD_DAMAGE_RATIO);
+                    shield.current = dmg.remaining_shield;
+                    health.current = dmg.remaining_hp;
+
+                    alien_hit_messages.write(AlienHitMessage {
+                        alien_entity: entity,
+                        alien_id: alien.id,
+                        position: pos.0,
+                        damage: dmg.shield_damage + dmg.hp_damage,
+                        shield_damage: dmg.shield_damage,
+                        hp_damage: dmg.hp_damage,
+                        ammo_type: LaserAmmoType::Acid,
+                    });
+                }
+            }
+        } else {
+            status.corrosion_tick_timer = 0.0;
+        }
+
+        prune_expired_effects(&mut status.active, dt_ms);
+    }
+}
+
+/// Updates alien AI state (chasing, strafing, wandering, safe-zone retreat, Cryo chill slow, heading)
+/// and executes tactical enemy attacks (`Sniper` 0.35s telegraph + `1.8x` shot, `Juggernaut` dual bolts).
+#[allow(clippy::type_complexity)]
+pub fn alien_ai_system(
+    mut commands: Commands,
+    time: Res<Time<Fixed>>,
+    config: Res<WorldConfig>,
+    mut rng: ResMut<SimRng>,
+    player_q: Query<&Position2D, With<Player>>,
+    mut alien_q: Query<
+        (
+            Entity,
+            &mut Alien,
+            &mut Position2D,
+            &mut FireCooldown,
+            &mut AlienWander,
+            &StatusEffects,
+            Option<&mut SniperTelegraph>,
+        ),
+        Without<Player>,
+    >,
+) {
+    let Ok(player_pos_comp) = player_q.single() else {
+        return;
+    };
+
+    let dt = time.delta_secs();
+    let frame_scale = dt * 60.0;
+    let player_pos = from_bevy_vec2(player_pos_comp.0);
+    let safe_zone = config.safe_zone_rect();
+    let bounds = config.world_bounds();
+    let player_in_base = safe_zone.contains(player_pos);
+
+    for (entity, mut alien, mut alien_pos_comp, mut cooldown, mut wander, status, telegraph) in
+        &mut alien_q
+    {
+        cooldown.0 = (cooldown.0 - dt).max(0.0);
+
+        let alien_pos = from_bevy_vec2(alien_pos_comp.0);
+        let ai_res = determine_alien_behavior(
+            alien_pos,
+            player_pos,
+            config.alien_detection_range,
+            player_in_base,
+            alien.behavior,
+        );
+        alien.behavior = ai_res.behavior;
+
+        let stats = alien_stats(alien.alien_type);
+        let slowed_chase_speed = calculate_effective_enemy_speed(stats.chase_speed, &status.active);
+        let step_speed = slowed_chase_speed * frame_scale;
+
+        let next_pos = match alien.behavior {
+            AlienBehavior::Chasing => {
+                let vel = match alien.alien_type {
+                    AlienType::Skirmisher | AlienType::Sniper => calculate_strafe_velocity(
+                        alien_pos,
+                        player_pos,
+                        stats.preferred_range,
+                        step_speed,
+                        alien.orbit_direction,
+                        30.0,
+                    ),
+                    AlienType::Swarmer | AlienType::Juggernaut => {
+                        calculate_chase_velocity(alien_pos, player_pos, step_speed)
+                    }
+                };
+                Position::new(alien_pos.x + vel.dx, alien_pos.y + vel.dy)
+            }
+            AlienBehavior::Wandering => {
+                wander.retarget_timer -= dt;
+                if wander.retarget_timer <= 0.0 {
+                    wander.heading = rng.next_f32() * TAU;
+                    wander.retarget_timer = 2.0 + rng.next_f32() * 4.0;
+                }
+                let wander_speed = step_speed * 0.45;
+                Position::new(
+                    alien_pos.x + wander.heading.cos() * wander_speed,
+                    alien_pos.y + wander.heading.sin() * wander_speed,
+                )
+            }
+        };
+
+        let clamped = clamp_to_world_bounds(next_pos, bounds);
+        if !safe_zone.contains(clamped) {
+            alien_pos_comp.0 = to_bevy_vec2(clamped);
+        } else {
+            let away_angle = calculate_angle(safe_zone.center(), alien_pos);
+            wander.heading = away_angle;
+            let pushed = clamp_to_world_bounds(
+                Position::new(
+                    alien_pos.x + away_angle.cos() * step_speed,
+                    alien_pos.y + away_angle.sin() * step_speed,
+                ),
+                bounds,
+            );
+            alien_pos_comp.0 = to_bevy_vec2(pushed);
+        }
+
+        let updated_alien_pos = from_bevy_vec2(alien_pos_comp.0);
+        alien.heading = match alien.behavior {
+            AlienBehavior::Chasing => calculate_angle(updated_alien_pos, player_pos),
+            AlienBehavior::Wandering => wander.heading,
+        };
+
+        let effective_range = if alien.alien_type == AlienType::Sniper {
+            SNIPER_RANGE
+        } else {
+            config.shooting_range
+        };
+
+        // Handle active Sniper 0.35s charge telegraph
+        if let Some(mut tele) = telegraph {
+            if player_in_base {
+                commands.entity(entity).remove::<SniperTelegraph>();
+                continue;
+            }
+            tele.target_pos = player_pos_comp.0;
+            tele.timer -= dt;
+            if tele.timer <= 0.0 {
+                let shot_angle = calculate_angle(updated_alien_pos, player_pos);
+                let spawn_pos =
+                    alien_pos_comp.0 + Vec2::new(shot_angle.cos(), shot_angle.sin()) * 24.0;
+                commands.spawn((
+                    LaserProjectile {
+                        owner_is_player: false,
+                        ammo_type: LaserAmmoType::Plasma,
+                        angle: shot_angle,
+                        speed: config.laser_speed * 1.15,
+                        traveled: 0.0,
+                        max_range: SNIPER_RANGE * 1.15,
+                        damage: config.alien_damage * SNIPER_DAMAGE_MULT,
+                        is_mortar: false,
+                        splash_radius: 0.0,
+                    },
+                    Position2D(spawn_pos),
+                    Transform::from_xyz(spawn_pos.x, spawn_pos.y, 8.0)
+                        .with_rotation(Quat::from_rotation_z(shot_angle)),
+                ));
+                cooldown.0 = config.alien_shoot_delay_secs;
+                commands.entity(entity).remove::<SniperTelegraph>();
+            }
+            continue;
+        }
+
+        // Standard or tactical enemy firing
+        if cooldown.0 <= 0.0
+            && should_alien_shoot(
+                updated_alien_pos,
+                player_pos,
+                effective_range,
+                player_in_base,
+            )
+        {
+            match alien.alien_type {
+                AlienType::Sniper => {
+                    commands.entity(entity).insert(SniperTelegraph {
+                        target_pos: player_pos_comp.0,
+                        timer: SNIPER_TELEGRAPH_SECS,
+                    });
+                }
+                AlienType::Juggernaut => {
+                    let shot_angle = calculate_angle(updated_alien_pos, player_pos);
+                    let forward = Vec2::new(shot_angle.cos(), shot_angle.sin());
+                    let perp = Vec2::new(-forward.y, forward.x);
+                    for sign in [-1.0_f32, 1.0_f32] {
+                        let spawn_pos = alien_pos_comp.0
+                            + forward * 28.0
+                            + perp * (JUGGERNAUT_BOLT_OFFSET_PX * sign);
+                        commands.spawn((
+                            LaserProjectile {
+                                owner_is_player: false,
+                                ammo_type: LaserAmmoType::Sab,
+                                angle: shot_angle,
+                                speed: config.laser_speed * 0.7,
+                                traveled: 0.0,
+                                max_range: config.shooting_range * 1.1,
+                                damage: config.alien_damage * JUGGERNAUT_BOLT_DAMAGE_MULT,
+                                is_mortar: false,
+                                splash_radius: 0.0,
+                            },
+                            Position2D(spawn_pos),
+                            Transform::from_xyz(spawn_pos.x, spawn_pos.y, 8.0)
+                                .with_rotation(Quat::from_rotation_z(shot_angle)),
+                        ));
+                    }
+                    cooldown.0 = config.alien_shoot_delay_secs;
+                }
+                AlienType::Swarmer | AlienType::Skirmisher => {
+                    let shot_angle = calculate_angle(updated_alien_pos, player_pos);
+                    let spawn_pos =
+                        alien_pos_comp.0 + Vec2::new(shot_angle.cos(), shot_angle.sin()) * 24.0;
+                    commands.spawn((
+                        LaserProjectile {
+                            owner_is_player: false,
+                            ammo_type: LaserAmmoType::Acid,
+                            angle: shot_angle,
+                            speed: config.laser_speed * 0.75,
+                            traveled: 0.0,
+                            max_range: config.shooting_range * 1.1,
+                            damage: config.alien_damage,
+                            is_mortar: false,
+                            splash_radius: 0.0,
+                        },
+                        Position2D(spawn_pos),
+                        Transform::from_xyz(spawn_pos.x, spawn_pos.y, 8.0)
+                            .with_rotation(Quat::from_rotation_z(shot_angle)),
+                    ));
+                    cooldown.0 = config.alien_shoot_delay_secs;
+                }
+            }
+        }
+    }
+}
+
+/// Ticks pending alien respawn timers and spawns replacements outside the Base Safe Zone.
+pub fn alien_respawn_system(
+    mut commands: Commands,
+    time: Res<Time<Fixed>>,
+    config: Res<WorldConfig>,
+    mut respawns: ResMut<PendingAlienRespawns>,
+    mut rng: ResMut<SimRng>,
+    mut next_id: ResMut<NextAlienId>,
+    aliens_q: Query<&Alien>,
+) {
+    if respawns.timers.is_empty() {
+        return;
+    }
+
+    let dt = time.delta_secs();
+    let mut ready_count = 0usize;
+    respawns.timers.retain_mut(|timer| {
+        *timer -= dt;
+        if *timer <= 0.0 {
+            ready_count += 1;
+            false
+        } else {
+            true
+        }
+    });
+
+    if ready_count == 0 {
+        return;
+    }
+
+    let mut juggernauts = aliens_q
+        .iter()
+        .filter(|a| is_advanced_alien(a.alien_type))
+        .count();
+
+    for _ in 0..ready_count {
+        let alien_type = determine_alien_type(
+            juggernauts,
+            config.alien_max_juggernauts,
+            false,
+            rng.next_f32(),
+        );
+        if is_advanced_alien(alien_type) {
+            juggernauts += 1;
+        }
+        let pos = pick_valid_alien_spawn(&config, &mut rng);
+        spawn_alien_entity(&mut commands, alien_type, pos, &mut next_id, &mut rng);
+    }
+}

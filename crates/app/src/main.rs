@@ -38,6 +38,7 @@ struct VectorAssets {
     player_mat: Handle<ColorMaterial>,
     player_core_mat: Handle<ColorMaterial>,
     rocket_mat: Handle<ColorMaterial>,
+    mortar_mat: Handle<ColorMaterial>,
 }
 
 #[derive(Resource, Default)]
@@ -79,44 +80,38 @@ struct ParticleVfx {
 }
 
 fn main() {
-    let workspace_assets = format!("{}/../../assets", env!("CARGO_MANIFEST_DIR"));
-
     App::new()
         .insert_resource(ClearColor(Color::srgb(0.015, 0.02, 0.05)))
         .init_resource::<CameraShake>()
-        .add_plugins(
-            DefaultPlugins
-                .set(AssetPlugin {
-                    file_path: workspace_assets,
-                    ..default()
-                })
-                .set(WindowPlugin {
-                    primary_window: Some(Window {
-                        title: "Spacegame — Bevy 0.20 HDR".to_string(),
-                        ..default()
-                    }),
-                    ..default()
-                }),
-        )
+        .add_plugins(DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                title: "Spacegame — Bevy 0.20 HDR".to_string(),
+                ..default()
+            }),
+            ..default()
+        }))
         .add_plugins((RemotePlugin::default(), RemoteHttpPlugin::default()))
         .add_plugins((SimPlugin, GameUiPlugin))
         .add_systems(Startup, (setup_camera, init_vector_assets, spawn_starfield))
         .add_systems(
             Update,
             (
-                bridge_os_input,
-                attach_player_visuals,
-                attach_alien_visuals,
-                attach_projectile_visuals,
-                attach_rocket_visuals,
-                sync_player_orientation_and_thrusters,
-                spawn_combat_vfx_from_messages,
-                spawn_rocket_ember_trails,
-                update_alien_tints_and_hit_flash,
-                tick_and_draw_vfx,
                 follow_player_camera,
+                bridge_os_input,
+                (
+                    attach_player_visuals,
+                    attach_alien_visuals,
+                    attach_projectile_visuals,
+                    attach_rocket_visuals,
+                ),
+                sync_player_orientation_and_thrusters.run_if(sim::systems::sim_is_playing),
+                spawn_combat_vfx_from_messages,
+                spawn_rocket_ember_trails.run_if(sim::systems::sim_is_playing),
+                update_alien_tints_and_hit_flash.run_if(sim::systems::sim_is_playing),
+                tick_and_draw_vfx.run_if(sim::systems::sim_is_playing),
                 draw_world_gizmos,
-            ),
+            )
+                .chain(),
         )
         .run();
 }
@@ -148,6 +143,7 @@ fn init_vector_assets(
         player_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.45, 2.1, 2.8))),
         player_core_mat: materials.add(ColorMaterial::from_color(Color::srgb(2.6, 3.2, 3.8))),
         rocket_mat: materials.add(ColorMaterial::from_color(Color::srgb(3.2, 1.4, 0.25))),
+        mortar_mat: materials.add(ColorMaterial::from_color(Color::srgb(3.2, 1.3, 0.25))),
     });
 }
 
@@ -243,15 +239,27 @@ fn bridge_os_input(
         player_input.selected_ammo = LaserAmmoType::Sab;
     }
 
-    // Quick-test weapon archetype hotkeys: F1–F4
-    if keys.just_pressed(KeyCode::F1) {
-        player_input.weapon_archetype_override = Some(WeaponArchetype::Pulse);
+    // Quick-test weapon archetype hotkeys: F1–F4 (press same key again or F5 to reset to loadout)
+    let hotkey_archetype = if keys.just_pressed(KeyCode::F1) {
+        Some(WeaponArchetype::Pulse)
     } else if keys.just_pressed(KeyCode::F2) {
-        player_input.weapon_archetype_override = Some(WeaponArchetype::Flak);
+        Some(WeaponArchetype::Flak)
     } else if keys.just_pressed(KeyCode::F3) {
-        player_input.weapon_archetype_override = Some(WeaponArchetype::Railgun);
+        Some(WeaponArchetype::Railgun)
     } else if keys.just_pressed(KeyCode::F4) {
-        player_input.weapon_archetype_override = Some(WeaponArchetype::Mortar);
+        Some(WeaponArchetype::Mortar)
+    } else {
+        None
+    };
+    if let Some(arch) = hotkey_archetype {
+        player_input.weapon_archetype_override =
+            if player_input.weapon_archetype_override == Some(arch) {
+                None
+            } else {
+                Some(arch)
+            };
+    } else if keys.just_pressed(KeyCode::F5) {
+        player_input.weapon_archetype_override = None;
     }
 
     if let (Ok(window), Ok((camera, cam_transform))) = (window_q.single(), camera_q.single())
@@ -309,7 +317,6 @@ fn attach_alien_visuals(
 fn attach_projectile_visuals(
     mut commands: Commands,
     assets: Res<VectorAssets>,
-    mut materials: ResMut<Assets<ColorMaterial>>,
     proj_q: Query<(Entity, &LaserProjectile), (Without<Sprite>, Without<Mesh2d>)>,
 ) {
     for (entity, proj) in &proj_q {
@@ -320,10 +327,10 @@ fn attach_projectile_visuals(
         };
 
         if proj.is_mortar {
-            let mat = materials.add(ColorMaterial::from_color(Color::srgb(3.2, 1.3, 0.25)));
-            commands
-                .entity(entity)
-                .insert((Mesh2d(assets.mortar_mesh.clone()), MeshMaterial2d(mat)));
+            commands.entity(entity).insert((
+                Mesh2d(assets.mortar_mesh.clone()),
+                MeshMaterial2d(assets.mortar_mat.clone()),
+            ));
         } else {
             commands
                 .entity(entity)

@@ -1,0 +1,164 @@
+//! Player movement, Micro-Warp Dash, aiming, and out-of-combat auto-repair systems.
+
+use bevy::prelude::*;
+use domain::combat::is_destroyed;
+use domain::math::calculate_angle;
+use domain::movement::{
+    calculate_dash_endpoint, calculate_keyboard_movement, can_use_dash, is_facing_left,
+};
+use domain::repair::{apply_repair, calculate_repair_tick, should_start_repair};
+
+use crate::components::{AimState, DashState, Health, LastHitTime, Player, Position2D, Shield};
+use crate::messages::PlayerDashMessage;
+use crate::resources::{PlayerInput, PlayerLoadout, WorldConfig};
+use crate::{from_bevy_vec2, to_bevy_vec2};
+
+/// Handles WASD keyboard movement and Micro-Warp Dash (300px, 120ms travel, 3s cooldown).
+pub fn player_movement_and_dash_system(
+    time: Res<Time<Fixed>>,
+    config: Res<WorldConfig>,
+    loadout: Res<PlayerLoadout>,
+    mut input: ResMut<PlayerInput>,
+    mut dash_messages: MessageWriter<PlayerDashMessage>,
+    mut player_q: Query<(&mut Position2D, &mut DashState, &AimState), With<Player>>,
+) {
+    let Ok((mut pos, mut dash, aim)) = player_q.single_mut() else {
+        return;
+    };
+
+    let dt = time.delta_secs();
+    let now_secs = time.elapsed_secs_f64();
+
+    if dash.is_dashing() {
+        dash.active_timer = (dash.active_timer - dt).max(0.0);
+        let progress = if config.dash_duration_secs > 0.0 {
+            1.0 - (dash.active_timer / config.dash_duration_secs).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        pos.0 = dash.start.lerp(dash.end, progress);
+        input.dash_pressed = false;
+        return;
+    }
+
+    if input.dash_pressed {
+        input.dash_pressed = false;
+        let now_ms = (now_secs * 1000.0) as f32;
+        let last_ms = (dash.last_dash_time * 1000.0) as f32;
+        let cooldown_ms = config.dash_cooldown_secs * 1000.0;
+
+        if can_use_dash(now_ms, last_ms, cooldown_ms) {
+            let dir_angle = if input.move_axis.length_squared() > 1e-4 {
+                input.move_axis.y.atan2(input.move_axis.x)
+            } else {
+                aim.angle
+            };
+            let end_domain = calculate_dash_endpoint(
+                from_bevy_vec2(pos.0),
+                dir_angle,
+                config.dash_distance,
+                Some(config.world_bounds()),
+            );
+            let start = pos.0;
+            let end = to_bevy_vec2(end_domain);
+
+            dash.last_dash_time = now_secs;
+            dash.active_timer = (config.dash_duration_secs - dt).max(0.0);
+            dash.start = start;
+            dash.end = end;
+
+            let progress = if config.dash_duration_secs > 0.0 {
+                1.0 - (dash.active_timer / config.dash_duration_secs).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            pos.0 = start.lerp(end, progress);
+
+            dash_messages.write(PlayerDashMessage { start, end });
+            return;
+        }
+    }
+
+    let step_speed =
+        config.player_speed_per_60hz * loadout.stats.total_speed_multiplier * (dt * 60.0);
+    let move_res = calculate_keyboard_movement(
+        from_bevy_vec2(pos.0),
+        input.move_axis.y > 0.0,
+        input.move_axis.y < 0.0,
+        input.move_axis.x < 0.0,
+        input.move_axis.x > 0.0,
+        step_speed,
+        Some(config.world_bounds()),
+    );
+    pos.0 = to_bevy_vec2(move_res.new_pos);
+}
+
+/// Computes 360° aim angle and hemisphere-flip state from player position to cursor world pos.
+pub fn player_aiming_system(
+    input: Res<PlayerInput>,
+    mut player_q: Query<(&Position2D, &mut AimState), With<Player>>,
+) {
+    let Ok((pos, mut aim)) = player_q.single_mut() else {
+        return;
+    };
+
+    aim.target_world = input.aim_world_pos;
+    let delta = input.aim_world_pos - pos.0;
+    if delta.length_squared() > 1e-4 {
+        aim.angle = calculate_angle(from_bevy_vec2(pos.0), from_bevy_vec2(input.aim_world_pos));
+        aim.facing_left = is_facing_left(aim.angle);
+    }
+}
+
+/// Regenerates player HP and shield after `effective_regen_delay_ms` has elapsed since `LastHitTime`.
+pub fn player_auto_repair_system(
+    time: Res<Time<Fixed>>,
+    config: Res<WorldConfig>,
+    loadout: Res<PlayerLoadout>,
+    mut player_q: Query<(&mut Health, &mut Shield, &LastHitTime), With<Player>>,
+) {
+    let Ok((mut health, mut shield, last_hit)) = player_q.single_mut() else {
+        return;
+    };
+
+    if is_destroyed(health.current) {
+        return;
+    }
+
+    let dt = time.delta_secs();
+    let now_ms = (time.elapsed_secs_f64() * 1000.0) as f32;
+    let last_hit_ms = (last_hit.0 * 1000.0) as f32;
+    let delay_ms = loadout.stats.effective_regen_delay_ms;
+
+    let repairing = should_start_repair(
+        health.current,
+        health.max,
+        now_ms,
+        last_hit_ms,
+        delay_ms,
+        Some((shield.current, shield.max)),
+    );
+    if !repairing {
+        return;
+    }
+
+    let tick = calculate_repair_tick(
+        health.current,
+        shield.current,
+        health.max,
+        shield.max,
+        config.auto_repair_hp_per_tick * dt,
+        config.auto_repair_shield_rate * dt,
+        true,
+    );
+    let repaired = apply_repair(
+        health.current,
+        shield.current,
+        health.max,
+        shield.max,
+        tick.hp_gain,
+        tick.shield_gain,
+    );
+    health.current = repaired.new_hp;
+    shield.current = repaired.new_shield;
+}

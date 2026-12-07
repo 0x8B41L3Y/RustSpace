@@ -9,7 +9,7 @@ use bevy::time::TimeUpdateStrategy;
 use domain::models::{AlienBehavior, AlienType, AmmoPackKind, LaserAmmoType, WeaponArchetype};
 use sim::{
     Alien, AlienWander, AmmoStock, DevCommandMessage, FireCooldown, Health, LaserProjectile,
-    Player, PlayerLoadout, PlayerProgression, Position2D, PurchaseAmmoPackMessage,
+    Player, PlayerInput, PlayerLoadout, PlayerProgression, Position2D, PurchaseAmmoPackMessage,
     PurchaseItemMessage, PurchaseReactorMessage, SIM_FIXED_HZ, Shield, SimPaused, SimPlugin,
     StatusEffects, ThornsArcMessage, ToggleEquipMessage, UpgradeItemMessage,
 };
@@ -246,6 +246,7 @@ fn test_reactive_shield_thorns_retaliation() {
                 alien_type: AlienType::Juggernaut,
                 behavior: AlienBehavior::Chasing,
                 orbit_direction: 1.0,
+                heading: 0.0,
             },
             Position2D(Vec2::new(2250.0, 2000.0)),
             Transform::from_xyz(2250.0, 2000.0, 5.0),
@@ -298,5 +299,42 @@ fn test_reactive_shield_thorns_retaliation() {
     assert!(
         !msgs.is_empty(),
         "ThornsArcMessage should have been emitted on Reactive shield retaliation"
+    );
+}
+
+#[test]
+fn test_equip_clears_weapon_archetype_override() {
+    let mut app = build_headless_sim_app(0xE001_0005);
+
+    app.world_mut().resource_mut::<PlayerProgression>().credits = 500_000;
+    app.world_mut()
+        .resource_mut::<PlayerInput>()
+        .weapon_archetype_override = Some(WeaponArchetype::Mortar);
+
+    // Purchasing and auto-equipping a laser clears weapon_archetype_override
+    app.world_mut().write_message(PurchaseItemMessage {
+        item_id: "las_6".to_string(),
+    });
+    step_ticks(&mut app, 1);
+    assert_eq!(
+        app.world()
+            .resource::<PlayerInput>()
+            .weapon_archetype_override,
+        None
+    );
+
+    // Setting override again and unequipping via ToggleEquipMessage also clears it
+    app.world_mut()
+        .resource_mut::<PlayerInput>()
+        .weapon_archetype_override = Some(WeaponArchetype::Flak);
+    app.world_mut().write_message(ToggleEquipMessage {
+        item_id: "las_6".to_string(),
+    });
+    step_ticks(&mut app, 1);
+    assert_eq!(
+        app.world()
+            .resource::<PlayerInput>()
+            .weapon_archetype_override,
+        None
     );
 }

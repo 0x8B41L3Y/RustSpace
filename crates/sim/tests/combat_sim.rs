@@ -11,9 +11,9 @@ use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use domain::models::{AlienBehavior, AlienType, LaserAmmoType, WeaponArchetype};
 use sim::{
-    Alien, AlienWander, AmmoStock, FireCooldown, Health, HomingRocket, LaserProjectile,
-    LastHitTime, Player, PlayerInput, PlayerProgression, Position2D, SIM_FIXED_HZ, Shield,
-    SimPlugin, StatusEffects, WorldConfig,
+    Alien, AlienWander, AmmoStock, DashState, FireCooldown, Health, HomingRocket, LaserProjectile,
+    LastHitTime, Player, PlayerDestroyedMessage, PlayerInput, PlayerProgression, Position2D,
+    SIM_FIXED_HZ, Shield, SimPlugin, SniperTelegraph, StatusEffects, WorldConfig,
 };
 
 fn build_headless_sim_app(shuffle_seed: u64) -> App {
@@ -76,6 +76,7 @@ fn spawn_test_alien(
                 alien_type,
                 behavior: AlienBehavior::Wandering,
                 orbit_direction: 1.0,
+                heading: 0.0,
             },
             Position2D(pos),
             Transform::from_xyz(pos.x, pos.y, 5.0),
@@ -708,4 +709,99 @@ fn test_weapon_archetypes_flak_railgun_mortar() {
             "Expected 500 splash mortar damage (50%), got {splash_lost}"
         );
     }
+}
+
+#[test]
+fn test_player_death_emits_message_and_respawns_at_base() {
+    let mut app = build_headless_sim_app(0xBBBB_0001);
+    clear_all_aliens(&mut app);
+
+    let safe_zone = app.world().resource::<WorldConfig>().safe_zone_rect();
+    let expected_center = Vec2::new(safe_zone.center().x, safe_zone.center().y);
+    let death_pos = Vec2::new(1500.0, 1500.0);
+
+    // Place player outside the safe zone with 0 HP, depleted shield, and active dash state
+    {
+        let mut q = app.world_mut().query_filtered::<(
+            &mut Position2D,
+            &mut Health,
+            &mut Shield,
+            &mut DashState,
+            &mut LastHitTime,
+        ), With<Player>>();
+        let (mut pos, mut hp, mut sh, mut dash, mut last_hit) =
+            q.single_mut(app.world_mut()).unwrap();
+        pos.0 = death_pos;
+        hp.current = 0.0;
+        sh.current = 0.0;
+        dash.last_dash_time = 5.0;
+        dash.active_timer = 0.1;
+        dash.start = death_pos;
+        dash.end = death_pos;
+        last_hit.0 = 5.0;
+    }
+
+    // Spawn a Sniper with an active SniperTelegraph locking onto the player
+    let sniper = spawn_test_alien(
+        &mut app,
+        701,
+        AlienType::Sniper,
+        Vec2::new(1800.0, 1500.0),
+        5_000.0,
+        3_000.0,
+    );
+    app.world_mut().entity_mut(sniper).insert(SniperTelegraph {
+        target_pos: death_pos,
+        timer: 0.25,
+    });
+
+    // Step 1 fixed tick: player_death_and_respawn_system should trigger
+    step_fixed_ticks(&mut app, 1);
+
+    // 1. PlayerDestroyedMessage emitted with death position
+    let destroyed_msgs = app.world().resource::<Messages<PlayerDestroyedMessage>>();
+    let mut cursor = destroyed_msgs.get_cursor();
+    let events: Vec<PlayerDestroyedMessage> = cursor.read(destroyed_msgs).copied().collect();
+    assert_eq!(
+        events.len(),
+        1,
+        "Expected exactly 1 PlayerDestroyedMessage on player death"
+    );
+    assert!(
+        events[0].position.distance(death_pos) < 1.0,
+        "Expected PlayerDestroyedMessage at death position {death_pos}, got {}",
+        events[0].position
+    );
+
+    // 2. Player respawned at Base Safe Zone center with full HP/Shield and reset DashState/LastHitTime
+    {
+        let mut q = app.world_mut().query_filtered::<(
+            &Position2D,
+            &Health,
+            &Shield,
+            &DashState,
+            &LastHitTime,
+        ), With<Player>>();
+        let (pos, hp, sh, dash, last_hit) = q.single(app.world()).unwrap();
+        assert!(
+            safe_zone.contains(domain::Position::new(pos.0.x, pos.0.y)),
+            "Player should respawn inside Base Safe Zone, got {}",
+            pos.0
+        );
+        assert!(
+            pos.0.distance(expected_center) < 1.0,
+            "Player should respawn at Base Safe Zone center {expected_center}, got {}",
+            pos.0
+        );
+        assert_eq!(hp.current, hp.max, "Player HP should be fully restored");
+        assert_eq!(sh.current, sh.max, "Player Shield should be fully restored");
+        assert!(!dash.is_dashing(), "DashState should be reset");
+        assert!(last_hit.0 < 0.0, "LastHitTime should be reset");
+    }
+
+    // 3. SniperTelegraph cleared on the sniper targeting the dead player
+    assert!(
+        app.world().get::<SniperTelegraph>(sniper).is_none(),
+        "SniperTelegraph should be cleared on player death"
+    );
 }

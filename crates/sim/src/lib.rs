@@ -18,10 +18,10 @@ pub use components::{
 };
 pub use messages::{
     AlienDestroyedMessage, AlienHitMessage, ChainLightningMessage, DevCommandMessage,
-    EmpBurstMessage, MortarExplodedMessage, PlayerDashMessage, PlayerHitMessage, PlayerShotMessage,
-    PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage, RailgunFiredMessage,
-    RocketExplodedMessage, ShieldDrainMessage, ThornsArcMessage, ToggleEquipMessage,
-    UpgradeItemMessage,
+    EmpBurstMessage, MortarExplodedMessage, PlayerDashMessage, PlayerDestroyedMessage,
+    PlayerHitMessage, PlayerShotMessage, PurchaseAmmoPackMessage, PurchaseItemMessage,
+    PurchaseReactorMessage, RailgunFiredMessage, RocketExplodedMessage, ShieldDrainMessage,
+    ThornsArcMessage, ToggleEquipMessage, UpgradeItemMessage,
 };
 pub use resources::{
     AmmoStock, NextAlienId, PendingAlienRespawns, PlayerInput, PlayerLoadout, PlayerProgression,
@@ -80,6 +80,7 @@ impl Plugin for SimPlugin {
             .add_message::<AlienHitMessage>()
             .add_message::<AlienDestroyedMessage>()
             .add_message::<PlayerHitMessage>()
+            .add_message::<PlayerDestroyedMessage>()
             .add_message::<PlayerDashMessage>()
             .add_message::<RocketExplodedMessage>()
             .add_message::<EmpBurstMessage>()
@@ -111,14 +112,12 @@ impl Plugin for SimPlugin {
                     .chain(),
             )
             .add_systems(Startup, systems::spawn_initial_world)
+            .add_systems(Update, systems::process_economy_and_loadout_system)
             .add_systems(
                 FixedUpdate,
                 (
-                    (
-                        systems::process_economy_and_loadout_system,
-                        systems::increment_sim_tick.run_if(systems::sim_is_playing),
-                    )
-                        .chain()
+                    systems::increment_sim_tick
+                        .run_if(systems::sim_is_playing)
                         .in_set(SimSet::Input),
                     systems::player_movement_and_dash_system
                         .run_if(systems::sim_is_playing)
@@ -143,7 +142,11 @@ impl Plugin for SimPlugin {
                         .chain()
                         .run_if(systems::sim_is_playing)
                         .in_set(SimSet::Ai),
-                    systems::alien_destruction_system
+                    (
+                        systems::alien_destruction_system,
+                        systems::player_death_and_respawn_system,
+                    )
+                        .chain()
                         .run_if(systems::sim_is_playing)
                         .in_set(SimSet::Combat),
                     systems::player_auto_repair_system
