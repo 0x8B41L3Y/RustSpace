@@ -8,20 +8,22 @@ use domain::ai::{
     ShieldHealCandidate, calculate_mine_trigger, calculate_strafe_velocity,
     find_best_shield_heal_target,
 };
-use domain::combat::{distribute_damage, is_destroyed};
-use domain::config::{BASE_SAFE_ZONE, PLAYER_HIT_RADIUS, SHIELD_DAMAGE_RATIO, alien_stats};
-use domain::models::{AlienBehavior, AlienType, Position};
+use domain::combat::is_destroyed;
+use domain::config::{BASE_SAFE_ZONE, PLAYER_HIT_RADIUS, alien_hit_radius, alien_stats};
+use domain::models::{AlienBehavior, AlienType, Faction, LaserAmmoType, Position};
 use domain::movement::clamp_to_world_bounds;
 use domain::sector::{SectorId, sector_definition};
 
 use crate::components::{
-    Alien, AlienWander, AmbientShip, AmbientShipKind, CarrierSpawner, DashState, FireCooldown,
-    Health, LastHitTime, MineLayerCooldown, MiteOwner, Player, Position2D, ProximityMine, Shield,
+    Alien, AlienWander, AmbientShip, AmbientShipKind, CarrierSpawner, Combatant, DashState,
+    FireCooldown, Health, MineLayerCooldown, MiteOwner, Position2D, ProximityMine, Shield,
     ShieldTether, StatusEffects,
 };
-use crate::messages::{MineDetonatedMessage, MiteSpawnedMessage, PlayerHitMessage};
-use crate::resources::{NextAlienId, PlayerLoadout, SimRng, WorldConfig};
+use crate::messages::{MineDetonatedMessage, MiteSpawnedMessage};
+use crate::resources::{NextAlienId, PlayerLoadout, SimRng, SpatialIndex, WorldConfig};
 use crate::{from_bevy_vec2, to_bevy_vec2};
+
+use super::combat::{CombatHitMessages, CombatantHitQuery, apply_combat_hit};
 
 pub const WEAVER_HEAL_RANGE: f32 = 360.0;
 pub const WEAVER_HEAL_PER_SEC: f32 = 450.0;
@@ -92,62 +94,73 @@ pub(super) fn spawn_frontier_ambient_ships(commands: &mut Commands) {
     }
 }
 
-/// `AegisWeaver` support drone system: locates the best injured ally within `360px`,
-/// orbits near it, regenerates `450 shield/sec`, and maintains `ShieldTether` for VFX.
+/// `AegisWeaver` support drone system: queries nearby allied [`Combatant`]s within `360px` via
+/// [`SpatialIndex`], orbits the best injured ally, regenerates `450 shield/sec`, and maintains
+/// `ShieldTether` for VFX.
 #[allow(clippy::type_complexity)]
 pub fn aegis_weaver_support_system(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     config: Res<WorldConfig>,
-    mut alien_q: Query<
-        (
-            Entity,
-            &mut Alien,
-            &mut Position2D,
-            &Health,
-            &mut Shield,
-            Option<&ShieldTether>,
-        ),
-        Without<Player>,
-    >,
+    spatial_index: Res<SpatialIndex>,
+    mut combatant_q: Query<(
+        Entity,
+        &Combatant,
+        &mut Position2D,
+        &Health,
+        &mut Shield,
+        Option<&mut Alien>,
+        Option<&ShieldTether>,
+    )>,
 ) {
     let dt = time.delta_secs();
     let frame_scale = dt * 60.0;
     let bounds = config.world_bounds();
 
-    // Snapshot all live aliens for target evaluation
-    let candidates: Vec<(Entity, ShieldHealCandidate)> = alien_q
+    let weavers: Vec<(Entity, Faction, Vec2, f32, bool)> = combatant_q
         .iter()
-        .filter(|(_, _, _, hp, _, _)| !is_destroyed(hp.current))
-        .map(|(e, a, p, _, sh, _)| {
-            (
-                e,
-                ShieldHealCandidate {
-                    id: a.id,
-                    alien_type: a.alien_type,
-                    position: from_bevy_vec2(p.0),
-                    shield_current: sh.current,
-                    shield_max: sh.max,
-                },
-            )
+        .filter_map(|(e, c, p, hp, _, alien, tether)| {
+            let a = alien?;
+            if a.alien_type == AlienType::AegisWeaver && !is_destroyed(hp.current) {
+                Some((e, c.faction, p.0, a.orbit_direction, tether.is_some()))
+            } else {
+                None
+            }
         })
         .collect();
-    let domain_candidates: Vec<ShieldHealCandidate> = candidates.iter().map(|(_, c)| *c).collect();
 
-    let weavers: Vec<(Entity, u64, Vec2, f32, bool)> = alien_q
-        .iter()
-        .filter(|(_, a, _, hp, _, _)| {
-            a.alien_type == AlienType::AegisWeaver && !is_destroyed(hp.current)
-        })
-        .map(|(e, a, p, _, _, tether)| (e, a.id, p.0, a.orbit_direction, tether.is_some()))
-        .collect();
-
+    let mut nearby: Vec<Entity> = Vec::with_capacity(16);
+    let mut local_candidates: Vec<(Entity, ShieldHealCandidate)> = Vec::with_capacity(16);
+    let mut domain_candidates: Vec<ShieldHealCandidate> = Vec::with_capacity(16);
     let mut heal_ops: Vec<(Entity, f32)> = Vec::new();
     let mut tether_updates: Vec<(Entity, Option<(Entity, Vec2)>)> = Vec::new();
 
-    for (weaver_entity, weaver_id, weaver_pos, orbit_dir, had_tether) in weavers {
+    for (weaver_entity, weaver_faction, weaver_pos, orbit_dir, had_tether) in weavers {
+        spatial_index.query_radius(weaver_pos, WEAVER_HEAL_RANGE, &mut nearby);
+        local_candidates.clear();
+        domain_candidates.clear();
+
+        for &cand_entity in &nearby {
+            if let Ok((_, cand_c, cand_pos, cand_hp, cand_sh, cand_alien, _)) =
+                combatant_q.get(cand_entity)
+                && cand_c.is_targetable
+                && !is_destroyed(cand_hp.current)
+                && weaver_faction.is_allied_with(cand_c.faction)
+            {
+                let cand = ShieldHealCandidate {
+                    id: cand_entity.to_bits(),
+                    alien_type: cand_alien.map_or(AlienType::Swarmer, |a| a.alien_type),
+                    position: from_bevy_vec2(cand_pos.0),
+                    shield_current: cand_sh.current,
+                    shield_max: cand_sh.max,
+                };
+                local_candidates.push((cand_entity, cand));
+                domain_candidates.push(cand);
+            }
+        }
+
         let best_id = find_best_shield_heal_target(
-            weaver_id,
+            weaver_entity.to_bits(),
             from_bevy_vec2(weaver_pos),
             WEAVER_HEAL_RANGE,
             &domain_candidates,
@@ -155,15 +168,15 @@ pub fn aegis_weaver_support_system(
 
         if let Some(target_id) = best_id
             && let Some(&(target_entity, target_cand)) =
-                candidates.iter().find(|(_, c)| c.id == target_id)
+                local_candidates.iter().find(|(_, c)| c.id == target_id)
         {
             let target_pos = to_bevy_vec2(target_cand.position);
             heal_ops.push((target_entity, WEAVER_HEAL_PER_SEC * dt));
             tether_updates.push((weaver_entity, Some((target_entity, target_pos))));
 
             // Gently orbit around the healed ally
-            if let Ok((_, mut weaver_alien, mut weaver_pos_comp, _, _, _)) =
-                alien_q.get_mut(weaver_entity)
+            if let Ok((_, _, mut weaver_pos_comp, _, _, Some(mut weaver_alien), _)) =
+                combatant_q.get_mut(weaver_entity)
             {
                 let step_speed = alien_stats(AlienType::AegisWeaver).chase_speed * frame_scale;
                 let vel = calculate_strafe_velocity(
@@ -192,7 +205,7 @@ pub fn aegis_weaver_support_system(
     }
 
     for (target_entity, amount) in heal_ops {
-        if let Ok((_, _, _, hp, mut shield, _)) = alien_q.get_mut(target_entity)
+        if let Ok((_, _, _, hp, mut shield, _, _)) = combatant_q.get_mut(target_entity)
             && !is_destroyed(hp.current)
         {
             shield.current = (shield.current + amount).min(shield.max);
@@ -212,39 +225,53 @@ pub fn aegis_weaver_support_system(
 }
 
 /// `HiveCarrier` system: periodically deploys up to `2` `Mite` drones (capped at `6` active per carrier)
-/// whenever the player is within `750px` and outside any safe zone.
+/// whenever any hostile [`Combatant`] is within `750px` (outside any active safe zone) via [`SpatialIndex`].
 #[allow(clippy::too_many_arguments)]
 pub fn hive_carrier_spawn_system(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     config: Res<WorldConfig>,
+    spatial_index: Res<SpatialIndex>,
     mut rng: ResMut<SimRng>,
     mut next_id: ResMut<NextAlienId>,
     mut mite_msgs: MessageWriter<MiteSpawnedMessage>,
-    player_q: Query<&Position2D, With<Player>>,
-    mut carrier_q: Query<(Entity, &Position2D, &Health, &mut CarrierSpawner), With<Alien>>,
+    target_q: Query<(&Combatant, &Position2D, &Health), Without<CarrierSpawner>>,
+    mut carrier_q: Query<(
+        Entity,
+        &Combatant,
+        &Position2D,
+        &Health,
+        &mut CarrierSpawner,
+    )>,
 ) {
-    let Ok(player_pos) = player_q.single() else {
-        return;
-    };
     let dt = time.delta_secs();
-    let player_in_base = config.is_in_safe_zone(from_bevy_vec2(player_pos.0));
     let bounds = config.world_bounds();
     let mite_stats = alien_stats(AlienType::Mite);
+    let mut nearby: Vec<Entity> = Vec::with_capacity(16);
 
-    for (carrier_entity, carrier_pos, hp, mut spawner) in &mut carrier_q {
+    for (carrier_entity, carrier_combatant, carrier_pos, hp, mut spawner) in &mut carrier_q {
         if is_destroyed(hp.current) {
             continue;
         }
         spawner.cooldown = (spawner.cooldown - dt).max(0.0);
-        if spawner.cooldown > 0.0
-            || player_in_base
-            || spawner.active_mites >= CARRIER_MAX_ACTIVE_MITES
-        {
+        if spawner.cooldown > 0.0 || spawner.active_mites >= CARRIER_MAX_ACTIVE_MITES {
             continue;
         }
 
-        if carrier_pos.0.distance(player_pos.0) > CARRIER_SPAWN_RANGE {
+        spatial_index.query_radius(carrier_pos.0, CARRIER_SPAWN_RANGE, &mut nearby);
+        let has_hostile_in_range = nearby.iter().any(|&cand| {
+            let Ok((cand_c, cand_pos, cand_hp)) = target_q.get(cand) else {
+                return false;
+            };
+            cand_c.is_targetable
+                && !is_destroyed(cand_hp.current)
+                && carrier_combatant.faction.is_hostile_to(cand_c.faction)
+                && !(cand_c.faction == Faction::Player
+                    && config.is_in_safe_zone(from_bevy_vec2(cand_pos.0)))
+                && carrier_pos.0.distance(cand_pos.0) <= CARRIER_SPAWN_RANGE
+        });
+
+        if !has_hostile_in_range {
             continue;
         }
 
@@ -264,6 +291,11 @@ pub fn hive_carrier_spawn_system(
                     behavior: AlienBehavior::Chasing,
                     orbit_direction: 1.0,
                     heading: angle,
+                },
+                Combatant {
+                    faction: carrier_combatant.faction,
+                    hit_radius: alien_hit_radius(AlienType::Mite),
+                    is_targetable: true,
                 },
                 MiteOwner(carrier_entity),
                 Position2D(clamped),
@@ -296,70 +328,74 @@ pub fn hive_carrier_spawn_system(
     }
 }
 
-/// `Sapper` mine-laying & `ProximityMine` arming/detonation system.
+/// `Sapper` mine-laying & `ProximityMine` arming/detonation system using [`SpatialIndex`]
+/// to detect and damage any hostile [`Combatant`] in trigger/blast radius.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sapper_mine_system(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     config: Res<WorldConfig>,
     loadout: Res<PlayerLoadout>,
-    mut player_hit_msgs: MessageWriter<PlayerHitMessage>,
+    spatial_index: Res<SpatialIndex>,
+    mut hit_msgs: CombatHitMessages,
     mut mine_det_msgs: MessageWriter<MineDetonatedMessage>,
-    mut player_q: Query<
-        (
-            &Position2D,
-            &DashState,
-            &mut Health,
-            &mut Shield,
-            &mut LastHitTime,
-        ),
-        With<Player>,
-    >,
-    mut sapper_q: Query<
-        (&Position2D, &Health, &mut MineLayerCooldown),
-        (With<Alien>, Without<Player>, Without<ProximityMine>),
-    >,
-    mut mines_q: Query<
-        (Entity, &Position2D, &mut ProximityMine),
-        (Without<Player>, Without<Alien>),
-    >,
+    mut sapper_cd_q: Query<(Entity, &mut MineLayerCooldown)>,
+    mut mines_q: Query<(Entity, &Position2D, &mut ProximityMine)>,
+    mut combatants_q: CombatantHitQuery,
 ) {
-    let Ok((player_pos, dash, mut player_hp, mut player_shield, mut last_hit)) =
-        player_q.single_mut()
-    else {
-        return;
-    };
-
     let dt = time.delta_secs();
     let now_secs = time.elapsed_secs_f64();
-    let player_in_base = config.is_in_safe_zone(from_bevy_vec2(player_pos.0));
+    let thorns_ratio = loadout.stats.thorns_damage_ratio;
 
-    // 1. Sappers deploy proximity mines while engaged with the player
-    for (sapper_pos, hp, mut cd) in &mut sapper_q {
-        if is_destroyed(hp.current) {
+    let mut nearby: Vec<Entity> = Vec::with_capacity(16);
+    let mut blast_targets: Vec<Entity> = Vec::with_capacity(16);
+
+    // 1. Sappers deploy proximity mines while engaged with any hostile Combatant
+    for (sapper_entity, mut cd) in &mut sapper_cd_q {
+        let Ok((_, sapper_c, sapper_pos, sapper_hp, ..)) = combatants_q.get(sapper_entity) else {
+            continue;
+        };
+        if is_destroyed(sapper_hp.current) {
             continue;
         }
         cd.0 = (cd.0 - dt).max(0.0);
-        if cd.0 <= 0.0
-            && !player_in_base
-            && sapper_pos.0.distance(player_pos.0) <= config.alien_detection_range
-        {
+        if cd.0 > 0.0 {
+            continue;
+        }
+
+        let sapper_pos_v = sapper_pos.0;
+        let sapper_faction = sapper_c.faction;
+        spatial_index.query_radius(sapper_pos_v, config.alien_detection_range, &mut nearby);
+        let has_hostile = nearby.iter().any(|&cand| {
+            let Ok((_, cand_c, cand_pos, cand_hp, ..)) = combatants_q.get(cand) else {
+                return false;
+            };
+            cand_c.is_targetable
+                && !is_destroyed(cand_hp.current)
+                && sapper_faction.is_hostile_to(cand_c.faction)
+                && !(cand_c.faction == Faction::Player
+                    && config.is_in_safe_zone(from_bevy_vec2(cand_pos.0)))
+                && sapper_pos_v.distance(cand_pos.0) <= config.alien_detection_range
+        });
+
+        if has_hostile {
             commands.spawn((
                 ProximityMine {
+                    faction: sapper_faction,
                     arm_timer: MINE_ARM_TIME_SECS,
                     lifetime: MINE_LIFETIME_SECS,
                     trigger_radius: MINE_TRIGGER_RADIUS,
                     blast_radius: MINE_BLAST_RADIUS,
                     damage: MINE_DAMAGE,
                 },
-                Position2D(sapper_pos.0),
-                Transform::from_xyz(sapper_pos.0.x, sapper_pos.0.y, 4.5),
+                Position2D(sapper_pos_v),
+                Transform::from_xyz(sapper_pos_v.x, sapper_pos_v.y, 4.5),
             ));
             cd.0 = SAPPER_MINE_COOLDOWN_SECS;
         }
     }
 
-    // 2. Tick active mines and detonate on armed player proximity
+    // 2. Tick active mines and detonate on armed hostile Combatant proximity
     for (mine_entity, mine_pos, mut mine) in &mut mines_q {
         mine.arm_timer = (mine.arm_timer - dt).max(0.0);
         mine.lifetime -= dt;
@@ -369,32 +405,70 @@ pub fn sapper_mine_system(
             continue;
         }
 
-        let effective_trigger =
-            (mine.trigger_radius + (loadout.hit_radius() - PLAYER_HIT_RADIUS)).max(24.0);
-        if calculate_mine_trigger(
-            from_bevy_vec2(mine_pos.0),
-            from_bevy_vec2(player_pos.0),
-            mine.arm_timer,
-            effective_trigger,
-        ) && !dash.is_dashing()
-            && !player_in_base
-        {
-            let dmg = distribute_damage(
-                mine.damage,
-                player_shield.current,
-                player_hp.current,
-                SHIELD_DAMAGE_RATIO,
-            );
-            player_shield.current = dmg.remaining_shield;
-            player_hp.current = dmg.remaining_hp;
-            last_hit.0 = now_secs;
+        if mine.arm_timer > 0.0 {
+            continue;
+        }
 
-            player_hit_msgs.write(PlayerHitMessage {
-                position: player_pos.0,
-                damage: mine.damage,
-                shield_damage: dmg.shield_damage,
-                hp_damage: dmg.hp_damage,
-            });
+        spatial_index.query_radius(mine_pos.0, mine.trigger_radius + 64.0, &mut nearby);
+        let triggered_entity = nearby.iter().copied().find(|&cand| {
+            let Ok((_, cand_c, cand_pos, cand_hp, _, _, _, cand_dash, _, _)) =
+                combatants_q.get(cand)
+            else {
+                return false;
+            };
+            if !cand_c.is_targetable
+                || is_destroyed(cand_hp.current)
+                || !mine.faction.is_hostile_to(cand_c.faction)
+                || cand_dash.is_some_and(DashState::is_dashing)
+                || (cand_c.faction == Faction::Player
+                    && config.is_in_safe_zone(from_bevy_vec2(cand_pos.0)))
+            {
+                return false;
+            }
+            let effective_trigger =
+                (mine.trigger_radius + (cand_c.hit_radius - PLAYER_HIT_RADIUS)).max(24.0);
+            calculate_mine_trigger(
+                from_bevy_vec2(mine_pos.0),
+                from_bevy_vec2(cand_pos.0),
+                mine.arm_timer,
+                effective_trigger,
+            )
+        });
+
+        if let Some(trigger_target) = triggered_entity {
+            spatial_index.query_radius(mine_pos.0, mine.blast_radius, &mut nearby);
+            blast_targets.clear();
+            for &cand in &nearby {
+                if let Ok((_, cand_c, cand_pos, cand_hp, ..)) = combatants_q.get(cand)
+                    && cand_c.is_targetable
+                    && !is_destroyed(cand_hp.current)
+                    && mine.faction.is_hostile_to(cand_c.faction)
+                    && (cand == trigger_target
+                        || mine_pos.0.distance(cand_pos.0) <= mine.blast_radius)
+                {
+                    blast_targets.push(cand);
+                }
+            }
+            if !blast_targets.contains(&trigger_target) {
+                blast_targets.push(trigger_target);
+            }
+
+            for &target_entity in &blast_targets {
+                apply_combat_hit(
+                    mine.faction,
+                    None,
+                    target_entity,
+                    mine.damage,
+                    LaserAmmoType::Plasma,
+                    now_secs,
+                    &config,
+                    thorns_ratio,
+                    &spatial_index,
+                    &mut combatants_q,
+                    &mut hit_msgs,
+                );
+            }
+
             mine_det_msgs.write(MineDetonatedMessage {
                 pos: mine_pos.0,
                 radius: mine.blast_radius,

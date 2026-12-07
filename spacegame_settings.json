@@ -4,7 +4,7 @@
   "fps_limit": "Vsync",
   "bloom_preset": "Normal",
   "screen_shake": true,
-  "show_fps_overlay": true,
+  "show_fps_overlay": false,
   "show_damage_numbers": true,
   "audio": {
     "master_enabled": false,

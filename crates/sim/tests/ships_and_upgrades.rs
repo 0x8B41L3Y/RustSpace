@@ -6,12 +6,13 @@ use std::time::Duration;
 use bevy::ecs::schedule::{LogLevel, ScheduleBuildSettings, SingleThreadedExecutor};
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
+use domain::config::alien_hit_radius;
 use domain::loot::{LootKind, LootReward};
-use domain::models::{AlienBehavior, AlienType};
+use domain::models::{AlienBehavior, AlienType, Faction};
 use domain::progression::{ShipHullId, ShipUpgradeKind};
 use sim::{
-    Alien, AlienWander, AmmoStock, FireCooldown, Health, HomingRocket, LootPickup, Player,
-    PlayerDashMessage, PlayerInput, PlayerLoadout, PlayerProgression, Position2D,
+    Alien, AlienWander, AmmoStock, Combatant, FireCooldown, Health, HomingRocket, LootPickup,
+    Player, PlayerDashMessage, PlayerInput, PlayerLoadout, PlayerProgression, Position2D,
     PurchaseItemMessage, PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, SIM_FIXED_HZ,
     SelectShipHullMessage, Shield, ShipHullChangedMessage, SimPlugin, StatusEffects,
 };
@@ -203,6 +204,11 @@ fn test_valkyrie_dash_cooldown_and_bastion_damage_perk() {
                 behavior: AlienBehavior::Wandering,
                 orbit_direction: 1.0,
                 heading: 0.0,
+            },
+            Combatant {
+                faction: Faction::Enemy,
+                hit_radius: alien_hit_radius(AlienType::Juggernaut),
+                is_targetable: true,
             },
             Position2D(player_pos + Vec2::new(150.0, 0.0)),
             Transform::from_xyz(player_pos.x + 150.0, player_pos.y, 5.0),

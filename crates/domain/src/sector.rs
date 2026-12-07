@@ -3,22 +3,29 @@
 use serde::{Deserialize, Serialize};
 
 use crate::config::{BASE_SAFE_ZONE, WORLD_BOUNDS};
+use crate::defense::DEFENSE_ARENA_BOUNDS;
 use crate::models::{AlienType, Position, Rect, WorldBounds};
 
-/// Identifier for each connected sector in the 3-sector universe.
+/// Identifier for each connected sector in the universe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum SectorId {
     #[default]
     FrontierBay,
     AmberBelt,
     CrimsonRift,
+    DefenseGate,
 }
 
 impl SectorId {
     /// Returns all sectors in progression order.
     #[must_use]
-    pub const fn all() -> [Self; 3] {
-        [Self::FrontierBay, Self::AmberBelt, Self::CrimsonRift]
+    pub const fn all() -> [Self; 4] {
+        [
+            Self::FrontierBay,
+            Self::AmberBelt,
+            Self::CrimsonRift,
+            Self::DefenseGate,
+        ]
     }
 
     /// 1-based sector number for HUD display.
@@ -28,6 +35,7 @@ impl SectorId {
             Self::FrontierBay => 1,
             Self::AmberBelt => 2,
             Self::CrimsonRift => 3,
+            Self::DefenseGate => 4,
         }
     }
 
@@ -75,6 +83,16 @@ const BOTTOM_RIGHT_GATE_POS: Position = Position::new(7_300.0, 650.0);
 /// Arrival point slightly inward from the bottom-right Jump Gate.
 const BOTTOM_RIGHT_ARRIVAL_POS: Position = Position::new(7_120.0, 820.0);
 
+/// Top-right Galaxy Defense Gate anchor in Frontier Bay.
+const TOP_RIGHT_DEFENSE_GATE_POS: Position = Position::new(7_350.0, 3_350.0);
+/// Arrival point slightly inward from Frontier Bay's Galaxy Defense Gate.
+const TOP_RIGHT_DEFENSE_ARRIVAL_POS: Position = Position::new(7_160.0, 3_180.0);
+
+/// Return Jump Gate inside the Defense Gate arena (south of central Warp Core).
+const DEFENSE_RETURN_GATE_POS: Position = Position::new(1_600.0, 920.0);
+/// Arrival point inside the Defense Gate arena (between Core and return gate).
+const DEFENSE_ARRIVAL_POS: Position = Position::new(1_600.0, 1_040.0);
+
 /// Returns the full [`SectorDefinition`] for `sector`.
 #[must_use]
 pub fn sector_definition(sector: SectorId) -> SectorDefinition {
@@ -91,13 +109,22 @@ pub fn sector_definition(sector: SectorId) -> SectorDefinition {
             max_juggernauts: 0,
             max_carriers: 0,
             bonus_box_cap: 14,
-            jump_gates: vec![JumpGateDef {
-                id: "gate_frontier_to_amber",
-                position: TOP_LEFT_GATE_POS,
-                destination: SectorId::AmberBelt,
-                arrival_position: BOTTOM_RIGHT_ARRIVAL_POS,
-                label: "WARP TO AMBER BELT",
-            }],
+            jump_gates: vec![
+                JumpGateDef {
+                    id: "gate_frontier_to_amber",
+                    position: TOP_LEFT_GATE_POS,
+                    destination: SectorId::AmberBelt,
+                    arrival_position: BOTTOM_RIGHT_ARRIVAL_POS,
+                    label: "WARP TO AMBER BELT",
+                },
+                JumpGateDef {
+                    id: "gate_frontier_to_defense",
+                    position: TOP_RIGHT_DEFENSE_GATE_POS,
+                    destination: SectorId::DefenseGate,
+                    arrival_position: DEFENSE_ARRIVAL_POS,
+                    label: "GALAXY DEFENSE GATE",
+                },
+            ],
         },
         SectorId::AmberBelt => SectorDefinition {
             id: SectorId::AmberBelt,
@@ -146,6 +173,26 @@ pub fn sector_definition(sector: SectorId) -> SectorDefinition {
                 destination: SectorId::AmberBelt,
                 arrival_position: TOP_LEFT_ARRIVAL_POS,
                 label: "WARP TO AMBER BELT",
+            }],
+        },
+        SectorId::DefenseGate => SectorDefinition {
+            id: SectorId::DefenseGate,
+            name: "Galaxy Defense Gate",
+            subtitle: "Tower Defense Arena",
+            world_bounds: DEFENSE_ARENA_BOUNDS,
+            safe_zone: None,
+            credit_multiplier: 1.5,
+            scrap_multiplier: 1.5,
+            alien_cap: 0,
+            max_juggernauts: 4,
+            max_carriers: 2,
+            bonus_box_cap: 0,
+            jump_gates: vec![JumpGateDef {
+                id: "gate_defense_to_frontier",
+                position: DEFENSE_RETURN_GATE_POS,
+                destination: SectorId::FrontierBay,
+                arrival_position: TOP_RIGHT_DEFENSE_ARRIVAL_POS,
+                label: "RETURN TO FRONTIER BAY",
             }],
         },
     }
@@ -226,6 +273,13 @@ pub fn determine_sector_alien_type_with_caps(
                 AlienType::Sapper
             } else {
                 AlienType::AegisWeaver
+            }
+        }
+        SectorId::DefenseGate => {
+            if r < 0.50 {
+                AlienType::Swarmer
+            } else {
+                AlienType::Skirmisher
             }
         }
     }

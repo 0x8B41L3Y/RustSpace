@@ -11,13 +11,15 @@ use bevy::prelude::*;
 use domain::models::{AlienType, WeaponArchetype};
 use domain::settings::AudioSettings;
 use sim::{
-    AlienDestroyedMessage, ChainLightningMessage, EmpBurstMessage, HomingRocket,
-    LootCollectedMessage, MineDetonatedMessage, MortarExplodedMessage, PlayerDashMessage,
-    PlayerDestroyedMessage, PlayerHitMessage, PlayerInput, PlayerLoadout, PlayerShotMessage,
-    RailgunFiredMessage, RocketExplodedMessage, SectorChangedMessage, ShieldDrainMessage,
-    ThornsArcMessage,
+    AlienDestroyedMessage, ChainLightningMessage, DefenseCoreDestroyedMessage, DefenseTurret,
+    DefenseWaveClearedMessage, DefenseWaveStartedMessage, EmpBurstMessage, FleetOrderIssuedMessage,
+    FleetUnitDestroyedMessage, HomingRocket, LootCollectedMessage, MineDetonatedMessage,
+    MortarExplodedMessage, PlayerDashMessage, PlayerDestroyedMessage, PlayerHitMessage,
+    PlayerInput, PlayerLoadout, PlayerShotMessage, RailgunFiredMessage, RocketExplodedMessage,
+    SectorChangedMessage, ShieldDrainMessage, ThornsArcMessage,
 };
 
+use crate::AppSet;
 use crate::settings::AppSettings;
 
 const SAMPLE_RATE: u32 = 44_100;
@@ -233,7 +235,7 @@ impl Plugin for ProceduralAudioPlugin {
             .add_systems(Startup, init_synth_audio_assets)
             .add_systems(
                 Update,
-                (play_combat_and_world_audio_system, play_ui_audio_system),
+                (play_combat_and_world_audio_system, play_ui_audio_system).in_set(AppSet::Audio),
             );
     }
 }
@@ -277,6 +279,11 @@ struct CombatAudioMessages<'w, 's> {
     rocket_exploded: MessageReader<'w, 's, RocketExplodedMessage>,
     mortar_exploded: MessageReader<'w, 's, MortarExplodedMessage>,
     mine_detonated: MessageReader<'w, 's, MineDetonatedMessage>,
+    fleet_destroyed: MessageReader<'w, 's, FleetUnitDestroyedMessage>,
+    fleet_order: MessageReader<'w, 's, FleetOrderIssuedMessage>,
+    wave_started: MessageReader<'w, 's, DefenseWaveStartedMessage>,
+    wave_cleared: MessageReader<'w, 's, DefenseWaveClearedMessage>,
+    core_destroyed: MessageReader<'w, 's, DefenseCoreDestroyedMessage>,
     dash: MessageReader<'w, 's, PlayerDashMessage>,
     emp: MessageReader<'w, 's, EmpBurstMessage>,
     chain: MessageReader<'w, 's, ChainLightningMessage>,
@@ -298,6 +305,7 @@ fn play_combat_and_world_audio_system(
     player_input: Res<PlayerInput>,
     loadout: Res<PlayerLoadout>,
     added_rockets: Query<Entity, Added<HomingRocket>>,
+    added_turrets: Query<Entity, Added<DefenseTurret>>,
     mut msgs: CombatAudioMessages,
 ) {
     let now = time.elapsed_secs();
@@ -367,6 +375,7 @@ fn play_combat_and_world_audio_system(
     if msgs.rocket_exploded.read().next().is_some()
         || msgs.mortar_exploded.read().next().is_some()
         || msgs.mine_detonated.read().next().is_some()
+        || msgs.fleet_destroyed.read().next().is_some()
     {
         small_explosion = true;
     }
@@ -415,6 +424,46 @@ fn play_combat_and_world_audio_system(
             &mut cooldowns,
             now,
             SoundId::DashWarp,
+        );
+    }
+    if msgs.fleet_order.read().next().is_some() {
+        try_play_sound(
+            &mut commands,
+            audio,
+            &assets,
+            &mut cooldowns,
+            now,
+            SoundId::UiClick,
+        );
+    }
+    if !added_turrets.is_empty() || msgs.wave_cleared.read().next().is_some() {
+        try_play_sound(
+            &mut commands,
+            audio,
+            &assets,
+            &mut cooldowns,
+            now,
+            SoundId::UiSuccess,
+        );
+    }
+    if msgs.wave_started.read().next().is_some() {
+        try_play_sound(
+            &mut commands,
+            audio,
+            &assets,
+            &mut cooldowns,
+            now,
+            SoundId::JumpWarp,
+        );
+    }
+    if msgs.core_destroyed.read().next().is_some() {
+        try_play_sound(
+            &mut commands,
+            audio,
+            &assets,
+            &mut cooldowns,
+            now,
+            SoundId::ExplosionLarge,
         );
     }
     if msgs.emp.read().next().is_some() {

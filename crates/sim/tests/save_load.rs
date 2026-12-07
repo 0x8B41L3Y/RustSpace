@@ -7,15 +7,16 @@ use bevy::ecs::schedule::{LogLevel, ScheduleBuildSettings, SingleThreadedExecuto
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use domain::config::PLAYER_SPAWN_POSITION;
+use domain::fleet::FleetUnitKind;
 use domain::progression::{ShipHullId, ShipUpgradeKind};
 use domain::save::{decode_and_validate_save, encode_save};
 use domain::sector::SectorId;
 use sim::{
-    ActiveSector, AmmoStock, Health, JumpGate, LoadSaveDataMessage, Player, PlayerInput,
-    PlayerLoadout, PlayerProgression, Position2D, PurchaseItemMessage, PurchaseReactorMessage,
-    PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, ResetProgressMessage, SIM_FIXED_HZ,
-    SectorChangedMessage, Shield, ShipHullChangedMessage, SimPlugin, extract_save_data_from_world,
-    to_bevy_vec2,
+    ActiveSector, AmmoStock, DefenseWaveState, FleetUnit, Health, JumpGate, LoadSaveDataMessage,
+    Player, PlayerInput, PlayerLoadout, PlayerProgression, Position2D, PurchaseItemMessage,
+    PurchaseReactorMessage, PurchaseShipHullMessage, PurchaseSystemUpgradeMessage,
+    RecruitFleetUnitMessage, ResetProgressMessage, SIM_FIXED_HZ, SectorChangedMessage, Shield,
+    ShipHullChangedMessage, SimPlugin, extract_save_data_from_world, to_bevy_vec2,
 };
 
 fn build_headless_sim_app(shuffle_seed: u64) -> App {
@@ -57,6 +58,9 @@ fn save_encode_decode_reset_and_restore_full_state() {
         prog.xp = 4_250;
         prog.aliens_defeated = 19;
     }
+    app.world_mut()
+        .resource_mut::<DefenseWaveState>()
+        .highest_wave_cleared = 7;
 
     // 2. Buy Bastion hull, equipment, reactor core, and permanent system upgrades
     app.world_mut().write_message(PurchaseShipHullMessage {
@@ -76,6 +80,15 @@ fn save_encode_decode_reset_and_restore_full_state() {
     });
     app.world_mut().write_message(PurchaseSystemUpgradeMessage {
         kind: ShipUpgradeKind::ReinforcedHullPlating,
+    });
+    step_ticks(&mut app, 2);
+
+    // Recruit 2 fleet units (Vanguard + Aegis Drone) to verify fleet persistence
+    app.world_mut().write_message(RecruitFleetUnitMessage {
+        kind: FleetUnitKind::VanguardInterceptor,
+    });
+    app.world_mut().write_message(RecruitFleetUnitMessage {
+        kind: FleetUnitKind::AegisSupportDrone,
     });
     step_ticks(&mut app, 2);
 
@@ -121,6 +134,8 @@ fn save_encode_decode_reset_and_restore_full_state() {
     let validated = decode_and_validate_save(&encoded).expect("decode & validate must succeed");
     assert_eq!(validated.sector, SectorId::AmberBelt);
     assert_eq!(validated.active_hull, ShipHullId::Bastion);
+    assert_eq!(validated.fleet_units.len(), 2);
+    assert_eq!(validated.highest_defense_wave, 7);
 
     // 5. Emit ResetProgressMessage and verify clean reset to FrontierBay DartMk1
     app.world_mut().write_message(ResetProgressMessage);
@@ -145,6 +160,16 @@ fn save_encode_decode_reset_and_restore_full_state() {
         assert!(loadout.purchased_reactors.is_empty());
         assert_eq!(loadout.system_upgrades.munitions_bay, 0);
     }
+    {
+        let mut fq = app.world_mut().query::<&FleetUnit>();
+        assert_eq!(fq.iter(app.world()).count(), 0);
+    }
+    assert_eq!(
+        app.world()
+            .resource::<DefenseWaveState>()
+            .highest_wave_cleared,
+        0
+    );
     {
         let mut q = app
             .world_mut()
@@ -226,4 +251,17 @@ fn save_encode_decode_reset_and_restore_full_state() {
         assert!((sh.current - validated.player_shield).abs() < 1.0);
         assert!(hp.max >= 23_000.0);
     }
+    {
+        let mut fq = app.world_mut().query::<&FleetUnit>();
+        let restored_kinds: Vec<FleetUnitKind> = fq.iter(app.world()).map(|u| u.kind).collect();
+        assert_eq!(restored_kinds.len(), 2);
+        assert!(restored_kinds.contains(&FleetUnitKind::VanguardInterceptor));
+        assert!(restored_kinds.contains(&FleetUnitKind::AegisSupportDrone));
+    }
+    assert_eq!(
+        app.world()
+            .resource::<DefenseWaveState>()
+            .highest_wave_cleared,
+        7
+    );
 }

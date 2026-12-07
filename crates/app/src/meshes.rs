@@ -356,3 +356,176 @@ pub fn build_aegis_titan_ship_mesh() -> Mesh {
     ];
     build_2d_mesh(&vertices, &indices)
 }
+
+/// Sleek sharp twin-wing cyan-white dart (~16px) for `FleetUnitKind::VanguardInterceptor`.
+#[must_use]
+pub fn build_fleet_vanguard_mesh() -> Mesh {
+    let vertices = [
+        [16.0, 0.0, 0.0],    // 0: needle nose
+        [4.0, 4.5, 0.0],     // 1: upper fuselage
+        [-12.0, 14.0, 0.0],  // 2: upper swept wingtip
+        [-7.0, 3.5, 0.0],    // 3: upper notch
+        [-11.0, 0.0, 0.0],   // 4: tail center
+        [-7.0, -3.5, 0.0],   // 5: lower notch
+        [-12.0, -14.0, 0.0], // 6: lower swept wingtip
+        [4.0, -4.5, 0.0],    // 7: lower fuselage
+    ];
+    let indices = [
+        0, 1, 4, // upper body
+        0, 4, 7, // lower body
+        1, 2, 3, // upper wing
+        1, 3, 4, // upper inner wing
+        7, 5, 6, // lower wing
+        7, 4, 5, // lower inner wing
+    ];
+    build_2d_mesh(&vertices, &indices)
+}
+
+/// Bright emerald-cyan spinning double-ring support drone (~18px) for `FleetUnitKind::AegisSupportDrone`.
+#[must_use]
+pub fn build_fleet_aegis_drone_mesh() -> Mesh {
+    let outer_r = 18.0_f32;
+    let inner_r = 12.0_f32;
+    let segments = 8usize;
+    let mut vertices = Vec::with_capacity(segments * 2);
+    for i in 0..segments {
+        let a = (i as f32) * (std::f32::consts::TAU / segments as f32);
+        vertices.push([a.cos() * outer_r, a.sin() * outer_r, 0.0]);
+        vertices.push([a.cos() * inner_r, a.sin() * inner_r, 0.0]);
+    }
+    let mut indices = Vec::with_capacity(segments * 6);
+    for i in 0..segments as u32 {
+        let next = (i + 1) % (segments as u32);
+        let o0 = i * 2;
+        let i0 = i * 2 + 1;
+        let o1 = next * 2;
+        let i1 = next * 2 + 1;
+        indices.extend_from_slice(&[o0, o1, i0, i0, o1, i1]);
+    }
+    build_2d_mesh(&vertices, &indices)
+}
+
+/// Angular heavy steel-blue/cyan gunship with twin forward rail barrels (~26px) for `FleetUnitKind::SiegeFrigate`.
+#[must_use]
+pub fn build_fleet_siege_frigate_mesh() -> Mesh {
+    let vertices = [
+        [26.0, 7.0, 0.0],    // 0: upper rail barrel tip
+        [26.0, 3.0, 0.0],    // 1: upper rail inner tip
+        [12.0, 3.0, 0.0],    // 2: upper prow recess
+        [12.0, -3.0, 0.0],   // 3: lower prow recess
+        [26.0, -3.0, 0.0],   // 4: lower rail inner tip
+        [26.0, -7.0, 0.0],   // 5: lower rail barrel tip
+        [8.0, 12.0, 0.0],    // 6: upper shoulder
+        [-6.0, 20.0, 0.0],   // 7: upper armored sponson
+        [-22.0, 14.0, 0.0],  // 8: upper aft
+        [-18.0, 0.0, 0.0],   // 9: stern core
+        [-22.0, -14.0, 0.0], // 10: lower aft
+        [-6.0, -20.0, 0.0],  // 11: lower armored sponson
+        [8.0, -12.0, 0.0],   // 12: lower shoulder
+    ];
+    let indices = [
+        0, 6, 1, 1, 6, 2, // upper rail barrel
+        5, 4, 12, 4, 3, 12, // lower rail barrel
+        2, 6, 9, 2, 9, 3, 3, 9, 12, // main central hull
+        6, 7, 8, 6, 8, 9, // upper armored wing
+        12, 9, 10, 12, 10, 11, // lower armored wing
+    ];
+    build_2d_mesh(&vertices, &indices)
+}
+
+/// Large hexagonal crystal core (~44px) for `WarpCore`.
+#[must_use]
+pub fn build_warp_core_mesh() -> Mesh {
+    let r = 44.0_f32;
+    let mut vertices = Vec::with_capacity(7);
+    vertices.push([0.0, 0.0, 0.0]);
+    for i in 0..6 {
+        let a = (i as f32) * std::f32::consts::FRAC_PI_3;
+        vertices.push([a.cos() * r, a.sin() * r, 0.0]);
+    }
+    let indices = [0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5, 0, 5, 6, 0, 6, 1];
+    build_2d_mesh(&vertices, &indices)
+}
+
+/// Compact octagonal base with twin stubby barrels (~24px) for `TurretKind::FlakBattery`.
+#[must_use]
+pub fn build_turret_flak_mesh() -> Mesh {
+    let vertices = [
+        [0.0, 0.0, 0.0],     // 0: center
+        [14.0, 10.0, 0.0],   // 1: upper-right base
+        [0.0, 16.0, 0.0],    // 2: top base
+        [-14.0, 10.0, 0.0],  // 3: upper-left base
+        [-16.0, 0.0, 0.0],   // 4: left base
+        [-14.0, -10.0, 0.0], // 5: lower-left base
+        [0.0, -16.0, 0.0],   // 6: bottom base
+        [14.0, -10.0, 0.0],  // 7: lower-right base
+        [24.0, 8.0, 0.0],    // 8: upper barrel outer tip
+        [24.0, 3.0, 0.0],    // 9: upper barrel inner tip
+        [12.0, 3.0, 0.0],    // 10: upper barrel inner root
+        [12.0, -3.0, 0.0],   // 11: lower barrel inner root
+        [24.0, -3.0, 0.0],   // 12: lower barrel inner tip
+        [24.0, -8.0, 0.0],   // 13: lower barrel outer tip
+    ];
+    let indices = [
+        0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5, 0, 5, 6, 0, 6, 7, 0, 7, 1, // octagonal hull
+        1, 8, 9, 1, 9, 10, // upper barrel
+        7, 11, 12, 7, 12, 13, // lower barrel
+    ];
+    build_2d_mesh(&vertices, &indices)
+}
+
+/// Elongated diamond turret with long bright-cyan rail barrel (~34px) for `TurretKind::RailgunPylon`.
+#[must_use]
+pub fn build_turret_railgun_mesh() -> Mesh {
+    let vertices = [
+        [34.0, 2.5, 0.0],  // 0: rail tip upper
+        [34.0, -2.5, 0.0], // 1: rail tip lower
+        [10.0, 4.0, 0.0],  // 2: rail root upper
+        [10.0, -4.0, 0.0], // 3: rail root lower
+        [0.0, 18.0, 0.0],  // 4: top diamond corner
+        [-20.0, 0.0, 0.0], // 5: rear diamond corner
+        [0.0, -18.0, 0.0], // 6: bottom diamond corner
+    ];
+    let indices = [
+        0, 2, 1, 1, 2, 3, // long rail barrel
+        2, 4, 5, 2, 5, 3, 3, 5, 6, // diamond chassis
+    ];
+    build_2d_mesh(&vertices, &indices)
+}
+
+/// Crystalline 6-point star emitter (~24px) for `TurretKind::CryoBeacon`.
+#[must_use]
+pub fn build_turret_cryo_mesh() -> Mesh {
+    let outer_r = 24.0_f32;
+    let inner_r = 10.0_f32;
+    let points = 6usize;
+    let mut vertices = Vec::with_capacity(points * 2 + 1);
+    vertices.push([0.0, 0.0, 0.0]);
+    for i in 0..(points * 2) {
+        let a = (i as f32) * (std::f32::consts::TAU / (points * 2) as f32);
+        let r = if i % 2 == 0 { outer_r } else { inner_r };
+        vertices.push([a.cos() * r, a.sin() * r, 0.0]);
+    }
+    let mut indices = Vec::with_capacity(points * 6);
+    let ring_len = (points * 2) as u32;
+    for i in 0..ring_len {
+        indices.push(0);
+        indices.push(1 + i);
+        indices.push(1 + ((i + 1) % ring_len));
+    }
+    build_2d_mesh(&vertices, &indices)
+}
+
+/// Hexagonal emitter base (~24px) for `TurretKind::ShieldDome`.
+#[must_use]
+pub fn build_turret_shield_dome_mesh() -> Mesh {
+    let r = 22.0_f32;
+    let mut vertices = Vec::with_capacity(7);
+    vertices.push([0.0, 0.0, 0.0]);
+    for i in 0..6 {
+        let a = (i as f32) * std::f32::consts::FRAC_PI_3;
+        vertices.push([a.cos() * r, a.sin() * r, 0.0]);
+    }
+    let indices = [0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5, 0, 5, 6, 0, 6, 1];
+    build_2d_mesh(&vertices, &indices)
+}

@@ -3,76 +3,43 @@
 use std::f32::consts::FRAC_PI_2;
 
 use bevy::prelude::*;
-use domain::combat::{check_circle_hit, distribute_damage, is_destroyed};
-use domain::config::{
-    LASER_HIT_RADIUS, SHIELD_DAMAGE_RATIO, THORNS_RETALIATION_RANGE, alien_hit_radius,
-};
+use domain::combat::{check_circle_hit, is_destroyed};
+use domain::config::LASER_HIT_RADIUS;
 use domain::math::distance;
-use domain::models::LaserAmmoType;
+use domain::models::{Faction, LaserAmmoType};
 use domain::projectile::{TargetCandidate, calculate_homing_step, find_nearest_target_in_cone};
 
-use crate::components::{
-    Alien, DashState, Health, HomingRocket, LaserProjectile, LastHitTime, Player, Position2D,
-    Shield, StatusEffects,
-};
-use crate::messages::{
-    AlienHitMessage, ChainLightningMessage, MortarExplodedMessage, PlayerHitMessage,
-    RocketExplodedMessage, ShieldDrainMessage, ThornsArcMessage,
-};
-use crate::resources::{PlayerLoadout, WorldConfig};
+use crate::components::{HomingRocket, LaserProjectile, Position2D};
+use crate::messages::{MortarExplodedMessage, RocketExplodedMessage};
+use crate::resources::{PlayerLoadout, SpatialIndex, WorldConfig};
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
-use super::combat::apply_player_hit_to_alien;
+use super::combat::{CombatHitMessages, CombatantHitQuery, apply_combat_hit};
 
 const MORTAR_SPLASH_DAMAGE_MULT: f32 = 0.5;
+const ROCKET_ACQUISITION_RANGE: f32 = 1200.0;
 
-/// Steps all laser/mortar projectiles and resolves direct, splash, elemental, and player hits.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+/// Steps all laser/mortar projectiles and resolves direct, splash, elemental, and thorns hits
+/// against any hostile [`crate::Combatant`] via [`SpatialIndex`].
+#[allow(clippy::too_many_arguments)]
 pub fn step_projectiles_system(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     config: Res<WorldConfig>,
     loadout: Res<PlayerLoadout>,
-    mut alien_hit_messages: MessageWriter<AlienHitMessage>,
-    mut player_hit_messages: MessageWriter<PlayerHitMessage>,
+    spatial_index: Res<SpatialIndex>,
+    mut hit_msgs: CombatHitMessages,
     mut mortar_messages: MessageWriter<MortarExplodedMessage>,
-    mut chain_messages: MessageWriter<ChainLightningMessage>,
-    mut drain_messages: MessageWriter<ShieldDrainMessage>,
-    mut thorns_messages: MessageWriter<ThornsArcMessage>,
     mut proj_q: Query<(Entity, &mut Position2D, &mut LaserProjectile)>,
-    mut alien_q: Query<
-        (
-            Entity,
-            &Alien,
-            &Position2D,
-            &mut Health,
-            &mut Shield,
-            &mut StatusEffects,
-        ),
-        (
-            Without<LaserProjectile>,
-            Without<HomingRocket>,
-            Without<Player>,
-        ),
-    >,
-    mut player_q: Query<
-        (
-            &Position2D,
-            &DashState,
-            &mut Health,
-            &mut Shield,
-            &mut LastHitTime,
-        ),
-        (
-            With<Player>,
-            Without<LaserProjectile>,
-            Without<HomingRocket>,
-        ),
-    >,
+    mut combatants_q: CombatantHitQuery,
 ) {
     let dt = time.delta_secs();
     let now_secs = time.elapsed_secs_f64();
     let bounds = config.world_bounds();
+    let thorns_ratio = loadout.stats.thorns_damage_ratio;
+
+    let mut candidates: Vec<Entity> = Vec::with_capacity(16);
+    let mut splash_targets: Vec<Entity> = Vec::with_capacity(16);
 
     for (proj_entity, mut proj_pos, mut proj) in &mut proj_q {
         let step = proj.speed * dt;
@@ -80,208 +47,140 @@ pub fn step_projectiles_system(
         proj_pos.0 += dir * step;
         proj.traveled += step;
 
-        let mut hit_alien: Option<Entity> = None;
-        let mut hit_player = false;
+        let mut hit_target: Option<Entity> = None;
+        spatial_index.query_radius(proj_pos.0, LASER_HIT_RADIUS, &mut candidates);
 
-        if proj.owner_is_player {
-            for (alien_entity, alien, alien_pos, health, _, _) in &alien_q {
-                if is_destroyed(health.current) {
-                    continue;
-                }
-                if check_circle_hit(
+        for &cand_entity in &candidates {
+            if let Ok((_, combatant, target_pos, health, ..)) = combatants_q.get(cand_entity)
+                && combatant.is_targetable
+                && !is_destroyed(health.current)
+                && proj.faction.is_hostile_to(combatant.faction)
+                && check_circle_hit(
                     from_bevy_vec2(proj_pos.0),
                     LASER_HIT_RADIUS,
-                    from_bevy_vec2(alien_pos.0),
-                    alien_hit_radius(alien.alien_type),
-                ) {
-                    hit_alien = Some(alien_entity);
-                    break;
-                }
-            }
-
-            let expired = proj.traveled >= proj.max_range;
-            if let Some(target_entity) = hit_alien
-                && let Ok((p_pos, _, _, mut p_shield, _)) = player_q.single_mut()
+                    from_bevy_vec2(target_pos.0),
+                    combatant.hit_radius,
+                )
             {
-                apply_player_hit_to_alien(
-                    target_entity,
-                    proj.damage,
-                    proj.ammo_type,
-                    p_pos.0,
-                    &mut p_shield,
-                    &mut alien_q,
-                    &mut alien_hit_messages,
-                    &mut chain_messages,
-                    &mut drain_messages,
-                );
+                hit_target = Some(cand_entity);
+                break;
             }
-
-            if proj.is_mortar && (hit_alien.is_some() || expired) {
-                let det_pos = proj_pos.0;
-                let splash_dmg = proj.damage * MORTAR_SPLASH_DAMAGE_MULT;
-                let splash_targets: Vec<Entity> = alien_q
-                    .iter()
-                    .filter(|(e, _, apos, hp, _, _)| {
-                        Some(*e) != hit_alien
-                            && !is_destroyed(hp.current)
-                            && distance(from_bevy_vec2(det_pos), from_bevy_vec2(apos.0))
-                                <= proj.splash_radius
-                    })
-                    .map(|(e, ..)| e)
-                    .collect();
-
-                if let Ok((p_pos, _, _, mut p_shield, _)) = player_q.single_mut() {
-                    for splash_entity in splash_targets {
-                        apply_player_hit_to_alien(
-                            splash_entity,
-                            splash_dmg,
-                            proj.ammo_type,
-                            p_pos.0,
-                            &mut p_shield,
-                            &mut alien_q,
-                            &mut alien_hit_messages,
-                            &mut chain_messages,
-                            &mut drain_messages,
-                        );
-                    }
-                }
-                mortar_messages.write(MortarExplodedMessage {
-                    pos: det_pos,
-                    radius: proj.splash_radius,
-                });
-            }
-        } else if let Ok((player_pos, dash, mut health, mut shield, mut last_hit)) =
-            player_q.single_mut()
-            && check_circle_hit(
-                from_bevy_vec2(proj_pos.0),
-                LASER_HIT_RADIUS,
-                from_bevy_vec2(player_pos.0),
-                loadout.hit_radius(),
-            )
-        {
-            let in_safe_zone = config.is_in_safe_zone(from_bevy_vec2(player_pos.0));
-            if !dash.is_dashing() && !in_safe_zone {
-                let had_shield = shield.current > 0.0;
-                let dmg = distribute_damage(
-                    proj.damage,
-                    shield.current,
-                    health.current,
-                    SHIELD_DAMAGE_RATIO,
-                );
-                shield.current = dmg.remaining_shield;
-                health.current = dmg.remaining_hp;
-                last_hit.0 = now_secs;
-
-                player_hit_messages.write(PlayerHitMessage {
-                    position: player_pos.0,
-                    damage: proj.damage,
-                    shield_damage: dmg.shield_damage,
-                    hp_damage: dmg.hp_damage,
-                });
-
-                // Reactive Shield Thorns retaliation against nearest live alien within 600px
-                if had_shield && loadout.stats.thorns_damage_ratio > 0.0 {
-                    let p_pos_vec = player_pos.0;
-                    let nearest = alien_q
-                        .iter()
-                        .filter(|(_, _, apos, hp, _, _)| {
-                            !is_destroyed(hp.current)
-                                && distance(from_bevy_vec2(p_pos_vec), from_bevy_vec2(apos.0))
-                                    <= THORNS_RETALIATION_RANGE
-                        })
-                        .min_by(|(_, _, a, _, _, _), (_, _, b, _, _, _)| {
-                            a.0.distance_squared(p_pos_vec)
-                                .total_cmp(&b.0.distance_squared(p_pos_vec))
-                        })
-                        .map(|(e, ..)| e);
-
-                    if let Some(target_entity) = nearest
-                        && let Ok((ae, alien, apos, mut ahp, mut ash, _)) =
-                            alien_q.get_mut(target_entity)
-                    {
-                        let thorns_dmg = proj.damage * loadout.stats.thorns_damage_ratio;
-                        let tdmg = distribute_damage(
-                            thorns_dmg,
-                            ash.current,
-                            ahp.current,
-                            SHIELD_DAMAGE_RATIO,
-                        );
-                        ash.current = tdmg.remaining_shield;
-                        ahp.current = tdmg.remaining_hp;
-
-                        thorns_messages.write(ThornsArcMessage {
-                            from: p_pos_vec,
-                            to: apos.0,
-                        });
-                        alien_hit_messages.write(AlienHitMessage {
-                            alien_entity: ae,
-                            alien_id: alien.id,
-                            position: apos.0,
-                            damage: tdmg.shield_damage + tdmg.hp_damage,
-                            shield_damage: tdmg.shield_damage,
-                            hp_damage: tdmg.hp_damage,
-                            ammo_type: LaserAmmoType::Arc,
-                        });
-                    }
-                }
-            }
-            hit_player = true;
         }
 
-        if hit_alien.is_some()
-            || hit_player
-            || proj.traveled >= proj.max_range
-            || !bounds.contains(from_bevy_vec2(proj_pos.0))
-        {
+        let expired = proj.traveled >= proj.max_range;
+        if let Some(target_entity) = hit_target {
+            apply_combat_hit(
+                proj.faction,
+                proj.owner_entity,
+                target_entity,
+                proj.damage,
+                proj.ammo_type,
+                now_secs,
+                &config,
+                thorns_ratio,
+                &spatial_index,
+                &mut combatants_q,
+                &mut hit_msgs,
+            );
+        }
+
+        if proj.is_mortar && (hit_target.is_some() || expired) {
+            let det_pos = proj_pos.0;
+            let splash_dmg = proj.damage * MORTAR_SPLASH_DAMAGE_MULT;
+
+            spatial_index.query_radius(det_pos, proj.splash_radius, &mut candidates);
+            splash_targets.clear();
+            for &cand_entity in &candidates {
+                if Some(cand_entity) == hit_target {
+                    continue;
+                }
+                if let Ok((_, combatant, target_pos, health, ..)) = combatants_q.get(cand_entity)
+                    && combatant.is_targetable
+                    && !is_destroyed(health.current)
+                    && proj.faction.is_hostile_to(combatant.faction)
+                    && distance(from_bevy_vec2(det_pos), from_bevy_vec2(target_pos.0))
+                        <= proj.splash_radius
+                {
+                    splash_targets.push(cand_entity);
+                }
+            }
+
+            for &splash_entity in &splash_targets {
+                apply_combat_hit(
+                    proj.faction,
+                    proj.owner_entity,
+                    splash_entity,
+                    splash_dmg,
+                    proj.ammo_type,
+                    now_secs,
+                    &config,
+                    thorns_ratio,
+                    &spatial_index,
+                    &mut combatants_q,
+                    &mut hit_msgs,
+                );
+            }
+
+            mortar_messages.write(MortarExplodedMessage {
+                pos: det_pos,
+                radius: proj.splash_radius,
+            });
+        }
+
+        if hit_target.is_some() || expired || !bounds.contains(from_bevy_vec2(proj_pos.0)) {
             commands.entity(proj_entity).despawn();
         }
     }
 }
 
-/// Steers active homing rockets toward the best enemy in cone and detonates on impact or expiry.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+/// Steers active homing rockets toward the best hostile [`crate::Combatant`] in cone via
+/// [`SpatialIndex`] and detonates on impact or expiry.
+#[allow(clippy::too_many_arguments)]
 pub fn step_homing_rockets_system(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     config: Res<WorldConfig>,
+    loadout: Res<PlayerLoadout>,
+    spatial_index: Res<SpatialIndex>,
     mut rocket_messages: MessageWriter<RocketExplodedMessage>,
-    mut alien_hit_messages: MessageWriter<AlienHitMessage>,
+    mut hit_msgs: CombatHitMessages,
     mut rocket_q: Query<(Entity, &mut Position2D, &mut Transform, &mut HomingRocket)>,
-    mut alien_q: Query<
-        (Entity, &Alien, &Position2D, &mut Health, &mut Shield),
-        (
-            Without<HomingRocket>,
-            Without<LaserProjectile>,
-            Without<Player>,
-        ),
-    >,
+    mut combatants_q: CombatantHitQuery,
 ) {
     let dt = time.delta_secs();
+    let now_secs = time.elapsed_secs_f64();
     let bounds = config.world_bounds();
+    let thorns_ratio = loadout.stats.thorns_damage_ratio;
 
-    let candidates: Vec<(Entity, TargetCandidate)> = alien_q
-        .iter()
-        .filter(|(_, _, _, hp, _)| !is_destroyed(hp.current))
-        .map(|(e, a, p, _, _)| {
-            (
-                e,
-                TargetCandidate {
-                    id: a.id,
-                    position: from_bevy_vec2(p.0),
-                },
-            )
-        })
-        .collect();
-    let domain_candidates: Vec<TargetCandidate> = candidates.iter().map(|(_, c)| *c).collect();
+    let mut candidates: Vec<Entity> = Vec::with_capacity(32);
+    let mut domain_candidates: Vec<TargetCandidate> = Vec::with_capacity(32);
 
     for (rocket_entity, mut pos, mut transform, mut rocket) in &mut rocket_q {
         rocket.remaining_lifetime -= dt;
+
+        // Acquire nearest hostile combatant within 1200px cone via SpatialIndex
+        spatial_index.query_radius(pos.0, ROCKET_ACQUISITION_RANGE, &mut candidates);
+        domain_candidates.clear();
+        for &cand_entity in &candidates {
+            if let Ok((_, combatant, cpos, health, ..)) = combatants_q.get(cand_entity)
+                && combatant.is_targetable
+                && !is_destroyed(health.current)
+                && rocket.faction.is_hostile_to(combatant.faction)
+                && !(combatant.faction == Faction::Player
+                    && config.is_in_safe_zone(from_bevy_vec2(cpos.0)))
+            {
+                domain_candidates.push(TargetCandidate {
+                    id: cand_entity.to_bits(),
+                    position: from_bevy_vec2(cpos.0),
+                });
+            }
+        }
 
         let target_pos = find_nearest_target_in_cone(
             from_bevy_vec2(pos.0),
             rocket.angle,
             FRAC_PI_2,
-            1200.0,
+            ROCKET_ACQUISITION_RANGE,
             &domain_candidates,
         )
         .and_then(|id| domain_candidates.iter().find(|c| c.id == id))
@@ -303,41 +202,45 @@ pub fn step_homing_rockets_system(
         }
         transform.rotation = Quat::from_rotation_z(rocket.angle);
 
-        let mut detonated = false;
-        for (alien_entity, alien, alien_pos, mut health, mut shield) in &mut alien_q {
-            if is_destroyed(health.current) {
-                continue;
-            }
-            if check_circle_hit(
-                from_bevy_vec2(pos.0),
-                rocket.impact_radius,
-                from_bevy_vec2(alien_pos.0),
-                alien_hit_radius(alien.alien_type),
-            ) {
-                let dmg = distribute_damage(
-                    rocket.damage,
-                    shield.current,
-                    health.current,
-                    SHIELD_DAMAGE_RATIO,
-                );
-                shield.current = dmg.remaining_shield;
-                health.current = dmg.remaining_hp;
-
-                alien_hit_messages.write(AlienHitMessage {
-                    alien_entity,
-                    alien_id: alien.id,
-                    position: alien_pos.0,
-                    damage: dmg.shield_damage + dmg.hp_damage,
-                    shield_damage: dmg.shield_damage,
-                    hp_damage: dmg.hp_damage,
-                    ammo_type: LaserAmmoType::Plasma,
-                });
-                detonated = true;
+        // Impact check against nearby hostile combatants via SpatialIndex
+        spatial_index.query_radius(pos.0, rocket.impact_radius, &mut candidates);
+        let mut hit_target: Option<Entity> = None;
+        for &cand_entity in &candidates {
+            if let Ok((_, combatant, cpos, health, ..)) = combatants_q.get(cand_entity)
+                && combatant.is_targetable
+                && !is_destroyed(health.current)
+                && rocket.faction.is_hostile_to(combatant.faction)
+                && check_circle_hit(
+                    from_bevy_vec2(pos.0),
+                    rocket.impact_radius,
+                    from_bevy_vec2(cpos.0),
+                    combatant.hit_radius,
+                )
+            {
+                hit_target = Some(cand_entity);
                 break;
             }
         }
 
-        if detonated || rocket.remaining_lifetime <= 0.0 || !bounds.contains(from_bevy_vec2(pos.0))
+        if let Some(target_entity) = hit_target {
+            apply_combat_hit(
+                rocket.faction,
+                None,
+                target_entity,
+                rocket.damage,
+                LaserAmmoType::Plasma,
+                now_secs,
+                &config,
+                thorns_ratio,
+                &spatial_index,
+                &mut combatants_q,
+                &mut hit_msgs,
+            );
+        }
+
+        if hit_target.is_some()
+            || rocket.remaining_lifetime <= 0.0
+            || !bounds.contains(from_bevy_vec2(pos.0))
         {
             rocket_messages.write(RocketExplodedMessage { pos: pos.0 });
             commands.entity(rocket_entity).despawn();

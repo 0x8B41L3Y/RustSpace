@@ -5,8 +5,10 @@
 pub mod ai;
 pub mod combat;
 pub mod config;
+pub mod defense;
 pub mod economy;
 pub mod equipment;
+pub mod fleet;
 pub mod loot;
 pub mod math;
 pub mod models;
@@ -17,8 +19,10 @@ pub mod repair;
 pub mod save;
 pub mod sector;
 pub mod settings;
+pub mod spatial;
 pub mod spawn;
 pub mod status_effects;
 
 pub use math::clamp as clamp_f32;
-pub use models::{Position, Rect, Vec2D, Vec2d, Velocity, WorldBounds};
+pub use models::{Faction, Position, Rect, Vec2D, Vec2d, Velocity, WorldBounds};
+pub use spatial::{DEFAULT_SPATIAL_CELL_SIZE, SpatialGrid};

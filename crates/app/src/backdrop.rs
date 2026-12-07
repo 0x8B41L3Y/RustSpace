@@ -151,6 +151,7 @@ fn build_sector_backdrop(
         SectorId::FrontierBay => 0xF001_BA77_0001,
         SectorId::AmberBelt => 0xA8BE_4B31_0002,
         SectorId::CrimsonRift => 0xC815_0A4F_0003,
+        SectorId::DefenseGate => 0xDEF0_6A7E_0004,
     };
     let mut next_f32 = || {
         seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -306,6 +307,46 @@ fn build_sector_backdrop(
                 ));
             }
         }
+        SectorId::DefenseGate => {
+            clear_color.0 = Color::srgb(0.022, 0.016, 0.055);
+            let outer_ring = meshes.add(Annulus::new(920.0, 955.0));
+            let inner_ring = meshes.add(Annulus::new(420.0, 445.0));
+            let hex_glyph = meshes.add(RegularPolygon::new(180.0, 6));
+            let gold_mat = materials.add(ColorMaterial::from_color(Color::srgba(
+                0.85, 0.62, 0.16, 0.09,
+            )));
+            let indigo_mat = materials.add(ColorMaterial::from_color(Color::srgba(
+                0.38, 0.20, 0.78, 0.08,
+            )));
+            let cx = config.width * 0.5;
+            let cy = config.height * 0.5;
+            commands.spawn((
+                SectorBackdropEntity,
+                Mesh2d(outer_ring),
+                MeshMaterial2d(gold_mat.clone()),
+                Transform::from_xyz(cx, cy, -16.0),
+            ));
+            commands.spawn((
+                SectorBackdropEntity,
+                Mesh2d(inner_ring),
+                MeshMaterial2d(indigo_mat.clone()),
+                Transform::from_xyz(cx, cy, -16.5),
+            ));
+            for i in 0..6 {
+                let a = (i as f32) * std::f32::consts::FRAC_PI_3;
+                commands.spawn((
+                    SectorBackdropEntity,
+                    Mesh2d(hex_glyph.clone()),
+                    MeshMaterial2d(if i % 2 == 0 {
+                        gold_mat.clone()
+                    } else {
+                        indigo_mat.clone()
+                    }),
+                    Transform::from_xyz(cx + a.cos() * 720.0, cy + a.sin() * 720.0, -17.0)
+                        .with_rotation(Quat::from_rotation_z(a)),
+                ));
+            }
+        }
     }
 }
 
@@ -341,6 +382,7 @@ pub fn draw_sector_grid_gizmos(
         SectorId::FrontierBay => Color::srgba(0.15, 0.55, 0.85, 0.07),
         SectorId::AmberBelt => return,
         SectorId::CrimsonRift => Color::srgba(0.95, 0.12, 0.35, 0.08),
+        SectorId::DefenseGate => Color::srgba(0.85, 0.65, 0.22, 0.09),
     };
 
     let Ok(cam) = camera_q.single() else {

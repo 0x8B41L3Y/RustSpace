@@ -1,10 +1,12 @@
-//! Bottom-right live tactical minimap overlay.
+//! Bottom-right live tactical minimap overlay backed by a reusable UI blip pool.
 
 use bevy::prelude::*;
+use domain::fleet::FleetUnitKind;
 use domain::loot::LootKind;
 use domain::models::AlienType;
 use sim::{
-    Alien, AmbientShip, AmbientShipKind, JumpGate, LootPickup, Player, Position2D, WorldConfig,
+    Alien, AmbientShip, AmbientShipKind, DefenseTurret, FleetUnit, JumpGate, LootPickup, Player,
+    Position2D, WarpCore, WorldConfig,
 };
 
 use super::theme::{CYAN_BORDER, panel_shadow};
@@ -21,8 +23,25 @@ pub(super) struct MinimapSafeZoneBox;
 #[derive(Component)]
 pub(super) struct MinimapPlayerDot;
 
+/// Reusable pooled UI blip slot inside [`MinimapContainer`].
 #[derive(Component)]
-pub(super) struct MinimapDynamicBlip;
+pub(super) struct MinimapBlipSlot;
+
+/// Pool of reusable minimap blip UI entities (grown on demand, hidden via `Display::None` when unused).
+#[derive(Resource, Default)]
+pub(super) struct MinimapBlipPool {
+    slots: Vec<Entity>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct BlipSpec {
+    left: f32,
+    bottom: f32,
+    size: f32,
+    bg: Color,
+    border_px: f32,
+    border_color: Color,
+}
 
 pub(super) fn spawn_minimap(commands: &mut Commands, config: &WorldConfig) {
     let safe_zone = config.safe_zone_rect();
@@ -93,15 +112,41 @@ pub(super) fn spawn_minimap(commands: &mut Commands, config: &WorldConfig) {
 pub(super) fn update_minimap(
     mut commands: Commands,
     config: Res<WorldConfig>,
+    mut pool: ResMut<MinimapBlipPool>,
+    mut specs: Local<Vec<BlipSpec>>,
     player_q: Query<&Position2D, With<Player>>,
     alien_q: Query<(&Alien, &Position2D)>,
+    fleet_q: Query<(&FleetUnit, &Position2D)>,
+    core_q: Query<&Position2D, With<WarpCore>>,
+    turret_q: Query<&Position2D, With<DefenseTurret>>,
     ambient_q: Query<(&AmbientShip, &Position2D)>,
     gate_q: Query<&Position2D, With<JumpGate>>,
     loot_q: Query<(&LootPickup, &Position2D)>,
     map_q: Query<Entity, With<MinimapContainer>>,
-    mut safe_zone_q: Query<&mut Node, (With<MinimapSafeZoneBox>, Without<MinimapPlayerDot>)>,
-    mut player_dot_q: Query<&mut Node, (With<MinimapPlayerDot>, Without<MinimapSafeZoneBox>)>,
-    existing_blips_q: Query<Entity, With<MinimapDynamicBlip>>,
+    mut safe_zone_q: Query<
+        &mut Node,
+        (
+            With<MinimapSafeZoneBox>,
+            Without<MinimapPlayerDot>,
+            Without<MinimapBlipSlot>,
+        ),
+    >,
+    mut player_dot_q: Query<
+        &mut Node,
+        (
+            With<MinimapPlayerDot>,
+            Without<MinimapSafeZoneBox>,
+            Without<MinimapBlipSlot>,
+        ),
+    >,
+    mut slot_q: Query<
+        (&mut Node, &mut BackgroundColor, &mut BorderColor),
+        (
+            With<MinimapBlipSlot>,
+            Without<MinimapSafeZoneBox>,
+            Without<MinimapPlayerDot>,
+        ),
+    >,
 ) {
     if let Ok(mut sz_node) = safe_zone_q.single_mut() {
         sz_node.display = if config.has_safe_zone {
@@ -118,116 +163,171 @@ pub(super) fn update_minimap(
             Val::Px(((p_pos.0.y / config.height) * MINIMAP_H - 2.5).clamp(0.0, MINIMAP_H - 5.0));
     }
 
-    for blip in &existing_blips_q {
-        commands.entity(blip).despawn();
+    specs.clear();
+
+    // Jump Gate cyan/violet ring markers
+    for pos in &gate_q {
+        let size = 8.0;
+        specs.push(BlipSpec {
+            left: ((pos.0.x / config.width) * MINIMAP_W - size * 0.5).clamp(0.0, MINIMAP_W - size),
+            bottom: ((pos.0.y / config.height) * MINIMAP_H - size * 0.5)
+                .clamp(0.0, MINIMAP_H - size),
+            size,
+            bg: Color::srgba(0.45, 0.15, 0.85, 0.35),
+            border_px: 1.5,
+            border_color: Color::srgb(0.35, 0.95, 1.0),
+        });
     }
 
-    if let Ok(map_entity) = map_q.single() {
+    // Tiny gold dots for Bonus Boxes
+    for (pickup, pos) in &loot_q {
+        if pickup.kind != LootKind::BonusBox {
+            continue;
+        }
+        let size = 2.5;
+        specs.push(BlipSpec {
+            left: ((pos.0.x / config.width) * MINIMAP_W - size * 0.5).clamp(0.0, MINIMAP_W - size),
+            bottom: ((pos.0.y / config.height) * MINIMAP_H - size * 0.5)
+                .clamp(0.0, MINIMAP_H - size),
+            size,
+            bg: Color::srgb(1.0, 0.85, 0.25),
+            border_px: 0.0,
+            border_color: Color::NONE,
+        });
+    }
+
+    // Neutral ambient ship blips
+    for (ship, pos) in &ambient_q {
+        let (color, size) = match ship.kind {
+            AmbientShipKind::CargoFreighter => (Color::srgb(0.45, 0.62, 0.72), 3.5),
+            AmbientShipKind::BasePatrolDrone => (Color::srgb(0.38, 0.72, 0.68), 2.5),
+        };
+        specs.push(BlipSpec {
+            left: ((pos.0.x / config.width) * MINIMAP_W - size * 0.5).clamp(0.0, MINIMAP_W - size),
+            bottom: ((pos.0.y / config.height) * MINIMAP_H - size * 0.5)
+                .clamp(0.0, MINIMAP_H - size),
+            size,
+            bg: color,
+            border_px: 0.0,
+            border_color: Color::NONE,
+        });
+    }
+
+    // Warp Core & Defense Turret blips in DefenseGate
+    for pos in &core_q {
+        let size = 7.5;
+        specs.push(BlipSpec {
+            left: ((pos.0.x / config.width) * MINIMAP_W - size * 0.5).clamp(0.0, MINIMAP_W - size),
+            bottom: ((pos.0.y / config.height) * MINIMAP_H - size * 0.5)
+                .clamp(0.0, MINIMAP_H - size),
+            size,
+            bg: Color::srgb(1.0, 0.85, 0.25),
+            border_px: 1.5,
+            border_color: Color::srgb(0.35, 1.0, 1.0),
+        });
+    }
+    for pos in &turret_q {
+        let size = 3.5;
+        specs.push(BlipSpec {
+            left: ((pos.0.x / config.width) * MINIMAP_W - size * 0.5).clamp(0.0, MINIMAP_W - size),
+            bottom: ((pos.0.y / config.height) * MINIMAP_H - size * 0.5)
+                .clamp(0.0, MINIMAP_H - size),
+            size,
+            bg: Color::srgb(0.30, 0.95, 0.85),
+            border_px: 0.0,
+            border_color: Color::NONE,
+        });
+    }
+
+    // Personal Fleet emerald-cyan blips
+    for (unit, pos) in &fleet_q {
+        let (color, size) = match unit.kind {
+            FleetUnitKind::VanguardInterceptor => (Color::srgb(0.35, 0.95, 1.0), 3.5),
+            FleetUnitKind::AegisSupportDrone => (Color::srgb(0.25, 1.0, 0.72), 3.5),
+            FleetUnitKind::SiegeFrigate => (Color::srgb(0.40, 0.82, 1.0), 4.5),
+        };
+        specs.push(BlipSpec {
+            left: ((pos.0.x / config.width) * MINIMAP_W - size * 0.5).clamp(0.0, MINIMAP_W - size),
+            bottom: ((pos.0.y / config.height) * MINIMAP_H - size * 0.5)
+                .clamp(0.0, MINIMAP_H - size),
+            size,
+            bg: color,
+            border_px: 0.0,
+            border_color: Color::NONE,
+        });
+    }
+
+    // Alien enemy blips
+    for (alien, pos) in &alien_q {
+        let (color, size) = match alien.alien_type {
+            AlienType::Swarmer => (Color::srgb(1.0, 0.45, 0.15), 3.0),
+            AlienType::Skirmisher => (Color::srgb(1.0, 0.9, 0.2), 3.5),
+            AlienType::Sniper => (Color::srgb(1.0, 0.2, 0.35), 3.5),
+            AlienType::Juggernaut => (Color::srgb(0.95, 0.25, 1.0), 5.0),
+            AlienType::AegisWeaver => (Color::srgb(0.2, 0.95, 0.90), 4.0),
+            AlienType::HiveCarrier => (Color::srgb(0.85, 0.30, 1.0), 5.5),
+            AlienType::Mite => (Color::srgb(1.0, 0.35, 0.15), 2.0),
+            AlienType::Sapper => (Color::srgb(1.0, 0.62, 0.15), 3.5),
+        };
+        specs.push(BlipSpec {
+            left: ((pos.0.x / config.width) * MINIMAP_W - size * 0.5).clamp(0.0, MINIMAP_W - size),
+            bottom: ((pos.0.y / config.height) * MINIMAP_H - size * 0.5)
+                .clamp(0.0, MINIMAP_H - size),
+            size,
+            bg: color,
+            border_px: 0.0,
+            border_color: Color::NONE,
+        });
+    }
+
+    // Grow pool on demand if active blips exceed current pool capacity
+    if specs.len() > pool.slots.len()
+        && let Ok(map_entity) = map_q.single()
+    {
+        let start_idx = pool.slots.len();
+        let mut new_entities = Vec::with_capacity(specs.len() - start_idx);
         commands.entity(map_entity).with_children(|map| {
-            // Jump Gate cyan/violet ring markers
-            for pos in &gate_q {
-                let size = 8.0;
-                let left = ((pos.0.x / config.width) * MINIMAP_W - size * 0.5)
-                    .clamp(0.0, MINIMAP_W - size);
-                let bottom = ((pos.0.y / config.height) * MINIMAP_H - size * 0.5)
-                    .clamp(0.0, MINIMAP_H - size);
-                map.spawn((
-                    MinimapDynamicBlip,
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(left),
-                        bottom: Val::Px(bottom),
-                        width: Val::Px(size),
-                        height: Val::Px(size),
-                        border: UiRect::all(Val::Px(1.5)),
-                        border_radius: BorderRadius::MAX,
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(0.45, 0.15, 0.85, 0.35)),
-                    BorderColor::all(Color::srgb(0.35, 0.95, 1.0)),
-                ));
-            }
-
-            // Tiny gold dots for Bonus Boxes
-            for (pickup, pos) in &loot_q {
-                if pickup.kind != LootKind::BonusBox {
-                    continue;
-                }
-                let size = 2.5;
-                let left = ((pos.0.x / config.width) * MINIMAP_W - size * 0.5)
-                    .clamp(0.0, MINIMAP_W - size);
-                let bottom = ((pos.0.y / config.height) * MINIMAP_H - size * 0.5)
-                    .clamp(0.0, MINIMAP_H - size);
-                map.spawn((
-                    MinimapDynamicBlip,
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(left),
-                        bottom: Val::Px(bottom),
-                        width: Val::Px(size),
-                        height: Val::Px(size),
-                        border_radius: BorderRadius::MAX,
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgb(1.0, 0.85, 0.25)),
-                ));
-            }
-
-            // Neutral ambient ship blips (dim blue-gray)
-            for (ship, pos) in &ambient_q {
-                let (color, size) = match ship.kind {
-                    AmbientShipKind::CargoFreighter => (Color::srgb(0.45, 0.62, 0.72), 3.5),
-                    AmbientShipKind::BasePatrolDrone => (Color::srgb(0.38, 0.72, 0.68), 2.5),
-                };
-                let left = ((pos.0.x / config.width) * MINIMAP_W - size * 0.5)
-                    .clamp(0.0, MINIMAP_W - size);
-                let bottom = ((pos.0.y / config.height) * MINIMAP_H - size * 0.5)
-                    .clamp(0.0, MINIMAP_H - size);
-                map.spawn((
-                    MinimapDynamicBlip,
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(left),
-                        bottom: Val::Px(bottom),
-                        width: Val::Px(size),
-                        height: Val::Px(size),
-                        border_radius: BorderRadius::MAX,
-                        ..default()
-                    },
-                    BackgroundColor(color),
-                ));
-            }
-
-            // Alien enemy blips
-            for (alien, pos) in &alien_q {
-                let (color, size) = match alien.alien_type {
-                    AlienType::Swarmer => (Color::srgb(1.0, 0.45, 0.15), 3.0),
-                    AlienType::Skirmisher => (Color::srgb(1.0, 0.9, 0.2), 3.5),
-                    AlienType::Sniper => (Color::srgb(1.0, 0.2, 0.35), 3.5),
-                    AlienType::Juggernaut => (Color::srgb(0.95, 0.25, 1.0), 5.0),
-                    AlienType::AegisWeaver => (Color::srgb(0.2, 0.95, 0.90), 4.0),
-                    AlienType::HiveCarrier => (Color::srgb(0.85, 0.30, 1.0), 5.5),
-                    AlienType::Mite => (Color::srgb(1.0, 0.35, 0.15), 2.0),
-                    AlienType::Sapper => (Color::srgb(1.0, 0.62, 0.15), 3.5),
-                };
-                let left = ((pos.0.x / config.width) * MINIMAP_W - size * 0.5)
-                    .clamp(0.0, MINIMAP_W - size);
-                let bottom = ((pos.0.y / config.height) * MINIMAP_H - size * 0.5)
-                    .clamp(0.0, MINIMAP_H - size);
-                map.spawn((
-                    MinimapDynamicBlip,
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(left),
-                        bottom: Val::Px(bottom),
-                        width: Val::Px(size),
-                        height: Val::Px(size),
-                        border_radius: BorderRadius::MAX,
-                        ..default()
-                    },
-                    BackgroundColor(color),
-                ));
+            for spec in &specs[start_idx..] {
+                let id = map
+                    .spawn((
+                        MinimapBlipSlot,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            display: Display::Flex,
+                            left: Val::Px(spec.left),
+                            bottom: Val::Px(spec.bottom),
+                            width: Val::Px(spec.size),
+                            height: Val::Px(spec.size),
+                            border: UiRect::all(Val::Px(spec.border_px)),
+                            border_radius: BorderRadius::MAX,
+                            ..default()
+                        },
+                        BackgroundColor(spec.bg),
+                        BorderColor::all(spec.border_color),
+                    ))
+                    .id();
+                new_entities.push(id);
             }
         });
+        pool.slots.extend(new_entities);
+    }
+
+    // Update active pooled slots in place and hide unused slots via Display::None
+    for (idx, &slot_entity) in pool.slots.iter().enumerate() {
+        let Ok((mut node, mut bg, mut border)) = slot_q.get_mut(slot_entity) else {
+            continue;
+        };
+        if let Some(spec) = specs.get(idx) {
+            node.display = Display::Flex;
+            node.left = Val::Px(spec.left);
+            node.bottom = Val::Px(spec.bottom);
+            node.width = Val::Px(spec.size);
+            node.height = Val::Px(spec.size);
+            node.border = UiRect::all(Val::Px(spec.border_px));
+            bg.0 = spec.bg;
+            *border = BorderColor::all(spec.border_color);
+        } else {
+            node.display = Display::None;
+        }
     }
 }

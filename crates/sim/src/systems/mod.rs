@@ -2,7 +2,9 @@
 
 pub mod ai;
 pub mod combat;
+pub mod defense;
 pub mod economy;
+pub mod fleet;
 pub mod npc_roles;
 pub mod player;
 pub mod projectiles;
@@ -12,7 +14,12 @@ pub mod weapons;
 
 pub use ai::{alien_ai_system, alien_respawn_system, tick_status_effects_system};
 pub use combat::{alien_destruction_system, player_death_and_respawn_system};
+pub use defense::{
+    defense_turret_destruction_system, defense_turret_system, defense_wave_director_system,
+    process_defense_commands_system,
+};
 pub use economy::process_economy_and_loadout_system;
+pub use fleet::{fleet_ai_system, fleet_destruction_system, process_fleet_commands_system};
 pub use npc_roles::{
     aegis_weaver_support_system, ambient_ships_system, hive_carrier_spawn_system,
     sapper_mine_system,
@@ -28,16 +35,22 @@ pub use weapons::player_weapons_and_abilities_system;
 use std::f32::consts::TAU;
 
 use bevy::prelude::*;
-use domain::config::{PLAYER_MAX_HP, PLAYER_MAX_SHIELD, PLAYER_SPAWN_POSITION, alien_stats};
-use domain::models::{AlienBehavior, AlienType};
+use domain::combat::is_destroyed;
+use domain::config::{
+    PLAYER_MAX_HP, PLAYER_MAX_SHIELD, PLAYER_SPAWN_POSITION, alien_hit_radius, alien_stats,
+};
+use domain::models::{AlienBehavior, AlienType, Faction};
 use domain::spawn::{generate_random_position, validate_spawn_position};
 
 use crate::components::{
-    AbilityCooldowns, AimState, Alien, AlienWander, AmbientShip, CarrierSpawner, DashState,
-    FireCooldown, Health, LastHitTime, MineLayerCooldown, Player, Position2D, Shield,
-    StatusEffects,
+    AbilityCooldowns, AimState, Alien, AlienWander, AmbientShip, CarrierSpawner, Combatant,
+    DashState, DefenseTurret, FireCooldown, FleetUnit, Health, LastHitTime, MineLayerCooldown,
+    Player, Position2D, Shield, StatusEffects,
 };
-use crate::resources::{ActiveSector, NextAlienId, SimPaused, SimRng, SimTickCounter, WorldConfig};
+use crate::resources::{
+    ActiveSector, NextAlienId, PlayerLoadout, SimPaused, SimRng, SimTickCounter, SpatialIndex,
+    WorldConfig,
+};
 use crate::to_bevy_vec2;
 
 /// Ordered simulation phases executed inside `FixedUpdate` (60 Hz).
@@ -65,10 +78,25 @@ pub fn increment_sim_tick(mut counter: ResMut<SimTickCounter>) {
     counter.ticks += 1;
 }
 
+/// Rebuilds the 2D uniform [`SpatialIndex`] once per `FixedUpdate` tick with all live,
+/// targetable [`Combatant`] entities.
+pub fn rebuild_spatial_index_system(
+    mut index: ResMut<SpatialIndex>,
+    combatants_q: Query<(Entity, &Combatant, &Position2D, &Health)>,
+) {
+    index.clear();
+    for (entity, combatant, pos, health) in &combatants_q {
+        if combatant.is_targetable && !is_destroyed(health.current) {
+            index.insert(entity, pos.0, combatant.hit_radius);
+        }
+    }
+}
+
 /// Spawns the Player ship and populates the initial sector (`FrontierBay`) at `Startup`.
 pub fn spawn_initial_world(
     mut commands: Commands,
     active_sector: Res<ActiveSector>,
+    loadout: Res<PlayerLoadout>,
     mut config: ResMut<WorldConfig>,
     mut rng: ResMut<SimRng>,
     mut next_alien_id: ResMut<NextAlienId>,
@@ -76,6 +104,11 @@ pub fn spawn_initial_world(
     let spawn_pos = to_bevy_vec2(PLAYER_SPAWN_POSITION);
     commands.spawn((
         Player,
+        Combatant {
+            faction: Faction::Player,
+            hit_radius: loadout.hit_radius(),
+            is_targetable: true,
+        },
         Position2D(spawn_pos),
         Transform::from_xyz(spawn_pos.x, spawn_pos.y, 10.0),
         AimState {
@@ -139,6 +172,11 @@ pub(super) fn spawn_alien_entity(
             orbit_direction,
             heading,
         },
+        Combatant {
+            faction: Faction::Enemy,
+            hit_radius: alien_hit_radius(alien_type),
+            is_targetable: true,
+        },
         Position2D(pos),
         Transform::from_xyz(pos.x, pos.y, 5.0).with_rotation(Quat::from_rotation_z(heading)),
         Health {
@@ -171,22 +209,29 @@ pub(super) fn spawn_alien_entity(
     }
 }
 
-/// Synchronizes authoritative `Position2D` coordinates (and alien / ambient ship heading) to Bevy `Transform`.
+/// Synchronizes authoritative `Position2D` coordinates (and alien / ambient / fleet / turret heading) to Bevy `Transform`.
+#[allow(clippy::type_complexity)]
 pub fn sync_position_to_transform_system(
     mut query: Query<(
         &Position2D,
         &mut Transform,
         Option<&Alien>,
         Option<&AmbientShip>,
+        Option<&FleetUnit>,
+        Option<&DefenseTurret>,
     )>,
 ) {
-    for (pos, mut transform, alien, ambient) in &mut query {
+    for (pos, mut transform, alien, ambient, fleet_unit, turret) in &mut query {
         transform.translation.x = pos.0.x;
         transform.translation.y = pos.0.y;
         if let Some(alien) = alien {
             transform.rotation = Quat::from_rotation_z(alien.heading);
         } else if let Some(ship) = ambient {
             transform.rotation = Quat::from_rotation_z(ship.heading);
+        } else if let Some(unit) = fleet_unit {
+            transform.rotation = Quat::from_rotation_z(unit.heading);
+        } else if let Some(t) = turret {
+            transform.rotation = Quat::from_rotation_z(t.aim_angle);
         }
     }
 }

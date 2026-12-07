@@ -13,9 +13,10 @@ use domain::config::{
     default_ammo_quantity,
 };
 use domain::equipment::{calculate_equipment_bonuses, can_equip_item};
+use domain::fleet::hull_command_capacity;
 use domain::models::{
-    AmmoPackKind, CalculatedStats, InventoryItem, LaserAmmoType, Position, Rect, WeaponArchetype,
-    WorldBounds,
+    AlienType, AmmoPackKind, CalculatedStats, InventoryItem, LaserAmmoType, Position, Rect,
+    WeaponArchetype, WorldBounds,
 };
 use domain::progression::{
     HullAndPerkStats, ShipHullDef, ShipHullId, ShipSystemUpgrades,
@@ -23,6 +24,10 @@ use domain::progression::{
     ship_hull_def,
 };
 use domain::sector::SectorId;
+use domain::spatial::SpatialGrid;
+
+use crate::components::FleetStance;
+use crate::from_bevy_vec2;
 
 /// Pauses simulation ticks (movement, AI, cooldowns, combat) while Shop/Hangar modals are open.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq, Reflect)]
@@ -195,6 +200,11 @@ impl PlayerLoadout {
     #[must_use]
     pub fn repair_rate_mult(&self) -> f32 {
         self.hull_and_perk_stats().repair_rate_mult
+    }
+
+    #[must_use]
+    pub const fn command_capacity(&self) -> u32 {
+        hull_command_capacity(self.active_hull)
     }
 
     pub fn recalculate_stats(&mut self) {
@@ -583,9 +593,76 @@ pub struct ActiveSector {
     pub current: SectorId,
 }
 
+/// Global Personal Fleet stance and monotonically increasing fleet unit ID allocator.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq, Reflect)]
+#[reflect(Resource)]
+pub struct FleetCommandState {
+    pub default_stance: FleetStance,
+    pub next_unit_id: u64,
+}
+
+impl FleetCommandState {
+    pub fn allocate_unit_id(&mut self) -> u64 {
+        self.next_unit_id += 1;
+        self.next_unit_id
+    }
+}
+
+/// High-level phase of the Galaxy Gate Tower Defense arena.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum DefensePhase {
+    #[default]
+    Inactive,
+    Prep {
+        remaining_secs: f32,
+    },
+    Combat,
+    Defeated,
+}
+
+/// Runtime state of the Galaxy Gate Tower Defense wave director & persistent high-score counter.
+#[derive(Resource, Debug, Default, Clone, PartialEq, Reflect)]
+#[reflect(Resource)]
+pub struct DefenseWaveState {
+    pub active: bool,
+    pub wave_number: u32,
+    #[reflect(ignore)]
+    pub phase: DefensePhase,
+    #[reflect(ignore)]
+    pub enemies_remaining_to_spawn: Vec<AlienType>,
+    pub spawn_timer: f32,
+    pub spawn_interval_secs: f32,
+    pub highest_wave_cleared: u32,
+}
+
 /// Counts how many simulation `FixedUpdate` ticks have elapsed.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq, Reflect)]
 #[reflect(Resource)]
 pub struct SimTickCounter {
     pub ticks: u64,
+}
+
+/// Per-tick 2D uniform spatial hash index of all live, targetable [`crate::Combatant`] entities.
+#[derive(Resource, Debug, Default, Clone)]
+pub struct SpatialIndex {
+    pub grid: SpatialGrid<Entity>,
+}
+
+impl SpatialIndex {
+    pub fn clear(&mut self) {
+        self.grid.clear();
+    }
+
+    pub fn insert(&mut self, entity: Entity, pos: Vec2, radius: f32) {
+        self.grid.insert(entity, from_bevy_vec2(pos), radius);
+    }
+
+    pub fn query_radius(&self, center: Vec2, radius: f32, out: &mut Vec<Entity>) {
+        self.grid.query_radius(from_bevy_vec2(center), radius, out);
+    }
+
+    pub fn query_segment(&self, start: Vec2, end: Vec2, padding: f32, out: &mut Vec<Entity>) {
+        self.grid
+            .query_segment(from_bevy_vec2(start), from_bevy_vec2(end), padding, out);
+    }
 }

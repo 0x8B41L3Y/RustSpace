@@ -1,11 +1,15 @@
 //! Buffered Bevy 0.20.1 messages (`#[derive(Message)]`) for cross-system communication.
 
 use bevy::prelude::*;
+use domain::defense::TurretKind;
+use domain::fleet::FleetUnitKind;
 use domain::loot::{LootKind, LootReward};
 use domain::models::{AlienType, AmmoPackKind, LaserAmmoType};
 use domain::progression::{ShipHullId, ShipUpgradeKind};
 use domain::save::SaveData;
 use domain::sector::SectorId;
+
+use crate::components::FleetStance;
 
 /// Emitted whenever the player fires a primary laser shot.
 #[derive(Message, Debug, Clone, Copy, PartialEq)]
@@ -144,6 +148,7 @@ pub enum DevCommandMessage {
     RefillAllAmmo,
     FullHeal,
     SpawnJuggernautNearPlayer,
+    SpawnTestFleetWing,
 }
 
 /// Emitted whenever the player warps through a Jump Gate or respawns back to Frontier Bay.
@@ -209,3 +214,93 @@ pub struct LoadSaveDataMessage {
 /// Request to reset all progression, loadout, ammo, and sector state back to a fresh start.
 #[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResetProgressMessage;
+
+/// Request to recruit a new Personal Fleet unit (validates Command Capacity, Credits, and Scrap).
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecruitFleetUnitMessage {
+    pub kind: FleetUnitKind,
+}
+
+/// Request to dismiss an existing Personal Fleet unit by ID (refunds 50% Credits).
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DismissFleetUnitMessage {
+    pub unit_id: u64,
+}
+
+/// Request to update the global Personal Fleet stance and apply it to all active fleet units.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetFleetStanceMessage {
+    pub stance: FleetStance,
+}
+
+/// Emitted whenever an allied Personal Fleet unit is destroyed in combat.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct FleetUnitDestroyedMessage {
+    pub unit_id: u64,
+    pub kind: FleetUnitKind,
+    pub position: Vec2,
+}
+
+/// High-level RTS command issued to a group of Personal Fleet units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FleetOrderCommand {
+    MoveTo(Vec2),
+    AttackMove(Vec2),
+    FocusTarget(Entity),
+    HoldPosition,
+    EscortFlagship,
+}
+
+/// Request to issue a tactical RTS order to specific Personal Fleet units (by `FleetUnit::id`).
+/// If `unit_ids` is empty, applies to all living fleet units.
+#[derive(Message, Debug, Clone, PartialEq)]
+pub struct IssueFleetOrderMessage {
+    pub unit_ids: Vec<u64>,
+    pub order_kind: FleetOrderCommand,
+}
+
+/// Emitted whenever a tactical fleet order is successfully applied to one or more units.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct FleetOrderIssuedMessage {
+    pub target_pos: Vec2,
+    pub is_attack: bool,
+    pub unit_count: usize,
+}
+
+/// Request to build a procedural Defense Turret at `position` inside `SectorId::DefenseGate`.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct PlaceTurretMessage {
+    pub kind: TurretKind,
+    pub position: Vec2,
+}
+
+/// Request to sell/dismantle an existing Defense Turret (refunds 70% Credits & Scrap).
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SellTurretMessage {
+    pub entity: Entity,
+}
+
+/// Request to skip the remaining Prep countdown and start the next defense wave immediately.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StartDefenseWaveEarlyMessage;
+
+/// Emitted when a Galaxy Gate Tower Defense wave begins spawning.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DefenseWaveStartedMessage {
+    pub wave: u32,
+}
+
+/// Emitted when all enemies of a Galaxy Gate Tower Defense wave are defeated.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DefenseWaveClearedMessage {
+    pub wave: u32,
+    pub credits: u32,
+    pub scrap: u32,
+    pub rockets: u32,
+}
+
+/// Emitted when the central Warp Core reaches 0 HP and the player is evacuated to Frontier Bay.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DefenseCoreDestroyedMessage {
+    pub wave_reached: u32,
+}

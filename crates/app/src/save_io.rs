@@ -6,13 +6,15 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bevy::prelude::*;
-use domain::save::{SaveData, decode_and_validate_save, encode_save};
+use domain::combat::is_destroyed;
+use domain::save::{SaveData, SavedFleetUnit, decode_and_validate_save, encode_save};
 use sim::{
-    ActiveSector, AmmoStock, Health, LoadSaveDataMessage, Player, PlayerLoadout, PlayerProgression,
-    Position2D, ResetProgressMessage, SectorChangedMessage, Shield, ShipHullChangedMessage,
-    SimPaused, extract_save_data,
+    ActiveSector, AmmoStock, DefenseWaveState, FleetUnit, Health, LoadSaveDataMessage, Player,
+    PlayerLoadout, PlayerProgression, Position2D, ResetProgressMessage, SectorChangedMessage,
+    Shield, ShipHullChangedMessage, SimPaused, extract_save_data,
 };
 
+use crate::AppSet;
 use crate::audio::UiSoundEvent;
 use crate::ui::toast::{ToastKind, UiToastMessage};
 use crate::ui::{ActiveModal, UiState};
@@ -68,11 +70,14 @@ impl Plugin for SavePersistencePlugin {
                 Update,
                 handle_save_ui_commands_system
                     .after(sim::systems::process_economy_and_loadout_system)
-                    .before(sim::systems::save_load_system),
+                    .before(sim::systems::save_load_system)
+                    .in_set(AppSet::Ui),
             )
             .add_systems(
                 Update,
-                autosave_system.after(sim::systems::save_load_system),
+                autosave_system
+                    .after(sim::systems::save_load_system)
+                    .in_set(AppSet::Ui),
             );
     }
 }
@@ -219,7 +224,9 @@ fn handle_save_ui_commands_system(
     progression: Res<PlayerProgression>,
     loadout: Res<PlayerLoadout>,
     ammo: Res<AmmoStock>,
+    defense_state: Res<DefenseWaveState>,
     player_q: Query<(&Position2D, &Health, &Shield), With<Player>>,
+    fleet_q: Query<(&FleetUnit, &Health, &Shield), Without<Player>>,
     mut load_msgs: MessageWriter<LoadSaveDataMessage>,
     mut reset_msgs: MessageWriter<ResetProgressMessage>,
     mut toasts: MessageWriter<UiToastMessage>,
@@ -231,7 +238,34 @@ fn handle_save_ui_commands_system(
     }
 
     let snapshot = player_q.single().ok().map(|(pos, hp, sh)| {
-        extract_save_data(&active_sector, pos.0, hp, sh, &progression, &loadout, &ammo)
+        let mut fleet_items: Vec<(usize, u64, SavedFleetUnit)> = fleet_q
+            .iter()
+            .filter(|(_, fhp, _)| !is_destroyed(fhp.current))
+            .map(|(u, fhp, fsh)| {
+                (
+                    u.slot_index,
+                    u.id,
+                    SavedFleetUnit {
+                        kind: u.kind,
+                        hp: fhp.current.max(0.0),
+                        shield: fsh.current.max(0.0),
+                    },
+                )
+            })
+            .collect();
+        fleet_items.sort_by_key(|(slot, id, _)| (*slot, *id));
+        let fleet_units = fleet_items.into_iter().map(|(_, _, s)| s).collect();
+        extract_save_data(
+            &active_sector,
+            pos.0,
+            hp,
+            sh,
+            &progression,
+            &loadout,
+            &ammo,
+            fleet_units,
+            defense_state.highest_wave_cleared,
+        )
     });
 
     for cmd in cmds {
@@ -333,7 +367,9 @@ fn autosave_system(
     progression: Res<PlayerProgression>,
     loadout: Res<PlayerLoadout>,
     ammo: Res<AmmoStock>,
+    defense_state: Res<DefenseWaveState>,
     player_q: Query<(&Position2D, &Health, &Shield), With<Player>>,
+    fleet_q: Query<(&FleetUnit, &Health, &Shield), Without<Player>>,
     mut sector_msgs: MessageReader<SectorChangedMessage>,
     mut hull_msgs: MessageReader<ShipHullChangedMessage>,
 ) {
@@ -388,7 +424,34 @@ fn autosave_system(
     save_state.autosave_timer = 0.0;
 
     if let Ok((pos, hp, sh)) = player_q.single() {
-        let data = extract_save_data(&active_sector, pos.0, hp, sh, &progression, &loadout, &ammo);
+        let mut fleet_items: Vec<(usize, u64, SavedFleetUnit)> = fleet_q
+            .iter()
+            .filter(|(_, fhp, _)| !is_destroyed(fhp.current))
+            .map(|(u, fhp, fsh)| {
+                (
+                    u.slot_index,
+                    u.id,
+                    SavedFleetUnit {
+                        kind: u.kind,
+                        hp: fhp.current.max(0.0),
+                        shield: fsh.current.max(0.0),
+                    },
+                )
+            })
+            .collect();
+        fleet_items.sort_by_key(|(slot, id, _)| (*slot, *id));
+        let fleet_units = fleet_items.into_iter().map(|(_, _, s)| s).collect();
+        let data = extract_save_data(
+            &active_sector,
+            pos.0,
+            hp,
+            sh,
+            &progression,
+            &loadout,
+            &ammo,
+            fleet_units,
+            defense_state.highest_wave_cleared,
+        );
         if let Err(err) = write_autosave(&data) {
             warn!("Auto-save failed: {err}");
         } else {

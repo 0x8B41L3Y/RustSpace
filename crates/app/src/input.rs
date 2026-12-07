@@ -1,0 +1,578 @@
+//! Control mode (`Pilot` vs. `TacticalCommand`) and OS-to-simulation input bridging.
+
+use bevy::ecs::system::SystemParam;
+use bevy::picking::hover::Hovered;
+use bevy::prelude::*;
+use bevy::ui::Pressed;
+use bevy::ui_widgets::Button as UiButton;
+use bevy::window::PrimaryWindow;
+use domain::combat::is_destroyed;
+use domain::defense::TurretKind;
+use domain::fleet::rect_from_drag_points;
+use domain::models::{Faction, LaserAmmoType, WeaponArchetype};
+use domain::sector::SectorId;
+use sim::{
+    ActiveSector, Combatant, FleetOrderCommand, FleetStance, FleetUnit, FleetUnitDestroyedMessage,
+    Health, IssueFleetOrderMessage, PlaceTurretMessage, Player, PlayerInput, Position2D,
+    SetFleetStanceMessage, from_bevy_vec2,
+};
+
+use crate::audio::UiSoundEvent;
+use crate::camera::LiveCameraState;
+use crate::ui::toast::{ToastKind, UiToastMessage};
+use crate::ui::{ActiveModal, UiState, ui_blocks_world_input};
+
+const DRAG_SELECT_THRESHOLD_PX: f32 = 8.0;
+const CLICK_PICK_PADDING_PX: f32 = 14.0;
+const CONTROL_GROUP_DOUBLE_TAP_SECS: f64 = 0.38;
+
+/// Persistent RTS selection state, marquee drag box, attack-move cursor arming, and control groups (`1`–`4`).
+#[derive(Resource, Debug, Default, Clone)]
+pub struct FleetSelection {
+    pub selected_unit_ids: Vec<u64>,
+    pub drag_start_world: Option<Vec2>,
+    pub drag_current_world: Option<Vec2>,
+    pub attack_move_armed: bool,
+    pub pending_turret: Option<TurretKind>,
+    pub control_groups: [Vec<u64>; 4],
+    last_group_tap: Option<(usize, f64)>,
+}
+
+impl FleetSelection {
+    /// Returns `true` when an active marquee selection drag exceeds the click threshold.
+    #[must_use]
+    pub fn active_drag_box(&self) -> Option<(Vec2, Vec2)> {
+        let start = self.drag_start_world?;
+        let current = self.drag_current_world?;
+        if start.distance(current) > DRAG_SELECT_THRESHOLD_PX {
+            Some((start, current))
+        } else {
+            None
+        }
+    }
+
+    pub fn prune_id(&mut self, unit_id: u64) {
+        self.selected_unit_ids.retain(|&id| id != unit_id);
+        for group in &mut self.control_groups {
+            group.retain(|&id| id != unit_id);
+        }
+    }
+
+    pub fn retain_live_ids(&mut self, live_ids: &[u64]) {
+        self.selected_unit_ids.retain(|id| live_ids.contains(id));
+        for group in &mut self.control_groups {
+            group.retain(|id| live_ids.contains(id));
+        }
+    }
+}
+
+/// Active camera & control paradigm.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ControlMode {
+    /// Direct flagship flight and weapon aiming (ARPG mode).
+    #[default]
+    Pilot,
+    /// Zoomed-out strategic overview with free camera panning and suppressed flagship weapons (RTS mode).
+    TacticalCommand,
+}
+
+/// Toggles between `Pilot` and `TacticalCommand`, snapping tactical focus onto the flagship
+/// when entering Tactical mode, playing a crisp UI click, and showing a toast.
+pub fn toggle_control_mode(
+    mode: &mut ControlMode,
+    live_cam: &mut LiveCameraState,
+    player_pos: Option<Vec2>,
+    sound_msgs: &mut MessageWriter<UiSoundEvent>,
+    toast_msgs: &mut MessageWriter<UiToastMessage>,
+) {
+    match *mode {
+        ControlMode::Pilot => {
+            *mode = ControlMode::TacticalCommand;
+            if let Some(pos) = player_pos {
+                live_cam.tactical_focus = pos;
+            }
+            live_cam.is_panning = false;
+            toast_msgs.write(UiToastMessage {
+                kind: ToastKind::Info,
+                text: "Tactical Command View".to_string(),
+            });
+        }
+        ControlMode::TacticalCommand => {
+            *mode = ControlMode::Pilot;
+            live_cam.is_panning = false;
+            toast_msgs.write(UiToastMessage {
+                kind: ToastKind::Info,
+                text: "Pilot Mode".to_string(),
+            });
+        }
+    }
+    sound_msgs.write(UiSoundEvent::Click);
+}
+
+/// Handles `Tab` keybind to toggle between `Pilot` and `TacticalCommand` when no modal is open.
+pub fn toggle_control_mode_system(
+    keys: Res<ButtonInput<KeyCode>>,
+    ui_state: Res<UiState>,
+    mut mode: ResMut<ControlMode>,
+    mut live_cam: ResMut<LiveCameraState>,
+    player_q: Query<&Position2D, With<Player>>,
+    mut sound_msgs: MessageWriter<UiSoundEvent>,
+    mut toast_msgs: MessageWriter<UiToastMessage>,
+) {
+    if ui_state.active_modal != ActiveModal::None {
+        return;
+    }
+
+    if keys.just_pressed(KeyCode::Tab) {
+        let player_pos = player_q.single().ok().map(|p| p.0);
+        toggle_control_mode(
+            &mut mode,
+            &mut live_cam,
+            player_pos,
+            &mut sound_msgs,
+            &mut toast_msgs,
+        );
+    }
+}
+
+/// Maps raw OS keyboard/mouse state into `sim::PlayerInput`, respecting UI blocks and `ControlMode`.
+#[allow(clippy::too_many_arguments)]
+pub fn bridge_os_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse_buttons: Res<ButtonInput<MouseButton>>,
+    control_mode: Res<ControlMode>,
+    ui_state: Res<UiState>,
+    ui_hovered: Query<(&Hovered, Has<Pressed>), With<UiButton>>,
+    window_q: Query<&Window, With<PrimaryWindow>>,
+    camera_q: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
+    mut player_input: ResMut<PlayerInput>,
+) {
+    // Always keep aim_world_pos synced to cursor for world hover/reticle/tactical queries
+    if let (Ok(window), Ok((camera, cam_transform))) = (window_q.single(), camera_q.single())
+        && let Some(cursor_pos) = window.cursor_position()
+        && let Ok(world_pos) = camera.viewport_to_world_2d(cam_transform, cursor_pos)
+    {
+        player_input.aim_world_pos = world_pos;
+    }
+
+    // Elemental Ammo selection: 1–5 (Pilot mode only; 1–4 are RTS control groups in Tactical mode)
+    if *control_mode == ControlMode::Pilot {
+        if keys.just_pressed(KeyCode::Digit1) {
+            player_input.selected_ammo = LaserAmmoType::Plasma;
+        } else if keys.just_pressed(KeyCode::Digit2) {
+            player_input.selected_ammo = LaserAmmoType::Cryo;
+        } else if keys.just_pressed(KeyCode::Digit3) {
+            player_input.selected_ammo = LaserAmmoType::Acid;
+        } else if keys.just_pressed(KeyCode::Digit4) {
+            player_input.selected_ammo = LaserAmmoType::Arc;
+        } else if keys.just_pressed(KeyCode::Digit5) {
+            player_input.selected_ammo = LaserAmmoType::Sab;
+        }
+    }
+
+    // Quick-test weapon archetype hotkeys: F1–F4 (press same key again or F5 to reset to loadout)
+    let hotkey_archetype = if keys.just_pressed(KeyCode::F1) {
+        Some(WeaponArchetype::Pulse)
+    } else if keys.just_pressed(KeyCode::F2) {
+        Some(WeaponArchetype::Flak)
+    } else if keys.just_pressed(KeyCode::F3) {
+        Some(WeaponArchetype::Railgun)
+    } else if keys.just_pressed(KeyCode::F4) {
+        Some(WeaponArchetype::Mortar)
+    } else {
+        None
+    };
+    if let Some(arch) = hotkey_archetype {
+        player_input.weapon_archetype_override =
+            if player_input.weapon_archetype_override == Some(arch) {
+                None
+            } else {
+                Some(arch)
+            };
+    } else if keys.just_pressed(KeyCode::F5) {
+        player_input.weapon_archetype_override = None;
+    }
+
+    // In TacticalCommand mode, suppress flagship movement and weapon/ability firing so
+    // WASD pans the tactical camera and LMB/RMB remain free for RTS selection & commands.
+    if *control_mode == ControlMode::TacticalCommand {
+        player_input.move_axis = Vec2::ZERO;
+        player_input.fire_primary = false;
+        player_input.launch_rockets_pressed = false;
+        player_input.dash_pressed = false;
+        player_input.emp_pressed = false;
+        player_input.jump_gate_pressed = false;
+        return;
+    }
+
+    let blocked_by_ui = ui_blocks_world_input(&ui_state, &ui_hovered);
+
+    let up = keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp);
+    let down = keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown);
+    let left = keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft);
+    let right = keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight);
+
+    player_input.move_axis = if blocked_by_ui {
+        Vec2::ZERO
+    } else {
+        Vec2::new(
+            (i8::from(right) - i8::from(left)) as f32,
+            (i8::from(up) - i8::from(down)) as f32,
+        )
+    };
+
+    // Primary fire: Left Mouse Button only (suppressed when hovering/clicking UI or modal open)
+    player_input.fire_primary = !blocked_by_ui && mouse_buttons.pressed(MouseButton::Left);
+
+    // Homing Rocket Salvo: Spacebar, Right-Click, or F (suppressed when UI blocks input)
+    if !blocked_by_ui
+        && (keys.just_pressed(KeyCode::Space)
+            || mouse_buttons.just_pressed(MouseButton::Right)
+            || keys.just_pressed(KeyCode::KeyF))
+    {
+        player_input.launch_rockets_pressed = true;
+    }
+
+    // Micro-Warp Dash: Shift
+    if !blocked_by_ui
+        && (keys.just_pressed(KeyCode::ShiftLeft) || keys.just_pressed(KeyCode::ShiftRight))
+    {
+        player_input.dash_pressed = true;
+    }
+
+    // EMP Shockwave: E
+    if !blocked_by_ui && keys.just_pressed(KeyCode::KeyE) {
+        player_input.emp_pressed = true;
+    }
+
+    // Jump Gate Activation: J
+    if !blocked_by_ui && keys.just_pressed(KeyCode::KeyJ) {
+        player_input.jump_gate_pressed = true;
+    }
+}
+
+#[derive(SystemParam)]
+pub struct RtsInputMessages<'w, 's> {
+    fleet_destroyed: MessageReader<'w, 's, FleetUnitDestroyedMessage>,
+    order_msgs: MessageWriter<'w, IssueFleetOrderMessage>,
+    stance_msgs: MessageWriter<'w, SetFleetStanceMessage>,
+    place_turret_msgs: MessageWriter<'w, PlaceTurretMessage>,
+    ui_sound: MessageWriter<'w, UiSoundEvent>,
+}
+
+/// Age-of-Empires RTS selection, context orders, control groups (`Ctrl+1..4` / `1..4`),
+/// and Pilot Mode quick stance hotkeys (`Z` / `X` / `V`).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn tactical_rts_input_system(
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse_buttons: Res<ButtonInput<MouseButton>>,
+    control_mode: Res<ControlMode>,
+    active_sector: Res<ActiveSector>,
+    ui_state: Res<UiState>,
+    player_input: Res<PlayerInput>,
+    mut selection: ResMut<FleetSelection>,
+    mut live_cam: ResMut<LiveCameraState>,
+    mut msgs: RtsInputMessages,
+    ui_hovered: Query<(&Hovered, Has<Pressed>), With<UiButton>>,
+    fleet_q: Query<(&FleetUnit, &Position2D, &Combatant, &Health)>,
+    hostile_q: Query<(Entity, &Position2D, &Combatant, &Health), Without<FleetUnit>>,
+) {
+    // Always prune destroyed or missing fleet unit IDs from selection & control groups
+    for msg in msgs.fleet_destroyed.read() {
+        selection.prune_id(msg.unit_id);
+    }
+    let live_ids: Vec<u64> = fleet_q
+        .iter()
+        .filter(|(_, _, _, hp)| !is_destroyed(hp.current))
+        .map(|(u, _, _, _)| u.id)
+        .collect();
+    selection.retain_live_ids(&live_ids);
+
+    if ui_state.active_modal != ActiveModal::None {
+        selection.drag_start_world = None;
+        selection.drag_current_world = None;
+        selection.attack_move_armed = false;
+        selection.pending_turret = None;
+        return;
+    }
+
+    if active_sector.current != SectorId::DefenseGate {
+        selection.pending_turret = None;
+    }
+
+    let blocked_by_ui = ui_blocks_world_input(&ui_state, &ui_hovered);
+    let world_pos = player_input.aim_world_pos;
+
+    // Pilot Mode: 1-tap Fleet Stance Hotkeys (Z = Escort, X = Engage, V = Hold)
+    if *control_mode == ControlMode::Pilot {
+        selection.drag_start_world = None;
+        selection.drag_current_world = None;
+        selection.attack_move_armed = false;
+        selection.pending_turret = None;
+
+        if blocked_by_ui {
+            return;
+        }
+
+        if keys.just_pressed(KeyCode::KeyZ) {
+            msgs.stance_msgs.write(SetFleetStanceMessage {
+                stance: FleetStance::Escort,
+            });
+            msgs.order_msgs.write(IssueFleetOrderMessage {
+                unit_ids: Vec::new(),
+                order_kind: FleetOrderCommand::EscortFlagship,
+            });
+        } else if keys.just_pressed(KeyCode::KeyX) {
+            msgs.stance_msgs.write(SetFleetStanceMessage {
+                stance: FleetStance::Engage,
+            });
+            msgs.order_msgs.write(IssueFleetOrderMessage {
+                unit_ids: Vec::new(),
+                order_kind: FleetOrderCommand::AttackMove(world_pos),
+            });
+        } else if keys.just_pressed(KeyCode::KeyV) {
+            msgs.stance_msgs.write(SetFleetStanceMessage {
+                stance: FleetStance::Hold,
+            });
+            msgs.order_msgs.write(IssueFleetOrderMessage {
+                unit_ids: Vec::new(),
+                order_kind: FleetOrderCommand::HoldPosition,
+            });
+        }
+        return;
+    }
+
+    // TacticalCommand Mode: suppress world clicks when pointer is over UI
+    if blocked_by_ui {
+        if !mouse_buttons.pressed(MouseButton::Left) {
+            selection.drag_start_world = None;
+            selection.drag_current_world = None;
+        }
+        return;
+    }
+
+    // 0. Tower Defense Turret Placement Mode (when armed inside DefenseGate)
+    if let Some(turret_kind) = selection.pending_turret {
+        if keys.just_pressed(KeyCode::Escape) || mouse_buttons.just_pressed(MouseButton::Right) {
+            selection.pending_turret = None;
+            msgs.ui_sound.write(UiSoundEvent::Click);
+            return;
+        }
+        if mouse_buttons.just_pressed(MouseButton::Left) {
+            msgs.place_turret_msgs.write(PlaceTurretMessage {
+                kind: turret_kind,
+                position: world_pos,
+            });
+            let shift_held = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+            if !shift_held {
+                selection.pending_turret = None;
+            }
+            return;
+        }
+        return;
+    }
+
+    // 1. Control Groups: Ctrl+1..4 binds, 1..4 recalls, double-tap centers tactical camera
+    let ctrl_held = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
+    let now = time.elapsed_secs_f64();
+    let group_keys = [
+        (0usize, KeyCode::Digit1),
+        (1usize, KeyCode::Digit2),
+        (2usize, KeyCode::Digit3),
+        (3usize, KeyCode::Digit4),
+    ];
+    for (group_idx, key) in group_keys {
+        if !keys.just_pressed(key) {
+            continue;
+        }
+        if ctrl_held {
+            selection.control_groups[group_idx] = selection.selected_unit_ids.clone();
+            msgs.ui_sound.write(UiSoundEvent::Click);
+        } else {
+            let group_ids = selection.control_groups[group_idx].clone();
+            selection.selected_unit_ids = group_ids.clone();
+            msgs.ui_sound.write(UiSoundEvent::Click);
+
+            let is_double_tap = selection.last_group_tap.is_some_and(|(prev_idx, prev_t)| {
+                prev_idx == group_idx && (now - prev_t) <= CONTROL_GROUP_DOUBLE_TAP_SECS
+            });
+            selection.last_group_tap = Some((group_idx, now));
+
+            if is_double_tap && !group_ids.is_empty() {
+                let mut centroid = Vec2::ZERO;
+                let mut count = 0u32;
+                for (u, pos, _, hp) in &fleet_q {
+                    if !is_destroyed(hp.current) && group_ids.contains(&u.id) {
+                        centroid += pos.0;
+                        count += 1;
+                    }
+                }
+                if count > 0 {
+                    live_cam.tactical_focus = centroid / (count as f32);
+                }
+            }
+        }
+    }
+
+    // 2. Tactical Hotkeys: A = arm Attack-Move, Esc = cancel, S/H = Hold, G = Escort, Z/X/V = Stances
+    if keys.just_pressed(KeyCode::Escape) && selection.attack_move_armed {
+        selection.attack_move_armed = false;
+    }
+    if keys.just_pressed(KeyCode::KeyA) {
+        selection.attack_move_armed = true;
+        selection.drag_start_world = None;
+        selection.drag_current_world = None;
+    }
+    if keys.just_pressed(KeyCode::KeyS) || keys.just_pressed(KeyCode::KeyH) {
+        selection.attack_move_armed = false;
+        msgs.order_msgs.write(IssueFleetOrderMessage {
+            unit_ids: selection.selected_unit_ids.clone(),
+            order_kind: FleetOrderCommand::HoldPosition,
+        });
+    }
+    if keys.just_pressed(KeyCode::KeyG) {
+        selection.attack_move_armed = false;
+        msgs.order_msgs.write(IssueFleetOrderMessage {
+            unit_ids: selection.selected_unit_ids.clone(),
+            order_kind: FleetOrderCommand::EscortFlagship,
+        });
+    }
+    if keys.just_pressed(KeyCode::KeyZ) {
+        msgs.stance_msgs.write(SetFleetStanceMessage {
+            stance: FleetStance::Escort,
+        });
+        msgs.order_msgs.write(IssueFleetOrderMessage {
+            unit_ids: Vec::new(),
+            order_kind: FleetOrderCommand::EscortFlagship,
+        });
+    } else if keys.just_pressed(KeyCode::KeyX) {
+        msgs.stance_msgs.write(SetFleetStanceMessage {
+            stance: FleetStance::Engage,
+        });
+        msgs.order_msgs.write(IssueFleetOrderMessage {
+            unit_ids: Vec::new(),
+            order_kind: FleetOrderCommand::AttackMove(world_pos),
+        });
+    } else if keys.just_pressed(KeyCode::KeyV) {
+        msgs.stance_msgs.write(SetFleetStanceMessage {
+            stance: FleetStance::Hold,
+        });
+        msgs.order_msgs.write(IssueFleetOrderMessage {
+            unit_ids: Vec::new(),
+            order_kind: FleetOrderCommand::HoldPosition,
+        });
+    }
+
+    // 3. LMB: Attack-Move confirmation OR Click / Box-Drag Selection
+    if selection.attack_move_armed && mouse_buttons.just_pressed(MouseButton::Left) {
+        selection.attack_move_armed = false;
+        msgs.order_msgs.write(IssueFleetOrderMessage {
+            unit_ids: selection.selected_unit_ids.clone(),
+            order_kind: FleetOrderCommand::AttackMove(world_pos),
+        });
+        return;
+    }
+
+    if mouse_buttons.just_pressed(MouseButton::Left) {
+        selection.drag_start_world = Some(world_pos);
+        selection.drag_current_world = Some(world_pos);
+    } else if mouse_buttons.pressed(MouseButton::Left) && selection.drag_start_world.is_some() {
+        selection.drag_current_world = Some(world_pos);
+    }
+
+    if mouse_buttons.just_released(MouseButton::Left)
+        && let Some(start) = selection.drag_start_world.take()
+    {
+        let end = selection.drag_current_world.take().unwrap_or(world_pos);
+        let shift_held = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+
+        if start.distance(end) > DRAG_SELECT_THRESHOLD_PX {
+            let box_rect = rect_from_drag_points(from_bevy_vec2(start), from_bevy_vec2(end));
+            let mut boxed: Vec<u64> = Vec::new();
+            for (unit, pos, _, hp) in &fleet_q {
+                if !is_destroyed(hp.current) && box_rect.contains(from_bevy_vec2(pos.0)) {
+                    boxed.push(unit.id);
+                }
+            }
+            if shift_held {
+                for id in boxed {
+                    if !selection.selected_unit_ids.contains(&id) {
+                        selection.selected_unit_ids.push(id);
+                    }
+                }
+            } else {
+                selection.selected_unit_ids = boxed;
+            }
+            if !selection.selected_unit_ids.is_empty() {
+                msgs.ui_sound.write(UiSoundEvent::Click);
+            }
+        } else {
+            let picked = fleet_q
+                .iter()
+                .filter(|(_, pos, combatant, hp)| {
+                    !is_destroyed(hp.current)
+                        && pos.0.distance(world_pos) <= combatant.hit_radius + CLICK_PICK_PADDING_PX
+                })
+                .min_by(|(_, a, _, _), (_, b, _, _)| {
+                    a.0.distance_squared(world_pos)
+                        .total_cmp(&b.0.distance_squared(world_pos))
+                })
+                .map(|(u, _, _, _)| u.id);
+
+            match picked {
+                Some(unit_id) => {
+                    if shift_held {
+                        if let Some(pos) = selection
+                            .selected_unit_ids
+                            .iter()
+                            .position(|&id| id == unit_id)
+                        {
+                            selection.selected_unit_ids.remove(pos);
+                        } else {
+                            selection.selected_unit_ids.push(unit_id);
+                        }
+                    } else {
+                        selection.selected_unit_ids = vec![unit_id];
+                    }
+                    msgs.ui_sound.write(UiSoundEvent::Click);
+                }
+                None if !shift_held => {
+                    selection.selected_unit_ids.clear();
+                }
+                None => {}
+            }
+        }
+    }
+
+    // 4. RMB Context Click: cancel Attack-Move OR FocusTarget hostile OR MoveTo point
+    if mouse_buttons.just_pressed(MouseButton::Right) {
+        if selection.attack_move_armed {
+            selection.attack_move_armed = false;
+            return;
+        }
+
+        let hovered_hostile = hostile_q
+            .iter()
+            .filter(|(_, pos, combatant, hp)| {
+                combatant.is_targetable
+                    && !is_destroyed(hp.current)
+                    && combatant.faction == Faction::Enemy
+                    && pos.0.distance(world_pos) <= combatant.hit_radius + CLICK_PICK_PADDING_PX
+            })
+            .min_by(|(_, a, _, _), (_, b, _, _)| {
+                a.0.distance_squared(world_pos)
+                    .total_cmp(&b.0.distance_squared(world_pos))
+            })
+            .map(|(e, _, _, _)| e);
+
+        let order_kind = match hovered_hostile {
+            Some(enemy_entity) => FleetOrderCommand::FocusTarget(enemy_entity),
+            None => FleetOrderCommand::MoveTo(world_pos),
+        };
+        msgs.order_msgs.write(IssueFleetOrderMessage {
+            unit_ids: selection.selected_unit_ids.clone(),
+            order_kind,
+        });
+    }
+}

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{MAX_UPGRADE_TIER, item_catalog, reactor_core_catalog};
 use crate::equipment::{calculate_equipment_bonuses, trim_loadout_for_hull};
+use crate::fleet::{FleetUnitKind, fleet_unit_stats, hull_command_capacity};
 use crate::models::{InventoryItem, Position};
 use crate::movement::clamp_to_world_bounds;
 use crate::progression::{
@@ -34,6 +35,18 @@ pub struct SaveFileEnvelope {
     pub data: SaveData,
 }
 
+/// Serialized persistent snapshot of a recruited Personal Fleet unit.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SavedFleetUnit {
+    pub kind: FleetUnitKind,
+    pub hp: f32,
+    pub shield: f32,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
 /// Complete persistent game state snapshot.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SaveData {
@@ -58,6 +71,10 @@ pub struct SaveData {
     pub ammo_arc: u32,
     pub ammo_sab: u32,
     pub ammo_rockets: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fleet_units: Vec<SavedFleetUnit>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub highest_defense_wave: u32,
 }
 
 /// Strict validation error returned when decoding or verifying a save file fails.
@@ -179,6 +196,10 @@ pub fn validate_and_normalize_save_data(
     check_non_negative_finite(data.player_shield, "player_shield")?;
     check_non_negative_finite(data.player_pos.x, "player_pos.x")?;
     check_non_negative_finite(data.player_pos.y, "player_pos.y")?;
+    for unit in &data.fleet_units {
+        check_non_negative_finite(unit.hp, "fleet_units.hp")?;
+        check_non_negative_finite(unit.shield, "fleet_units.shield")?;
+    }
 
     // 2. Validate catalog item IDs, item tiers, and item stats
     let catalog = item_catalog();
@@ -303,6 +324,25 @@ pub fn validate_and_normalize_save_data(
         .player_shield
         .min(hull_stats.base_shield + eq_stats.total_shield_bonus);
 
+    // 8. Normalize fleet units: drop destroyed units, clamp HP/shield, enforce hull command capacity
+    let max_cmd = hull_command_capacity(data.active_hull);
+    let mut used_cmd = 0u32;
+    let mut normalized_fleet = Vec::with_capacity(data.fleet_units.len());
+    for mut unit in data.fleet_units {
+        if unit.hp <= 0.0 {
+            continue;
+        }
+        let stats = fleet_unit_stats(unit.kind);
+        if used_cmd.saturating_add(stats.command_cost) > max_cmd {
+            continue;
+        }
+        unit.hp = unit.hp.min(stats.hp);
+        unit.shield = unit.shield.min(stats.shield);
+        used_cmd += stats.command_cost;
+        normalized_fleet.push(unit);
+    }
+    data.fleet_units = normalized_fleet;
+
     Ok(data)
 }
 
@@ -344,6 +384,19 @@ mod tests {
             ammo_arc: 25,
             ammo_sab: 900,
             ammo_rockets: 45,
+            fleet_units: vec![
+                SavedFleetUnit {
+                    kind: FleetUnitKind::VanguardInterceptor,
+                    hp: 3_200.0,
+                    shield: 2_400.0,
+                },
+                SavedFleetUnit {
+                    kind: FleetUnitKind::AegisSupportDrone,
+                    hp: 3_800.0,
+                    shield: 5_000.0,
+                },
+            ],
+            highest_defense_wave: 4,
         }
     }
 
@@ -533,6 +586,8 @@ mod tests {
             ammo_arc: 0,
             ammo_sab: 0,
             ammo_rockets: 10,
+            fleet_units: vec![],
+            highest_defense_wave: 0,
         };
 
         let encoded = encode_save(&data, 123).unwrap();
