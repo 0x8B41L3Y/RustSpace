@@ -15,9 +15,9 @@ use domain::movement::clamp_to_world_bounds;
 use domain::sector::{SectorId, sector_definition};
 
 use crate::components::{
-    Alien, AlienWander, AmbientShip, AmbientShipKind, CarrierSpawner, Combatant, DashState,
-    FireCooldown, Health, MineLayerCooldown, MiteOwner, Position2D, ProximityMine, Shield,
-    ShieldTether, StatusEffects,
+    Alien, AlienWander, AmbientShip, AmbientShipKind, CarrierSpawner, CombatDamageTimer, Combatant,
+    DashState, FireCooldown, Health, MineLayerCooldown, MiteOwner, Position2D, ProximityMine,
+    Shield, ShieldTether, StatusEffects,
 };
 use crate::messages::{MineDetonatedMessage, MiteSpawnedMessage};
 use crate::resources::{NextAlienId, PlayerLoadout, SimRng, SpatialIndex, WorldConfig};
@@ -309,6 +309,7 @@ pub fn hive_carrier_spawn_system(
                     current: mite_stats.shield,
                     max: mite_stats.shield,
                 },
+                CombatDamageTimer::default(),
                 FireCooldown(0.4 + rng.next_f32() * 0.5),
                 StatusEffects::default(),
                 AlienWander {
@@ -411,8 +412,7 @@ pub fn sapper_mine_system(
 
         spatial_index.query_radius(mine_pos.0, mine.trigger_radius + 64.0, &mut nearby);
         let triggered_entity = nearby.iter().copied().find(|&cand| {
-            let Ok((_, cand_c, cand_pos, cand_hp, _, _, _, cand_dash, _, _)) =
-                combatants_q.get(cand)
+            let Ok((_, cand_c, cand_pos, cand_hp, _, _, _, cand_dash, ..)) = combatants_q.get(cand)
             else {
                 return false;
             };

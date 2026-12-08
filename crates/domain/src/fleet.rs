@@ -15,10 +15,113 @@ use crate::sector::SectorId;
 /// Performance safety ceiling for total fleet units per sector (Flagship Wing + Garrisons).
 pub const MAX_SECTOR_FLEET_UNITS: usize = 200;
 
+/// Base global empire ship supply cap before Mining Hubs or conquered strongholds.
+pub const BASE_EMPIRE_SUPPLY_CAP: usize = 30;
+
+/// Additional global empire ship supply cap granted by each owned Mining Hub.
+pub const SUPPLY_CAP_PER_MINING_HUB: usize = 25;
+
+/// Additional global empire ship supply cap granted by each conquered stronghold.
+pub const SUPPLY_CAP_PER_STRONGHOLD: usize = 50;
+
+/// Computes the global empire ship supply cap from owned Mining Hubs and conquered strongholds.
+#[must_use]
+pub const fn calculate_global_supply_cap(
+    mining_hub_count: usize,
+    conquered_strongholds: usize,
+) -> usize {
+    BASE_EMPIRE_SUPPLY_CAP
+        .saturating_add(mining_hub_count.saturating_mul(SUPPLY_CAP_PER_MINING_HUB))
+        .saturating_add(conquered_strongholds.saturating_mul(SUPPLY_CAP_PER_STRONGHOLD))
+}
+
+/// Off-map docked reserve storage for constructed or recalled fleet ships (zero CPU/render cost).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmpireReservePool {
+    #[serde(default)]
+    pub vanguards: u32,
+    #[serde(default)]
+    pub aegis_drones: u32,
+    #[serde(default)]
+    pub frigates: u32,
+}
+
+impl EmpireReservePool {
+    /// Total number of docked ships across all classes.
+    #[must_use]
+    pub const fn total(&self) -> usize {
+        (self.vanguards as usize)
+            .saturating_add(self.aegis_drones as usize)
+            .saturating_add(self.frigates as usize)
+    }
+
+    /// Returns `true` when zero ships are docked in reserves.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.vanguards == 0 && self.aegis_drones == 0 && self.frigates == 0
+    }
+
+    /// Returns the docked ship count for `kind`.
+    #[must_use]
+    pub const fn count(&self, kind: FleetUnitKind) -> u32 {
+        match kind {
+            FleetUnitKind::VanguardInterceptor => self.vanguards,
+            FleetUnitKind::AegisSupportDrone => self.aegis_drones,
+            FleetUnitKind::SiegeFrigate => self.frigates,
+        }
+    }
+
+    /// Adds `amount` ships of `kind` into docked reserves (saturating).
+    pub fn add(&mut self, kind: FleetUnitKind, amount: u32) {
+        match kind {
+            FleetUnitKind::VanguardInterceptor => {
+                self.vanguards = self.vanguards.saturating_add(amount);
+            }
+            FleetUnitKind::AegisSupportDrone => {
+                self.aegis_drones = self.aegis_drones.saturating_add(amount);
+            }
+            FleetUnitKind::SiegeFrigate => {
+                self.frigates = self.frigates.saturating_add(amount);
+            }
+        }
+    }
+
+    /// Withdraws up to `requested` ships of `kind` and returns the actual count taken.
+    pub fn take(&mut self, kind: FleetUnitKind, requested: u32) -> u32 {
+        let slot = match kind {
+            FleetUnitKind::VanguardInterceptor => &mut self.vanguards,
+            FleetUnitKind::AegisSupportDrone => &mut self.aegis_drones,
+            FleetUnitKind::SiegeFrigate => &mut self.frigates,
+        };
+        let taken = (*slot).min(requested);
+        *slot -= taken;
+        taken
+    }
+
+    /// Withdraws up to `(v, a, f)` ships across classes while clamping the combined total
+    /// to `max_total`, returning the actual `(vanguards, aegis_drones, frigates)` taken.
+    pub fn take_mixed(&mut self, v: u32, a: u32, f: u32, max_total: usize) -> (u32, u32, u32) {
+        let mut remaining = max_total;
+        let max_v = v.min(remaining.min(u32::MAX as usize) as u32);
+        let taken_v = self.take(FleetUnitKind::VanguardInterceptor, max_v);
+        remaining = remaining.saturating_sub(taken_v as usize);
+
+        let max_a = a.min(remaining.min(u32::MAX as usize) as u32);
+        let taken_a = self.take(FleetUnitKind::AegisSupportDrone, max_a);
+        remaining = remaining.saturating_sub(taken_a as usize);
+
+        let max_f = f.min(remaining.min(u32::MAX as usize) as u32);
+        let taken_f = self.take(FleetUnitKind::SiegeFrigate, max_f);
+
+        (taken_v, taken_a, taken_f)
+    }
+}
+
 /// Maximum number of local neighbors evaluated per unit in boid separation to guarantee `O(N)`.
 pub const MAX_BOID_NEIGHBORS: usize = 10;
 
-/// Assignment role of a fleet unit: personal flagship escort wing or persistent sector garrison.
+/// Assignment role of a fleet unit: personal flagship escort wing, persistent sector garrison,
+/// or autonomous sector sweep task force.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum FleetAssignment {
     #[default]
@@ -27,6 +130,184 @@ pub enum FleetAssignment {
         sector: SectorId,
         hub_id: u64,
     },
+    SectorSweep {
+        sector: SectorId,
+    },
+}
+
+fn default_half() -> f32 {
+    0.5
+}
+
+/// Persistent configuration for an autonomous Sector Sweep operation in an open sector.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SectorSweepOrder {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub target_vanguards: u32,
+    #[serde(default)]
+    pub target_aegis: u32,
+    #[serde(default)]
+    pub target_frigates: u32,
+    #[serde(default)]
+    pub auto_reinforce: bool,
+    #[serde(default = "default_half")]
+    pub reinforce_threshold_ratio: f32,
+}
+
+impl Default for SectorSweepOrder {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            target_vanguards: 0,
+            target_aegis: 0,
+            target_frigates: 0,
+            auto_reinforce: false,
+            reinforce_threshold_ratio: 0.5,
+        }
+    }
+}
+
+impl SectorSweepOrder {
+    /// Total target ship strength for this sweep task force.
+    #[must_use]
+    pub const fn target_total(&self) -> u32 {
+        self.target_vanguards
+            .saturating_add(self.target_aegis)
+            .saturating_add(self.target_frigates)
+    }
+
+    /// Returns `true` when the order is completely inactive with zero target counts.
+    #[must_use]
+    pub fn is_default_inactive(&self) -> bool {
+        !self.enabled
+            && self.target_vanguards == 0
+            && self.target_aegis == 0
+            && self.target_frigates == 0
+            && !self.auto_reinforce
+    }
+}
+
+/// Pure evaluation outcome for an autonomous Sector Sweep auto-reinforcement check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReinforcementDecision {
+    NotNeeded,
+    Deploy {
+        vanguards: u32,
+        aegis_drones: u32,
+        frigates: u32,
+    },
+    ReserveDepleted,
+}
+
+/// Evaluates whether an active [`SectorSweepOrder`] has dropped to or below its reinforcement
+/// threshold (`reinforce_threshold_ratio`, default `0.5`) and computes the exact replacement mix
+/// available from `reserve` within `available_sector_slots`.
+#[must_use]
+pub fn evaluate_sweep_reinforcement(
+    order: &SectorSweepOrder,
+    live_v: u32,
+    live_a: u32,
+    live_f: u32,
+    reserve: &EmpireReservePool,
+    available_sector_slots: usize,
+) -> ReinforcementDecision {
+    let target_total = order.target_total();
+    if !order.enabled || !order.auto_reinforce || target_total == 0 {
+        return ReinforcementDecision::NotNeeded;
+    }
+
+    let live_total = live_v.saturating_add(live_a).saturating_add(live_f);
+    let ratio = if order.reinforce_threshold_ratio.is_finite() {
+        order.reinforce_threshold_ratio.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let threshold = (target_total as f32) * ratio;
+    if (live_total as f32) > threshold {
+        return ReinforcementDecision::NotNeeded;
+    }
+
+    let def_v = order.target_vanguards.saturating_sub(live_v);
+    let def_a = order.target_aegis.saturating_sub(live_a);
+    let def_f = order.target_frigates.saturating_sub(live_f);
+    if def_v == 0 && def_a == 0 && def_f == 0 {
+        return ReinforcementDecision::NotNeeded;
+    }
+    if available_sector_slots == 0 {
+        return ReinforcementDecision::NotNeeded;
+    }
+
+    let mut preview = *reserve;
+    let (v, a, f) = preview.take_mixed(def_v, def_a, def_f, available_sector_slots);
+    if v == 0 && a == 0 && f == 0 {
+        ReinforcementDecision::ReserveDepleted
+    } else {
+        ReinforcementDecision::Deploy {
+            vanguards: v,
+            aegis_drones: a,
+            frigates: f,
+        }
+    }
+}
+
+/// Drafts a balanced `(vanguards, aegis_drones, frigates)` task-force composition from `reserve`
+/// up to `desired_total` ships (~55% Vanguards, ~20% Aegis Drones, ~25% Siege Frigates, backfilling
+/// from remaining classes if any class is short).
+#[must_use]
+pub fn draft_sweep_composition_from_reserve(
+    reserve: &EmpireReservePool,
+    desired_total: u32,
+) -> (u32, u32, u32) {
+    if desired_total == 0 || reserve.is_empty() {
+        return (0, 0, 0);
+    }
+
+    let want_v = ((desired_total as f32) * 0.55).round() as u32;
+    let want_a = ((desired_total as f32) * 0.20).round() as u32;
+    let want_f = desired_total.saturating_sub(want_v.saturating_add(want_a));
+
+    let mut take_v = want_v.min(reserve.vanguards);
+    let mut take_a = want_a.min(reserve.aegis_drones);
+    let mut take_f = want_f.min(reserve.frigates);
+
+    let mut remaining = desired_total.saturating_sub(take_v + take_a + take_f);
+    if remaining > 0 {
+        let extra_v = remaining.min(reserve.vanguards.saturating_sub(take_v));
+        take_v += extra_v;
+        remaining -= extra_v;
+    }
+    if remaining > 0 {
+        let extra_f = remaining.min(reserve.frigates.saturating_sub(take_f));
+        take_f += extra_f;
+        remaining -= extra_f;
+    }
+    if remaining > 0 {
+        let extra_a = remaining.min(reserve.aegis_drones.saturating_sub(take_a));
+        take_a += extra_a;
+    }
+
+    (take_v, take_a, take_f)
+}
+
+/// Computes one of 6 well-spaced patrol waypoints across `world_bounds` so autonomous Sector Sweep
+/// task forces continuously roam and clear all quadrants of a sector.
+#[must_use]
+pub fn calculate_sweep_patrol_waypoint(world_bounds: Rect, patrol_index: usize) -> Position {
+    const WAYPOINTS: [(f32, f32); 6] = [
+        (0.20, 0.25),
+        (0.50, 0.22),
+        (0.80, 0.25),
+        (0.80, 0.75),
+        (0.50, 0.78),
+        (0.20, 0.75),
+    ];
+    let (fx, fy) = WAYPOINTS[patrol_index % WAYPOINTS.len()];
+    Position::new(
+        world_bounds.x + world_bounds.width * fx,
+        world_bounds.y + world_bounds.height * fy,
+    )
 }
 
 /// Persistent snapshot of a single garrisoned fleet unit stationed in an open sector.
@@ -624,5 +905,155 @@ mod tests {
         neighbors.push(Position::new(110.0, 100.0));
         let sep = calculate_boid_separation(unit, &neighbors, 65.0);
         assert_eq!(sep, Vec2D::ZERO);
+    }
+
+    #[test]
+    fn global_supply_cap_scales_with_mining_hubs_and_strongholds() {
+        assert_eq!(calculate_global_supply_cap(0, 0), BASE_EMPIRE_SUPPLY_CAP);
+        assert_eq!(calculate_global_supply_cap(1, 0), 55);
+        assert_eq!(calculate_global_supply_cap(2, 1), 130);
+        assert_eq!(calculate_global_supply_cap(4, 2), 230);
+    }
+
+    #[test]
+    fn empire_reserve_pool_add_take_and_take_mixed_clamp_cleanly() {
+        let mut pool = EmpireReservePool::default();
+        assert!(pool.is_empty());
+        assert_eq!(pool.total(), 0);
+
+        pool.add(FleetUnitKind::VanguardInterceptor, 10);
+        pool.add(FleetUnitKind::AegisSupportDrone, 4);
+        pool.add(FleetUnitKind::SiegeFrigate, 3);
+        assert!(!pool.is_empty());
+        assert_eq!(pool.total(), 17);
+        assert_eq!(pool.count(FleetUnitKind::VanguardInterceptor), 10);
+        assert_eq!(pool.count(FleetUnitKind::AegisSupportDrone), 4);
+        assert_eq!(pool.count(FleetUnitKind::SiegeFrigate), 3);
+
+        // Single-class take clamps to available
+        assert_eq!(pool.take(FleetUnitKind::SiegeFrigate, 5), 3);
+        assert_eq!(pool.count(FleetUnitKind::SiegeFrigate), 0);
+
+        // Re-seed frigates and test take_mixed clamping against max_total
+        pool.add(FleetUnitKind::SiegeFrigate, 5);
+        let (v, a, f) = pool.take_mixed(8, 4, 5, 10);
+        assert_eq!((v, a, f), (8, 2, 0));
+        assert_eq!(pool.count(FleetUnitKind::VanguardInterceptor), 2);
+        assert_eq!(pool.count(FleetUnitKind::AegisSupportDrone), 2);
+        assert_eq!(pool.count(FleetUnitKind::SiegeFrigate), 5);
+        assert_eq!(pool.total(), 9);
+
+        // Zero max_total withdraws nothing
+        assert_eq!(pool.take_mixed(99, 99, 99, 0), (0, 0, 0));
+        assert_eq!(pool.total(), 9);
+    }
+
+    #[test]
+    fn evaluate_sweep_reinforcement_handles_thresholds_partial_depleted_and_cap() {
+        let order = SectorSweepOrder {
+            enabled: true,
+            target_vanguards: 6,
+            target_aegis: 2,
+            target_frigates: 2,
+            auto_reinforce: true,
+            reinforce_threshold_ratio: 0.5,
+        };
+        let full_reserve = EmpireReservePool {
+            vanguards: 20,
+            aegis_drones: 10,
+            frigates: 10,
+        };
+
+        // 6 / 10 live (> 50%) -> NotNeeded
+        assert_eq!(
+            evaluate_sweep_reinforcement(&order, 4, 1, 1, &full_reserve, 50),
+            ReinforcementDecision::NotNeeded
+        );
+
+        // 5 / 10 live (<= 50%) -> Deploy exact deficits (3V, 1A, 1F)
+        assert_eq!(
+            evaluate_sweep_reinforcement(&order, 3, 1, 1, &full_reserve, 50),
+            ReinforcementDecision::Deploy {
+                vanguards: 3,
+                aegis_drones: 1,
+                frigates: 1,
+            }
+        );
+
+        // Partial reserve -> deploys what is available
+        let partial_reserve = EmpireReservePool {
+            vanguards: 2,
+            aegis_drones: 0,
+            frigates: 1,
+        };
+        assert_eq!(
+            evaluate_sweep_reinforcement(&order, 2, 1, 1, &partial_reserve, 50),
+            ReinforcementDecision::Deploy {
+                vanguards: 2,
+                aegis_drones: 0,
+                frigates: 1,
+            }
+        );
+
+        // Empty reserve -> ReserveDepleted
+        assert_eq!(
+            evaluate_sweep_reinforcement(&order, 2, 1, 1, &EmpireReservePool::default(), 50),
+            ReinforcementDecision::ReserveDepleted
+        );
+
+        // Clamped by available_sector_slots = 2
+        assert_eq!(
+            evaluate_sweep_reinforcement(&order, 2, 0, 0, &full_reserve, 2),
+            ReinforcementDecision::Deploy {
+                vanguards: 2,
+                aegis_drones: 0,
+                frigates: 0,
+            }
+        );
+
+        // Disabled auto_reinforce -> NotNeeded
+        let manual = SectorSweepOrder {
+            auto_reinforce: false,
+            ..order
+        };
+        assert_eq!(
+            evaluate_sweep_reinforcement(&manual, 1, 0, 0, &full_reserve, 50),
+            ReinforcementDecision::NotNeeded
+        );
+    }
+
+    #[test]
+    fn draft_sweep_composition_and_patrol_waypoints_are_balanced_and_bounded() {
+        let pool = EmpireReservePool {
+            vanguards: 30,
+            aegis_drones: 10,
+            frigates: 10,
+        };
+        let (v, a, f) = draft_sweep_composition_from_reserve(&pool, 20);
+        assert_eq!(v + a + f, 20);
+        assert!(v >= 10 && a >= 3 && f >= 4);
+
+        // Backfills from available classes when Aegis/Frigates are empty
+        let vanguard_only = EmpireReservePool {
+            vanguards: 12,
+            aegis_drones: 0,
+            frigates: 0,
+        };
+        assert_eq!(
+            draft_sweep_composition_from_reserve(&vanguard_only, 15),
+            (12, 0, 0)
+        );
+
+        // All 6 patrol waypoints lie cleanly inside world_bounds and are distinct
+        let bounds = Rect::new(0.0, 0.0, 6_000.0, 4_000.0);
+        let pts: Vec<Position> = (0..6)
+            .map(|i| calculate_sweep_patrol_waypoint(bounds, i))
+            .collect();
+        for p in &pts {
+            assert!(bounds.contains(*p));
+        }
+        assert_ne!(pts[0], pts[1]);
+        assert_ne!(pts[2], pts[3]);
+        assert_eq!(pts[0], calculate_sweep_patrol_waypoint(bounds, 6));
     }
 }

@@ -7,19 +7,22 @@ use bevy::ecs::schedule::{LogLevel, ScheduleBuildSettings, SingleThreadedExecuto
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use domain::config::PLAYER_SPAWN_POSITION;
-use domain::fleet::{FleetAssignment, FleetUnitKind};
-use domain::industry::{FactoryKind, ForgeRecipe, StructureKind, sector_asteroid_nodes};
+use domain::fleet::{EmpireReservePool, FleetAssignment, FleetUnitKind};
+use domain::industry::{
+    FactoryKind, ForgeRecipe, ShipyardOutputMode, StructureKind, sector_asteroid_nodes,
+};
 use domain::progression::{ShipHullId, ShipUpgradeKind};
 use domain::save::{decode_and_validate_save, encode_save};
 use domain::sector::SectorId;
 use sim::{
     ActiveSector, AmmoStock, AssignFleetToGarrisonMessage, DefenseWaveState,
-    DispatchCrossSectorTransitMessage, FleetTransitRegistry, FleetUnit, Health, JumpGate,
-    LoadSaveDataMessage, MiningHub, OutpostFactory, PlaceOutpostStructureMessage, Player,
-    PlayerInput, PlayerLoadout, PlayerProgression, Position2D, PurchaseItemMessage,
-    PurchaseReactorMessage, PurchaseShipHullMessage, PurchaseSystemUpgradeMessage,
-    RecruitFleetUnitMessage, ResetProgressMessage, SIM_FIXED_HZ, SectorChangedMessage,
-    SectorRaidEntry, SectorRaidState, SectorRegistry, SetFactoryRecipeMessage, Shield,
+    DispatchCrossSectorTransitMessage, EmpireReserveState, FleetTransitRegistry, FleetUnit, Health,
+    JumpGate, LaunchSectorSweepMessage, LoadSaveDataMessage, MiningHub, OutpostFactory,
+    PlaceOutpostStructureMessage, Player, PlayerInput, PlayerLoadout, PlayerProgression,
+    Position2D, PurchaseItemMessage, PurchaseReactorMessage, PurchaseShipHullMessage,
+    PurchaseSystemUpgradeMessage, RecruitFleetUnitMessage, ResetProgressMessage, SIM_FIXED_HZ,
+    SectorChangedMessage, SectorRaidEntry, SectorRaidState, SectorRegistry,
+    SetFactoryPausedMessage, SetFactoryRecipeMessage, SetGlobalShipyardPauseMessage, Shield,
     ShipHullChangedMessage, SimPlugin, UpgradeMiningHubMessage, extract_save_data_from_world,
     to_bevy_vec2,
 };
@@ -214,6 +217,34 @@ fn save_encode_decode_reset_and_restore_full_state() {
         });
     step_ticks(&mut app, 2);
 
+    // Seed EmpireReserveState, launch a small Sector Sweep in AmberBelt, and pause MunitionsForge + global shipyards
+    {
+        let mut reserve = app.world_mut().resource_mut::<EmpireReserveState>();
+        reserve.pool = EmpireReservePool {
+            vanguards: 9,
+            aegis_drones: 3,
+            frigates: 2,
+        };
+    }
+    app.world_mut().write_message(LaunchSectorSweepMessage {
+        sector: SectorId::AmberBelt,
+        vanguards: 2,
+        aegis_drones: 0,
+        frigates: 0,
+        auto_reinforce: true,
+    });
+    app.world_mut()
+        .write_message(SetGlobalShipyardPauseMessage { paused: true });
+    let forge_id = {
+        let mut fq = app.world_mut().query::<&OutpostFactory>();
+        fq.single(app.world()).unwrap().structure_id
+    };
+    app.world_mut().write_message(SetFactoryPausedMessage {
+        structure_id: forge_id,
+        paused: true,
+    });
+    step_ticks(&mut app, 2);
+
     // 4. Extract SaveData, encode -> decode -> validate
     let snapshot = extract_save_data_from_world(app.world_mut()).expect("player must exist");
     let encoded = encode_save(&snapshot, 1_733_600_000).expect("encode must succeed");
@@ -227,6 +258,9 @@ fn save_encode_decode_reset_and_restore_full_state() {
     assert_eq!(validated.sector_outposts[0].structures.len(), 2);
     assert_eq!(validated.sector_outposts[0].structures[0].tier, 2);
     assert_eq!(validated.sector_outposts[0].garrison_units.len(), 1);
+    assert!(validated.sector_outposts[0].sweep_order.enabled);
+    assert!(validated.sector_outposts[0].sweep_order.auto_reinforce);
+    assert_eq!(validated.sector_outposts[0].sweep_units.len(), 2);
     assert_eq!(
         validated.sector_outposts[0].garrison_units[0].hub_id,
         hub_id
@@ -235,6 +269,15 @@ fn save_encode_decode_reset_and_restore_full_state() {
     assert_eq!(validated.raid_states[0].raid_count, 2);
     assert_eq!(validated.transit_squads.len(), 1);
     assert_eq!(validated.transit_squads[0].to_sector, SectorId::FrontierBay);
+    assert_eq!(
+        validated.reserve_pool,
+        EmpireReservePool {
+            vanguards: 7,
+            aegis_drones: 3,
+            frigates: 2,
+        }
+    );
+    assert!(validated.shipyards_globally_paused);
 
     // 5. Emit ResetProgressMessage and verify clean reset to FrontierBay DartMk1
     app.world_mut().write_message(ResetProgressMessage);
@@ -259,6 +302,11 @@ fn save_encode_decode_reset_and_restore_full_state() {
             .squads
             .is_empty()
     );
+    {
+        let reserve = app.world().resource::<EmpireReserveState>();
+        assert!(reserve.pool.is_empty());
+        assert!(!reserve.shipyards_globally_paused);
+    }
     {
         let loadout = app.world().resource::<PlayerLoadout>();
         assert_eq!(loadout.active_hull, ShipHullId::DartMk1);
@@ -371,10 +419,16 @@ fn save_encode_decode_reset_and_restore_full_state() {
             .filter(|u| matches!(u.assignment, FleetAssignment::Garrison { .. }))
             .map(|u| (u.kind, u.assignment))
             .collect();
+        let sweep_units: Vec<FleetUnitKind> = fq
+            .iter(app.world())
+            .filter(|u| matches!(u.assignment, FleetAssignment::SectorSweep { .. }))
+            .map(|u| u.kind)
+            .collect();
         assert_eq!(wing_kinds.len(), 2);
         assert!(wing_kinds.contains(&FleetUnitKind::VanguardInterceptor));
         assert!(wing_kinds.contains(&FleetUnitKind::AegisSupportDrone));
         assert_eq!(garrison_units.len(), 1);
+        assert_eq!(sweep_units.len(), 2);
         assert_eq!(garrison_units[0].0, FleetUnitKind::VanguardInterceptor);
         assert_eq!(
             garrison_units[0].1,
@@ -410,7 +464,21 @@ fn save_encode_decode_reset_and_restore_full_state() {
             .expect("MunitionsForge must be restored");
         assert_eq!(factory.kind, FactoryKind::MunitionsForge);
         assert_eq!(factory.forge_recipe, ForgeRecipe::AcidX3);
+        assert!(factory.paused);
+        assert_eq!(factory.output_mode, ShipyardOutputMode::Reserve);
         assert!(fpos.0.distance(forge_pos) < 1.0);
+    }
+    {
+        let reserve = app.world().resource::<EmpireReserveState>();
+        assert_eq!(
+            reserve.pool,
+            EmpireReservePool {
+                vanguards: 7,
+                aegis_drones: 3,
+                frigates: 2,
+            }
+        );
+        assert!(reserve.shipyards_globally_paused);
     }
     assert!(
         (app.world()

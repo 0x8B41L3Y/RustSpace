@@ -303,11 +303,14 @@ pub fn player_weapons_and_abilities_system(
 
             for effect in effects {
                 let target_entity = Entity::from_bits(effect.id);
-                if let Ok((entity, _, pos, _, mut shield, _, _, _, alien, player)) =
+                if let Ok((entity, _, pos, _, mut shield, _, _, _, alien, player, mut dmg_timer)) =
                     combatants_q.get_mut(target_entity)
                 {
                     shield.current = effect.remaining_shield;
                     if effect.shield_stripped > 0.0 {
+                        if let Some(ref mut timer) = dmg_timer {
+                            timer.secs_since_damage = 0.0;
+                        }
                         if let Some(alien) = alien {
                             hit_msgs.alien_hit.write(AlienHitMessage {
                                 alien_entity: entity,

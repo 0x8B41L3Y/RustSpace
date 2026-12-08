@@ -13,32 +13,38 @@ use domain::Vec2d;
 
 pub use components::{
     AbilityCooldowns, AimState, Alien, AlienWander, AlliedShieldTether, AmbientShip,
-    AmbientShipKind, AsteroidNode, BaseSafeZone, CarrierSpawner, Combatant, DashState,
-    DefenseTurret, FireCooldown, FleetOrder, FleetStance, FleetUnit, Health, HomingRocket,
-    JumpGate, LaserProjectile, LastHitTime, LootPickup, MineLayerCooldown, MiningBot,
+    AmbientShipKind, AsteroidNode, BaseSafeZone, CarrierSpawner, CombatDamageTimer, Combatant,
+    DashState, DefenseTurret, FireCooldown, FleetOrder, FleetStance, FleetUnit, Health,
+    HomingRocket, JumpGate, LaserProjectile, LastHitTime, LootPickup, MineLayerCooldown, MiningBot,
     MiningBotState, MiningHub, MiteOwner, OutpostFactory, Player, Position2D, ProximityMine,
     RaiderTarget, Shield, ShieldTether, SniperTelegraph, StatusEffects, WarpCore,
 };
 pub use messages::{
-    AlienDestroyedMessage, AlienHitMessage, AssignFleetToGarrisonMessage, ChainLightningMessage,
+    AlienDestroyedMessage, AlienHitMessage, AssignFleetToGarrisonMessage,
+    AssignUnitsToSweepMessage, CancelSectorSweepMessage, ChainLightningMessage,
     DefenseCoreDestroyedMessage, DefenseWaveClearedMessage, DefenseWaveStartedMessage,
-    DevCommandMessage, DismissFleetUnitMessage, DispatchCrossSectorTransitMessage, EmpBurstMessage,
-    EmpireAlertMessage, FactoryCycleCompletedMessage, FleetOrderCommand, FleetOrderIssuedMessage,
-    FleetUnitDestroyedMessage, IssueFleetOrderMessage, LoadSaveDataMessage, LootCollectedMessage,
-    MineDetonatedMessage, MiteSpawnedMessage, MortarExplodedMessage, OreDepositedMessage,
-    OutpostRaidStartedMessage, OutpostStructureDestroyedMessage, OutpostStructurePlacedMessage,
-    PlaceOutpostStructureMessage, PlaceTurretMessage, PlayerDashMessage, PlayerDestroyedMessage,
-    PlayerHitMessage, PlayerShotMessage, PurchaseAmmoPackMessage, PurchaseItemMessage,
-    PurchaseReactorMessage, PurchaseShipHullMessage, PurchaseSystemUpgradeMessage,
-    RailgunFiredMessage, RecallGarrisonToWingMessage, RecruitFleetUnitMessage,
-    ResetProgressMessage, RocketExplodedMessage, SectorChangedMessage, SelectShipHullMessage,
-    SellOutpostStructureMessage, SellTurretMessage, SetFactoryRecipeMessage, SetFleetStanceMessage,
-    ShieldDrainMessage, ShipHullChangedMessage, StartDefenseWaveEarlyMessage, ThornsArcMessage,
-    ToggleEquipMessage, TransitSquadArrivedMessage, UpgradeItemMessage, UpgradeMiningHubMessage,
+    DeployFromReserveMessage, DevCommandMessage, DismissFleetUnitMessage,
+    DispatchCrossSectorTransitMessage, EmpBurstMessage, EmpireAlertMessage,
+    FactoryCycleCompletedMessage, FleetOrderCommand, FleetOrderIssuedMessage,
+    FleetUnitDestroyedMessage, IssueFleetOrderMessage, LaunchSectorSweepMessage,
+    LoadSaveDataMessage, LootCollectedMessage, MineDetonatedMessage, MiteSpawnedMessage,
+    MortarExplodedMessage, OreDepositedMessage, OutpostRaidStartedMessage,
+    OutpostStructureDestroyedMessage, OutpostStructurePlacedMessage, PlaceOutpostStructureMessage,
+    PlaceTurretMessage, PlayerDashMessage, PlayerDestroyedMessage, PlayerHitMessage,
+    PlayerShotMessage, PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage,
+    PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, RailgunFiredMessage,
+    RecallGarrisonToWingMessage, RecallToReserveMessage, RecruitFleetUnitMessage,
+    RepairOutpostAllMessage, RepairStructureMessage, ResetProgressMessage, RocketExplodedMessage,
+    SectorChangedMessage, SelectShipHullMessage, SellOutpostStructureMessage, SellTurretMessage,
+    SetFactoryPausedMessage, SetFactoryRecipeMessage, SetFleetStanceMessage,
+    SetGlobalShipyardPauseMessage, SetShipyardOutputModeMessage, ShieldDrainMessage,
+    ShipHullChangedMessage, StartDefenseWaveEarlyMessage, ThornsArcMessage, ToggleEquipMessage,
+    ToggleSectorAutoReinforceMessage, TransitSquadArrivedMessage, UpgradeItemMessage,
+    UpgradeMiningHubMessage,
 };
 pub use resources::{
     ActiveOffscreenRaid, ActiveSector, AmmoStock, DefensePhase, DefenseWaveState,
-    EmpireOverviewCache, FleetCommandState, FleetTransitRegistry, NextAlienId,
+    EmpireOverviewCache, EmpireReserveState, FleetCommandState, FleetTransitRegistry, NextAlienId,
     PendingAlienRespawns, PendingBonusBoxRespawns, PersistentSectorData, PlayerInput,
     PlayerLoadout, PlayerProgression, SectorRaidEntry, SectorRaidState, SectorRegistry, SimPaused,
     SimRng, SimTickCounter, SpatialIndex, WorldConfig,
@@ -71,6 +77,7 @@ impl Plugin for SimPlugin {
             .init_resource::<SpatialIndex>()
             .init_resource::<FleetCommandState>()
             .init_resource::<FleetTransitRegistry>()
+            .init_resource::<EmpireReserveState>()
             .init_resource::<DefenseWaveState>()
             .init_resource::<SectorRegistry>()
             .init_resource::<SectorRaidState>()
@@ -78,6 +85,7 @@ impl Plugin for SimPlugin {
             // Register reflected types for Bevy Remote Protocol (BRP) inspection
             .register_type::<Player>()
             .register_type::<Combatant>()
+            .register_type::<CombatDamageTimer>()
             .register_type::<Alien>()
             .register_type::<BaseSafeZone>()
             .register_type::<JumpGate>()
@@ -94,6 +102,7 @@ impl Plugin for SimPlugin {
             .register_type::<AlliedShieldTether>()
             .register_type::<FleetCommandState>()
             .register_type::<FleetTransitRegistry>()
+            .register_type::<EmpireReserveState>()
             .register_type::<WarpCore>()
             .register_type::<DefenseTurret>()
             .register_type::<DefenseWaveState>()
@@ -186,6 +195,17 @@ impl Plugin for SimPlugin {
             .add_message::<DispatchCrossSectorTransitMessage>()
             .add_message::<TransitSquadArrivedMessage>()
             .add_message::<EmpireAlertMessage>()
+            .add_message::<SetFactoryPausedMessage>()
+            .add_message::<SetShipyardOutputModeMessage>()
+            .add_message::<SetGlobalShipyardPauseMessage>()
+            .add_message::<DeployFromReserveMessage>()
+            .add_message::<RecallToReserveMessage>()
+            .add_message::<LaunchSectorSweepMessage>()
+            .add_message::<AssignUnitsToSweepMessage>()
+            .add_message::<ToggleSectorAutoReinforceMessage>()
+            .add_message::<CancelSectorSweepMessage>()
+            .add_message::<RepairStructureMessage>()
+            .add_message::<RepairOutpostAllMessage>()
             // Explicit deterministic system set chain in FixedUpdate
             .configure_sets(
                 FixedUpdate,
@@ -208,6 +228,7 @@ impl Plugin for SimPlugin {
                 (
                     systems::process_economy_and_loadout_system,
                     systems::process_fleet_commands_system,
+                    systems::process_sector_sweep_commands_system,
                     systems::process_defense_commands_system,
                     systems::process_outpost_commands_system,
                     systems::save_load_system,
@@ -257,6 +278,7 @@ impl Plugin for SimPlugin {
                         systems::sapper_mine_system,
                         systems::fleet_ai_system,
                         systems::fleet_transit_system,
+                        systems::sector_sweep_reinforce_system,
                         systems::mining_hub_and_bots_system,
                         systems::outpost_factory_production_system,
                         systems::background_sector_production_system,
@@ -279,7 +301,11 @@ impl Plugin for SimPlugin {
                         .chain()
                         .run_if(systems::sim_is_playing)
                         .in_set(SimSet::Combat),
-                    systems::player_auto_repair_system
+                    (
+                        systems::player_auto_repair_system,
+                        systems::entity_shield_and_fleet_repair_system,
+                    )
+                        .chain()
                         .run_if(systems::sim_is_playing)
                         .in_set(SimSet::Repair),
                     (

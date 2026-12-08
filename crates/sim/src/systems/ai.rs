@@ -21,8 +21,8 @@ use domain::status_effects::{
 };
 
 use crate::components::{
-    Alien, AlienWander, Combatant, FireCooldown, Health, LaserProjectile, Position2D, RaiderTarget,
-    Shield, SniperTelegraph, StatusEffects,
+    Alien, AlienWander, CombatDamageTimer, Combatant, FireCooldown, Health, LaserProjectile,
+    Position2D, RaiderTarget, Shield, SniperTelegraph, StatusEffects,
 };
 use crate::messages::AlienHitMessage;
 use crate::resources::{
@@ -39,23 +39,30 @@ const SNIPER_DAMAGE_MULT: f32 = 1.8;
 const JUGGERNAUT_BOLT_DAMAGE_MULT: f32 = 0.75; // 2 parallel bolts = 1.5x total
 const JUGGERNAUT_BOLT_OFFSET_PX: f32 = 14.0;
 
+type AlienStatusQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static Alien,
+        &'static Position2D,
+        &'static mut Health,
+        &'static mut Shield,
+        &'static mut StatusEffects,
+        Option<&'static mut CombatDamageTimer>,
+    ),
+>;
+
 /// Ticks alien status effects (`Chill`, `Corrode`), prunes expired ones, and applies 1.0s Acid DoT ticks.
 pub fn tick_status_effects_system(
     time: Res<Time<Fixed>>,
     mut alien_hit_messages: MessageWriter<AlienHitMessage>,
-    mut alien_q: Query<(
-        Entity,
-        &Alien,
-        &Position2D,
-        &mut Health,
-        &mut Shield,
-        &mut StatusEffects,
-    )>,
+    mut alien_q: AlienStatusQuery,
 ) {
     let dt = time.delta_secs();
     let dt_ms = dt * 1000.0;
 
-    for (entity, alien, pos, mut health, mut shield, mut status) in &mut alien_q {
+    for (entity, alien, pos, mut health, mut shield, mut status, mut dmg_timer) in &mut alien_q {
         if status.active.is_empty() || is_destroyed(health.current) {
             status.corrosion_tick_timer = 0.0;
             continue;
@@ -76,6 +83,11 @@ pub fn tick_status_effects_system(
                         distribute_damage(dot, shield.current, health.current, SHIELD_DAMAGE_RATIO);
                     shield.current = dmg.remaining_shield;
                     health.current = dmg.remaining_hp;
+                    if (dmg.shield_damage > 0.0 || dmg.hp_damage > 0.0)
+                        && let Some(ref mut timer) = dmg_timer
+                    {
+                        timer.secs_since_damage = 0.0;
+                    }
 
                     alien_hit_messages.write(AlienHitMessage {
                         alien_entity: entity,

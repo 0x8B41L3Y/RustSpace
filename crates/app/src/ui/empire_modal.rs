@@ -5,9 +5,11 @@ use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use bevy::ui_widgets::Button as UiButton;
-use domain::empire::DefenseRating;
-use domain::sector::sector_definition;
-use sim::{EmpireOverviewCache, FleetTransitRegistry};
+use domain::economy::format_credits_short;
+use domain::empire::{DefenseRating, SectorSweepSnapshot};
+use domain::fleet::SectorSweepOrder;
+use domain::sector::{SectorId, sector_definition};
+use sim::{EmpireOverviewCache, EmpireReserveState, FleetTransitRegistry, SectorRegistry};
 
 use super::theme::{
     AMBER_BORDER, BACKDROP_BG, CARD_BG, CYAN_BORDER, DIM_BORDER, EMERALD_BORDER, MODAL_BG,
@@ -20,6 +22,8 @@ pub(super) fn spawn_empire_modal(
     ui_state: &UiState,
     cache: &EmpireOverviewCache,
     transit: &FleetTransitRegistry,
+    reserve_state: &EmpireReserveState,
+    sector_registry: &SectorRegistry,
 ) {
     commands
         .spawn((
@@ -84,6 +88,108 @@ pub(super) fn spawn_empire_modal(
                         spawn_small_button(hdr, "CLOSE [ESC / M]", UiAction::CloseModal);
                     });
 
+                    // Persistent Empire Supply & Docked Reserves Header Summary Strip
+                    let eco = &cache.economy;
+                    let supply_cap = eco
+                        .global_supply_cap
+                        .max(domain::fleet::BASE_EMPIRE_SUPPLY_CAP);
+                    let total_supply = eco
+                        .total_fleet_ships
+                        .saturating_add(reserve_state.pool.total());
+                    let supply_full = total_supply >= supply_cap;
+                    let globally_paused = reserve_state.shipyards_globally_paused;
+
+                    root.spawn((
+                        Node {
+                            flex_direction: FlexDirection::Row,
+                            flex_wrap: FlexWrap::Wrap,
+                            justify_content: JustifyContent::SpaceBetween,
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(12.0),
+                            row_gap: Val::Px(6.0),
+                            padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
+                            border: UiRect::all(Val::Px(1.2)),
+                            border_radius: BorderRadius::all(Val::Px(6.0)),
+                            ..default()
+                        },
+                        BackgroundColor(CARD_BG),
+                        BorderColor::all(if supply_full || globally_paused {
+                            AMBER_BORDER
+                        } else {
+                            CYAN_BORDER
+                        }),
+                    ))
+                    .with_children(|strip| {
+                        strip.spawn((
+                            Text::new(format!("EMPIRE SUPPLY: {total_supply} / {supply_cap}")),
+                            TextFont {
+                                font_size: FontSize::Px(12.0),
+                                ..default()
+                            },
+                            TextColor(if supply_full {
+                                Color::srgb(1.0, 0.80, 0.25)
+                            } else {
+                                Color::srgb(0.45, 0.96, 0.72)
+                            }),
+                        ));
+
+                        strip.spawn((
+                            Text::new(format!(
+                                "DOCKED RESERVES: {}V / {}A / {}F",
+                                reserve_state.pool.vanguards,
+                                reserve_state.pool.aegis_drones,
+                                reserve_state.pool.frigates
+                            )),
+                            TextFont {
+                                font_size: FontSize::Px(12.0),
+                                ..default()
+                            },
+                            TextColor(Color::srgb(0.45, 0.96, 1.0)),
+                        ));
+
+                        let pause_style = if globally_paused {
+                            UiButtonStyle::amber()
+                        } else {
+                            UiButtonStyle::subtle()
+                        };
+                        let pause_label = if globally_paused {
+                            "[RESUME ALL SHIPYARDS]"
+                        } else {
+                            "[PAUSE ALL SHIPYARDS]"
+                        };
+                        strip
+                            .spawn((
+                                UiButton,
+                                Hovered::default(),
+                                UiAction::ToggleGlobalShipyardPause,
+                                pause_style,
+                                UiTransform::IDENTITY,
+                                Node {
+                                    padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
+                                    border: UiRect::all(Val::Px(1.2)),
+                                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(pause_style.normal_bg),
+                                BorderColor::all(pause_style.normal_border),
+                            ))
+                            .with_children(|btn| {
+                                btn.spawn((
+                                    Pickable::IGNORE,
+                                    Text::new(pause_label),
+                                    TextFont {
+                                        font_size: FontSize::Px(11.0),
+                                        ..default()
+                                    },
+                                    TextColor(if globally_paused {
+                                        Color::srgb(1.0, 0.92, 0.55)
+                                    } else {
+                                        Color::srgb(0.92, 0.96, 1.0)
+                                    }),
+                                ));
+                            });
+                    });
+
                     // Tab bar
                     root.spawn(Node {
                         flex_direction: FlexDirection::Row,
@@ -103,6 +209,12 @@ pub(super) fn spawn_empire_modal(
                             ui_state.empire_tab == EmpireTab::Economy,
                             UiAction::SelectEmpireTab(EmpireTab::Economy),
                         );
+                        spawn_tab_pill(
+                            tabs,
+                            "OPERATIONS",
+                            ui_state.empire_tab == EmpireTab::Operations,
+                            UiAction::SelectEmpireTab(EmpireTab::Operations),
+                        );
                     });
 
                     match ui_state.empire_tab {
@@ -111,6 +223,9 @@ pub(super) fn spawn_empire_modal(
                         }
                         EmpireTab::Economy => {
                             spawn_economy_tab(root, cache);
+                        }
+                        EmpireTab::Operations => {
+                            spawn_operations_tab(root, cache, sector_registry);
                         }
                     }
                 });
@@ -304,7 +419,7 @@ fn spawn_outposts_tab(
                         TextColor(Color::srgb(0.78, 0.88, 0.95)),
                     ));
 
-                    // Redeploy controls row
+                    // Redeploy & Reserve Deploy/Recall controls row
                     card.spawn(Node {
                         flex_direction: FlexDirection::Row,
                         flex_wrap: FlexWrap::Wrap,
@@ -327,6 +442,87 @@ fn spawn_outposts_tab(
                                 hub_id: outpost.hub_id,
                             },
                         );
+                        spawn_small_button(
+                            row,
+                            "DEPLOY +5V",
+                            UiAction::DeployReserveToOutpost {
+                                sector: outpost.sector,
+                                hub_id: outpost.hub_id,
+                                vanguards: 5,
+                                aegis_drones: 0,
+                                frigates: 0,
+                            },
+                        );
+                        spawn_small_button(
+                            row,
+                            "DEPLOY +2A",
+                            UiAction::DeployReserveToOutpost {
+                                sector: outpost.sector,
+                                hub_id: outpost.hub_id,
+                                vanguards: 0,
+                                aegis_drones: 2,
+                                frigates: 0,
+                            },
+                        );
+                        spawn_small_button(
+                            row,
+                            "DEPLOY +2F",
+                            UiAction::DeployReserveToOutpost {
+                                sector: outpost.sector,
+                                hub_id: outpost.hub_id,
+                                vanguards: 0,
+                                aegis_drones: 0,
+                                frigates: 2,
+                            },
+                        );
+                        spawn_small_button(
+                            row,
+                            "RECALL TO RESERVE",
+                            UiAction::RecallOutpostToReserve {
+                                sector: outpost.sector,
+                                hub_id: outpost.hub_id,
+                            },
+                        );
+
+                        if (outpost.lowest_structure_hp_ratio < 0.999
+                            || outpost.hp < outpost.max_hp - 0.5)
+                            && (outpost.repair_credits > 0 || outpost.repair_scrap > 0)
+                        {
+                            let repair_style = UiButtonStyle::emerald();
+                            row.spawn((
+                                UiButton,
+                                Hovered::default(),
+                                UiAction::RepairOutpost {
+                                    sector: outpost.sector,
+                                    hub_id: outpost.hub_id,
+                                },
+                                repair_style,
+                                UiTransform::IDENTITY,
+                                Node {
+                                    padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+                                    border: UiRect::all(Val::Px(1.0)),
+                                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(repair_style.normal_bg),
+                                BorderColor::all(repair_style.normal_border),
+                            ))
+                            .with_children(|btn| {
+                                btn.spawn((
+                                    Pickable::IGNORE,
+                                    Text::new(format!(
+                                        "REPAIR OUTPOST ({} C + {} Scrap)",
+                                        format_credits_short(outpost.repair_credits),
+                                        outpost.repair_scrap
+                                    )),
+                                    TextFont {
+                                        font_size: FontSize::Px(11.0),
+                                        ..default()
+                                    },
+                                    TextColor(Color::srgb(0.45, 1.0, 0.72)),
+                                ));
+                            });
+                        }
                     });
 
                     if is_redeploy_src {
@@ -684,5 +880,198 @@ fn spawn_economy_tab(parent: &mut ChildSpawnerCommands, cache: &EmpireOverviewCa
                     TextColor(Color::srgb(0.78, 0.88, 0.95)),
                 ));
             });
+        });
+}
+
+fn spawn_operations_tab(
+    parent: &mut ChildSpawnerCommands,
+    cache: &EmpireOverviewCache,
+    sector_registry: &SectorRegistry,
+) {
+    parent
+        .spawn(Node {
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(10.0),
+            max_height: Val::Px(460.0),
+            overflow: Overflow::scroll_y(),
+            padding: UiRect::right(Val::Px(4.0)),
+            ..default()
+        })
+        .with_children(|col| {
+            for sector in [
+                SectorId::FrontierBay,
+                SectorId::AmberBelt,
+                SectorId::CrimsonRift,
+            ] {
+                let mut snap = cache
+                    .sweep_snapshots
+                    .iter()
+                    .find(|s| s.sector == sector)
+                    .copied()
+                    .unwrap_or(SectorSweepSnapshot {
+                        sector,
+                        order: SectorSweepOrder::default(),
+                        live_vanguards: 0,
+                        live_aegis: 0,
+                        live_frigates: 0,
+                    });
+                if let Some(live_data) = sector_registry.sectors.get(&sector) {
+                    snap.order = live_data.sweep_order;
+                }
+
+                let sec_name = sector_definition(sector).name;
+                let live_total = snap.live_total();
+                let target_total = snap.order.target_total();
+                let is_active = snap.order.enabled || live_total > 0;
+                let auto_on = snap.order.auto_reinforce;
+
+                col.spawn((
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(6.0),
+                        padding: UiRect::all(Val::Px(12.0)),
+                        border: UiRect::all(Val::Px(if is_active { 1.5 } else { 1.0 })),
+                        border_radius: BorderRadius::all(Val::Px(6.0)),
+                        ..default()
+                    },
+                    BackgroundColor(CARD_BG),
+                    BorderColor::all(if is_active { CYAN_BORDER } else { DIM_BORDER }),
+                ))
+                .with_children(|card| {
+                    // Header row: Sector name + Sweep status
+                    card.spawn(Node {
+                        justify_content: JustifyContent::SpaceBetween,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    })
+                    .with_children(|hdr| {
+                        hdr.spawn((
+                            Text::new(format!(
+                                "SECTOR {}: {}",
+                                sector.number(),
+                                sec_name.to_uppercase()
+                            )),
+                            TextFont {
+                                font_size: FontSize::Px(13.0),
+                                ..default()
+                            },
+                            TextColor(Color::srgb(0.92, 0.96, 1.0)),
+                        ));
+
+                        let status_text = if is_active {
+                            format!("ACTIVE SWEEP: {live_total} / {target_total}")
+                        } else {
+                            "NO ACTIVE OPERATION".to_string()
+                        };
+                        hdr.spawn((
+                            Text::new(status_text),
+                            TextFont {
+                                font_size: FontSize::Px(11.5),
+                                ..default()
+                            },
+                            TextColor(if is_active {
+                                Color::srgb(0.45, 0.96, 1.0)
+                            } else {
+                                Color::srgb(0.65, 0.74, 0.82)
+                            }),
+                        ));
+                    });
+
+                    // Breakdown row
+                    card.spawn((
+                        Text::new(format!(
+                            "Active Task Force: {}V / {}A / {}F   •   Target: {}V / {}A / {}F",
+                            snap.live_vanguards,
+                            snap.live_aegis,
+                            snap.live_frigates,
+                            snap.order.target_vanguards,
+                            snap.order.target_aegis,
+                            snap.order.target_frigates,
+                        )),
+                        TextFont {
+                            font_size: FontSize::Px(11.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(0.78, 0.88, 0.95)),
+                    ));
+
+                    // Controls row: DEPLOY 15 / 30 / 50, Auto-Reinforce Checkbox, Recall Sweep
+                    card.spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        flex_wrap: FlexWrap::Wrap,
+                        column_gap: Val::Px(6.0),
+                        row_gap: Val::Px(6.0),
+                        align_items: AlignItems::Center,
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        for desired in [15u32, 30, 50] {
+                            spawn_small_button(
+                                row,
+                                &format!("DEPLOY {desired}"),
+                                UiAction::LaunchSectorSweep {
+                                    sector,
+                                    desired_total: desired,
+                                },
+                            );
+                        }
+
+                        let chk_style = if auto_on {
+                            UiButtonStyle::emerald()
+                        } else {
+                            UiButtonStyle::subtle()
+                        };
+                        let chk_label = if auto_on {
+                            "[✓] AUTO-REINFORCE AT 50%"
+                        } else {
+                            "[ ] AUTO-REINFORCE AT 50%"
+                        };
+                        row.spawn((
+                            UiButton,
+                            Hovered::default(),
+                            UiAction::ToggleSectorAutoReinforce {
+                                sector,
+                                auto_reinforce: !auto_on,
+                            },
+                            chk_style,
+                            UiTransform::IDENTITY,
+                            Node {
+                                padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(4.0)),
+                                ..default()
+                            },
+                            BackgroundColor(chk_style.normal_bg),
+                            BorderColor::all(chk_style.normal_border),
+                        ))
+                        .with_children(|btn| {
+                            btn.spawn((
+                                Pickable::IGNORE,
+                                Text::new(chk_label),
+                                TextFont {
+                                    font_size: FontSize::Px(11.0),
+                                    ..default()
+                                },
+                                TextColor(if auto_on {
+                                    Color::srgb(0.45, 0.98, 0.70)
+                                } else {
+                                    Color::srgb(0.84, 0.90, 0.96)
+                                }),
+                            ));
+                        });
+
+                        if is_active {
+                            spawn_small_button(
+                                row,
+                                "[RECALL SWEEP TO RESERVE]",
+                                UiAction::CancelSectorSweep {
+                                    sector,
+                                    recall_to_reserve: true,
+                                },
+                            );
+                        }
+                    });
+                });
+            }
         });
 }

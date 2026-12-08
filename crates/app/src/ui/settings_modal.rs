@@ -1,12 +1,13 @@
 //! Tabbed Settings Modal UI (`DISPLAY` | `AUDIO` | `SAVE / DATA`).
 
+use bevy::picking::Pickable;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use bevy::ui_widgets::Button as UiButton;
 use domain::settings::{
     BloomPreset, CAMERA_ZOOM_PRESETS, DisplaySettings, FpsLimit, MASTER_VOLUME_PRESETS,
-    UI_SCALE_PRESETS,
+    UI_SCALE_MAX, UI_SCALE_MIN, UI_SCALE_STEP,
 };
 
 use crate::audio::AudioCategory;
@@ -119,17 +120,51 @@ pub(super) fn spawn_settings_modal(
 }
 
 fn spawn_display_tab(root: &mut ChildSpawnerCommands, settings: &DisplaySettings) {
-    // Row 1: UI Scale
+    // Row 1: UI Scale 10% Stepper ([ - ]  100%  [ + ])
+    let clean_scale = settings.sanitized().ui_scale;
+    let at_min = clean_scale <= UI_SCALE_MIN + 0.01;
+    let at_max = clean_scale >= UI_SCALE_MAX - 0.01;
     spawn_setting_row(
         root,
-        &format!("UI Scale ({:.0}%)", settings.ui_scale * 100.0),
-        "Scales HUD and modal interfaces cleanly without changing window resolution.",
-        |pills| {
-            for scale in UI_SCALE_PRESETS {
-                let selected = (settings.ui_scale - scale).abs() < 0.01;
-                let label = format!("{:.0}%", scale * 100.0);
-                spawn_preset_pill(pills, &label, selected, UiAction::SetUiScale(scale));
-            }
+        &format!("UI Scale ({:.0}%)", clean_scale * 100.0),
+        "Scales HUD and modal interfaces in 10% steps (80%–150%) without changing window resolution.",
+        |controls| {
+            spawn_stepper_button(
+                controls,
+                "-",
+                !at_min,
+                UiAction::SetUiScale((clean_scale - UI_SCALE_STEP).max(UI_SCALE_MIN)),
+            );
+            controls
+                .spawn((
+                    Node {
+                        min_width: Val::Px(56.0),
+                        padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(4.0)),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.05, 0.09, 0.16, 0.95)),
+                    BorderColor::all(CYAN_BORDER),
+                ))
+                .with_children(|pill| {
+                    pill.spawn((
+                        Text::new(format!("{:.0}%", clean_scale * 100.0)),
+                        TextFont {
+                            font_size: FontSize::Px(11.5),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(0.95, 1.0, 1.0)),
+                    ));
+                });
+            spawn_stepper_button(
+                controls,
+                "+",
+                !at_max,
+                UiAction::SetUiScale((clean_scale + UI_SCALE_STEP).min(UI_SCALE_MAX)),
+            );
         },
     );
 
@@ -796,4 +831,51 @@ fn spawn_preset_pill(
             }),
         ));
     });
+}
+
+fn spawn_stepper_button(
+    parent: &mut ChildSpawnerCommands,
+    label: &str,
+    enabled: bool,
+    action: UiAction,
+) {
+    let style = if enabled {
+        UiButtonStyle::primary()
+    } else {
+        UiButtonStyle::disabled()
+    };
+    parent
+        .spawn((
+            UiButton,
+            Hovered::default(),
+            action,
+            style,
+            UiTransform::IDENTITY,
+            Node {
+                min_width: Val::Px(30.0),
+                padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(4.0)),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            BackgroundColor(style.normal_bg),
+            BorderColor::all(style.normal_border),
+        ))
+        .with_children(|btn| {
+            btn.spawn((
+                Pickable::IGNORE,
+                Text::new(label),
+                TextFont {
+                    font_size: FontSize::Px(12.0),
+                    ..default()
+                },
+                TextColor(if enabled {
+                    Color::srgb(0.95, 1.0, 1.0)
+                } else {
+                    Color::srgb(0.45, 0.52, 0.62)
+                }),
+            ));
+        });
 }

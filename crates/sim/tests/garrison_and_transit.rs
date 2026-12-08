@@ -8,7 +8,9 @@ use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use domain::config::{alien_hit_radius, alien_stats};
 use domain::fleet::{FleetAssignment, FleetUnitKind, fleet_unit_stats};
-use domain::industry::{FactoryKind, ShipyardRecipe, StructureKind, sector_asteroid_nodes};
+use domain::industry::{
+    FactoryKind, ShipyardOutputMode, ShipyardRecipe, StructureKind, sector_asteroid_nodes,
+};
 use domain::models::{AlienBehavior, AlienType, Faction};
 use domain::sector::SectorId;
 use sim::{
@@ -17,7 +19,7 @@ use sim::{
     FleetTransitRegistry, FleetUnit, Health, JumpGate, MiningHub, NextAlienId, OutpostFactory,
     PlaceOutpostStructureMessage, Player, PlayerInput, PlayerLoadout, PlayerProgression,
     Position2D, RecruitFleetUnitMessage, SIM_FIXED_HZ, SectorRegistry, SetFactoryRecipeMessage,
-    Shield, SimPlugin, StatusEffects, TransitSquadArrivedMessage,
+    SetShipyardOutputModeMessage, Shield, SimPlugin, StatusEffects, TransitSquadArrivedMessage,
 };
 
 fn build_headless_sim_app(shuffle_seed: u64) -> App {
@@ -129,6 +131,10 @@ fn test_shipyard_builds_uncapped_garrison_beyond_flagship_capacity() {
         structure_id: shipyard_id,
         forge_recipe: None,
         shipyard_recipe: Some(ShipyardRecipe::VanguardInterceptor),
+    });
+    app.world_mut().write_message(SetShipyardOutputModeMessage {
+        structure_id: shipyard_id,
+        output_mode: ShipyardOutputMode::LocalGarrison,
     });
 
     // Step 1_140 ticks (19.0s > 18.0s cycle) -> shipyard builds a Garrison ship despite full Flagship Wing!
@@ -400,6 +406,7 @@ fn test_high_scale_150_fleet_units_runs_cleanly() {
                     sector: SectorId::FrontierBay,
                     hub_id: 1,
                 },
+                sweep_patrol_index: 0,
             },
             Combatant {
                 faction: Faction::Player,

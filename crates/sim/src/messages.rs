@@ -4,7 +4,9 @@ use bevy::prelude::*;
 use domain::defense::TurretKind;
 use domain::empire::AlertSeverity;
 use domain::fleet::FleetUnitKind;
-use domain::industry::{FactoryKind, ForgeRecipe, ShipyardRecipe, StructureKind};
+use domain::industry::{
+    FactoryKind, ForgeRecipe, ShipyardOutputMode, ShipyardRecipe, StructureKind,
+};
 use domain::loot::{LootKind, LootReward};
 use domain::models::{AlienType, AmmoPackKind, LaserAmmoType};
 use domain::progression::{ShipHullId, ShipUpgradeKind};
@@ -416,4 +418,87 @@ pub struct EmpireAlertMessage {
     pub hub_id: Option<u64>,
     pub title: String,
     pub detail: String,
+}
+
+/// Request to pause or resume an individual [`crate::OutpostFactory`] by `structure_id`.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetFactoryPausedMessage {
+    pub structure_id: u64,
+    pub paused: bool,
+}
+
+/// Request to switch a [`crate::OutpostFactory`] shipyard's output routing (`Reserve` vs `LocalGarrison`).
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetShipyardOutputModeMessage {
+    pub structure_id: u64,
+    pub output_mode: ShipyardOutputMode,
+}
+
+/// Request to globally pause or resume all `FleetShipyard` production across the empire.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetGlobalShipyardPauseMessage {
+    pub paused: bool,
+}
+
+/// Request to deploy docked ships from [`crate::EmpireReserveState`] to a target Mining Hub garrison.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeployFromReserveMessage {
+    pub sector: SectorId,
+    pub hub_id: u64,
+    pub vanguards: u32,
+    pub aegis_drones: u32,
+    pub frigates: u32,
+}
+
+/// Request to recall stationed garrison ships back into [`crate::EmpireReserveState`].
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub struct RecallToReserveMessage {
+    pub sector: SectorId,
+    pub hub_id: Option<u64>,
+    pub unit_ids: Option<Vec<u64>>,
+    pub recall_all_garrison: bool,
+}
+
+/// Request to launch an autonomous Sector Sweep task force from [`crate::EmpireReserveState`].
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaunchSectorSweepMessage {
+    pub sector: SectorId,
+    pub vanguards: u32,
+    pub aegis_drones: u32,
+    pub frigates: u32,
+    pub auto_reinforce: bool,
+}
+
+/// Request to convert selected live [`crate::FleetUnit`]s in the active sector into a Sector Sweep task force.
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub struct AssignUnitsToSweepMessage {
+    pub unit_ids: Vec<u64>,
+    pub auto_reinforce: bool,
+}
+
+/// Request to toggle the 50% Auto-Reinforce setting on a sector's Sweep operation.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToggleSectorAutoReinforceMessage {
+    pub sector: SectorId,
+    pub auto_reinforce: bool,
+}
+
+/// Request to cancel a Sector Sweep operation and optionally recall all sweepers back into Reserves.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CancelSectorSweepMessage {
+    pub sector: SectorId,
+    pub recall_to_reserve: bool,
+}
+
+/// Request to repair a single damaged open-sector structure (`MiningHub`, `OutpostFactory`, or `DefenseTurret`) in the active sector.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RepairStructureMessage {
+    pub structure_id: u64,
+}
+
+/// Request to repair an entire outpost (hub + linked factories + nearby turrets) in any active or persisted sector.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RepairOutpostAllMessage {
+    pub sector: SectorId,
+    pub hub_id: u64,
 }

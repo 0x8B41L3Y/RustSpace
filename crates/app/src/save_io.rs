@@ -11,11 +11,11 @@ use domain::combat::is_destroyed;
 use domain::fleet::FleetAssignment;
 use domain::save::{SaveData, SavedFleetUnit, decode_and_validate_save, encode_save};
 use sim::{
-    ActiveSector, AmmoStock, DefenseTurret, DefenseWaveState, FleetTransitRegistry, FleetUnit,
-    Health, LoadSaveDataMessage, MiningHub, OutpostFactory, Player, PlayerLoadout,
-    PlayerProgression, Position2D, ResetProgressMessage, SectorChangedMessage, SectorRaidState,
-    SectorRegistry, Shield, ShipHullChangedMessage, SimPaused, collect_sector_outposts_for_save,
-    extract_save_data,
+    ActiveSector, AmmoStock, DefenseTurret, DefenseWaveState, EmpireReserveState,
+    FleetTransitRegistry, FleetUnit, Health, LoadSaveDataMessage, MiningHub, OutpostFactory,
+    Player, PlayerLoadout, PlayerProgression, Position2D, ResetProgressMessage,
+    SectorChangedMessage, SectorRaidState, SectorRegistry, Shield, ShipHullChangedMessage,
+    SimPaused, collect_sector_outposts_for_save, extract_save_data,
 };
 
 use crate::AppSet;
@@ -275,6 +275,7 @@ struct SaveSnapshotQueries<'w, 's> {
     sector_registry: Res<'w, SectorRegistry>,
     raid_state: Res<'w, SectorRaidState>,
     transit_registry: Res<'w, FleetTransitRegistry>,
+    reserve_state: Res<'w, EmpireReserveState>,
     player_q: Query<'w, 's, (&'static Position2D, &'static Health, &'static Shield), With<Player>>,
     fleet_q: Query<'w, 's, (&'static FleetUnit, &'static Health, &'static Shield), Without<Player>>,
     hubs_q: HubSaveQuery<'w, 's>,
@@ -328,6 +329,8 @@ impl SaveSnapshotQueries<'_, '_> {
             sector_outposts,
             raid_states,
             transit_squads,
+            self.reserve_state.pool,
+            self.reserve_state.shipyards_globally_paused,
         ))
     }
 }

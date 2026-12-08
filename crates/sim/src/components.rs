@@ -3,7 +3,9 @@
 use bevy::prelude::*;
 use domain::defense::TurretKind;
 use domain::fleet::{FleetAssignment, FleetUnitKind};
-use domain::industry::{AsteroidGrade, FactoryKind, ForgeRecipe, ShipyardRecipe};
+use domain::industry::{
+    AsteroidGrade, FactoryKind, ForgeRecipe, ShipyardOutputMode, ShipyardRecipe,
+};
 use domain::loot::{LootKind, LootReward};
 use domain::models::{AlienBehavior, AlienType, Faction, LaserAmmoType};
 use domain::sector::SectorId;
@@ -88,6 +90,21 @@ pub struct Shield {
 #[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
 #[reflect(Component)]
 pub struct LastHitTime(pub f64);
+
+/// Elapsed seconds since an entity last took shield or hull damage (`99.0` at spawn = out-of-combat).
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct CombatDamageTimer {
+    pub secs_since_damage: f32,
+}
+
+impl Default for CombatDamageTimer {
+    fn default() -> Self {
+        Self {
+            secs_since_damage: 99.0,
+        }
+    }
+}
 
 /// Micro-Warp Dash cooldown and active travel state.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
@@ -307,6 +324,7 @@ pub struct FleetUnit {
     pub slot_index: usize,
     #[reflect(ignore)]
     pub assignment: FleetAssignment,
+    pub sweep_patrol_index: usize,
 }
 
 /// Active shield-regeneration tether attached to an allied `AegisSupportDrone`.
@@ -392,6 +410,9 @@ pub struct OutpostFactory {
     pub forge_recipe: ForgeRecipe,
     #[reflect(ignore)]
     pub shipyard_recipe: ShipyardRecipe,
+    pub paused: bool,
+    #[reflect(ignore)]
+    pub output_mode: ShipyardOutputMode,
 }
 
 /// Attached to threat-driven base-raid aliens so they march toward a contested-sector outpost.

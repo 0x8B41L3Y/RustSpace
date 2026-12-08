@@ -18,10 +18,10 @@ use domain::projectile::calculate_spread_angle;
 use domain::sector::SectorId;
 
 use crate::components::{
-    Alien, AlliedShieldTether, AmbientShip, AsteroidNode, BaseSafeZone, Combatant, DashState,
-    DefenseTurret, FireCooldown, FleetOrder, FleetUnit, Health, HomingRocket, JumpGate,
-    LaserProjectile, LastHitTime, LootPickup, MiningBot, MiningHub, OutpostFactory, Player,
-    Position2D, ProximityMine, Shield, WarpCore,
+    Alien, AlliedShieldTether, AmbientShip, AsteroidNode, BaseSafeZone, CombatDamageTimer,
+    Combatant, DashState, DefenseTurret, FireCooldown, FleetOrder, FleetUnit, Health, HomingRocket,
+    JumpGate, LaserProjectile, LastHitTime, LootPickup, MiningBot, MiningHub, OutpostFactory,
+    Player, Position2D, ProximityMine, Shield, WarpCore,
 };
 use crate::messages::{
     DefenseCoreDestroyedMessage, DefenseWaveClearedMessage, DefenseWaveStartedMessage,
@@ -71,6 +71,7 @@ pub(super) fn spawn_warp_core(commands: &mut Commands) {
             current: WARP_CORE_MAX_SHIELD,
             max: WARP_CORE_MAX_SHIELD,
         },
+        CombatDamageTimer::default(),
     ));
 }
 
@@ -187,6 +188,7 @@ pub fn process_defense_commands_system(
                 current: stats.shield,
                 max: stats.shield,
             },
+            CombatDamageTimer::default(),
             FireCooldown(0.0),
         ));
     }

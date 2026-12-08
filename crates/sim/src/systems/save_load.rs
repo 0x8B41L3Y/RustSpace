@@ -6,8 +6,8 @@ use domain::combat::is_destroyed;
 use domain::config::{PLAYER_SPAWN_POSITION, reactor_core_catalog};
 use domain::equipment::trim_loadout_for_hull;
 use domain::fleet::{
-    FleetAssignment, TransitSquad, calculate_escort_slot_position, fleet_unit_stats,
-    hull_command_capacity,
+    EmpireReservePool, FleetAssignment, TransitSquad, calculate_escort_slot_position,
+    fleet_unit_stats, hull_command_capacity,
 };
 use domain::industry::{SavedSectorRaidState, SavedSectorState};
 use domain::movement::clamp_to_world_bounds;
@@ -25,9 +25,10 @@ use crate::messages::{
     LoadSaveDataMessage, ResetProgressMessage, SectorChangedMessage, ShipHullChangedMessage,
 };
 use crate::resources::{
-    ActiveSector, AmmoStock, DefenseWaveState, EmpireOverviewCache, FleetCommandState,
-    FleetTransitRegistry, NextAlienId, PendingAlienRespawns, PendingBonusBoxRespawns, PlayerInput,
-    PlayerLoadout, PlayerProgression, SectorRaidState, SectorRegistry, SimRng, WorldConfig,
+    ActiveSector, AmmoStock, DefenseWaveState, EmpireOverviewCache, EmpireReserveState,
+    FleetCommandState, FleetTransitRegistry, NextAlienId, PendingAlienRespawns,
+    PendingBonusBoxRespawns, PlayerInput, PlayerLoadout, PlayerProgression, SectorRaidState,
+    SectorRegistry, SimRng, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -51,6 +52,8 @@ pub fn extract_save_data(
     sector_outposts: Vec<SavedSectorState>,
     raid_states: Vec<SavedSectorRaidState>,
     transit_squads: Vec<TransitSquad>,
+    reserve_pool: EmpireReservePool,
+    shipyards_globally_paused: bool,
 ) -> SaveData {
     SaveData {
         sector: active_sector.current,
@@ -80,6 +83,8 @@ pub fn extract_save_data(
         sector_outposts,
         raid_states,
         transit_squads,
+        reserve_pool,
+        shipyards_globally_paused,
     }
 }
 
@@ -143,6 +148,7 @@ pub fn extract_save_data_from_world(world: &mut World) -> Option<SaveData> {
     let sector_registry = world.resource::<SectorRegistry>();
     let raid_state = world.resource::<SectorRaidState>();
     let transit_registry = world.resource::<FleetTransitRegistry>();
+    let reserve_state = world.resource::<EmpireReserveState>();
     let sector_outposts = collect_sector_outposts_for_save(
         active_sector.current,
         sector_registry,
@@ -166,6 +172,8 @@ pub fn extract_save_data_from_world(world: &mut World) -> Option<SaveData> {
         sector_outposts,
         raid_states,
         transit_squads,
+        reserve_state.pool,
+        reserve_state.shipyards_globally_paused,
     ))
 }
 
@@ -188,6 +196,7 @@ pub struct SectorWorldResources<'w> {
     sector_registry: ResMut<'w, SectorRegistry>,
     raid_state: ResMut<'w, SectorRaidState>,
     transit_registry: ResMut<'w, FleetTransitRegistry>,
+    reserve_state: ResMut<'w, EmpireReserveState>,
     empire_cache: ResMut<'w, EmpireOverviewCache>,
 }
 
@@ -265,6 +274,7 @@ pub fn save_load_system(
         *sector_res.sector_registry = SectorRegistry::default();
         *sector_res.raid_state = SectorRaidState::default();
         *sector_res.transit_registry = FleetTransitRegistry::default();
+        *sector_res.reserve_state = EmpireReserveState::default();
         *sector_res.empire_cache = EmpireOverviewCache::default();
 
         let prev_sector = sector_res.active_sector.current;
@@ -390,6 +400,8 @@ pub fn save_load_system(
     sector_res
         .transit_registry
         .load_from_saved(data.transit_squads);
+    sector_res.reserve_state.pool = data.reserve_pool;
+    sector_res.reserve_state.shipyards_globally_paused = data.shipyards_globally_paused;
     *sector_res.empire_cache = EmpireOverviewCache::default();
 
     // Reset fleet command state before populate_sector_entities so restored garrisons

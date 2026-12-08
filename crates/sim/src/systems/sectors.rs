@@ -272,9 +272,12 @@ pub fn jump_gate_system(
     for entity in &old_entities_q {
         commands.entity(entity).despawn();
     }
-    // Despawn garrisoned units belonging to the departed sector (already snapshotted above)
+    // Despawn garrisoned and sector-sweep units belonging to the departed sector (already snapshotted above)
     for (entity, unit, _, _, _, _) in &fleet_q {
-        if matches!(unit.assignment, FleetAssignment::Garrison { .. }) {
+        if matches!(
+            unit.assignment,
+            FleetAssignment::Garrison { .. } | FleetAssignment::SectorSweep { .. }
+        ) {
             commands.entity(entity).despawn();
         }
     }

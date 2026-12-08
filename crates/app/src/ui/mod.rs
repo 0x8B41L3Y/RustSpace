@@ -22,12 +22,17 @@ use bevy::ui_widgets::Button as UiButton;
 use domain::combat::is_destroyed;
 use domain::config::{MAX_UPGRADE_TIER, ammo_pack_for, item_catalog, reactor_core_catalog};
 use domain::defense::{TurretKind, turret_stats};
-use domain::economy::{can_afford, can_purchase_item, can_upgrade_item};
+use domain::economy::{can_afford, can_purchase_item, can_upgrade_item, format_credits_short};
 use domain::equipment::can_equip_item;
-use domain::fleet::{FleetAssignment, FleetUnitKind, dismiss_credit_refund, fleet_unit_stats};
+use domain::fleet::{
+    FleetAssignment, FleetUnitKind, dismiss_credit_refund, draft_sweep_composition_from_reserve,
+    fleet_unit_stats,
+};
 use domain::industry::{
-    ForgeRecipe, MAX_MINING_HUB_TIER, ShipyardRecipe, StructureKind, mining_hub_upgrade_cost,
-    structure_sell_refund, structure_sell_refund_full, structure_stats,
+    ForgeRecipe, MAX_MINING_HUB_TIER, MINING_HUB_CREDIT_COST, MINING_HUB_SCRAP_COST,
+    ShipyardOutputMode, ShipyardRecipe, StructureKind, calculate_structure_repair_cost,
+    factory_stats, mining_hub_upgrade_cost, structure_sell_refund, structure_sell_refund_full,
+    structure_stats,
 };
 use domain::models::{AmmoPackKind, InventoryItem, LaserAmmoType};
 use domain::progression::{
@@ -37,17 +42,21 @@ use domain::progression::{
 use domain::sector::{SectorId, sector_definition};
 use domain::settings::{BloomPreset, DisplaySettings, FpsLimit};
 use sim::{
-    AmmoStock, AssignFleetToGarrisonMessage, DefenseCoreDestroyedMessage,
-    DefenseWaveClearedMessage, DefenseWaveStartedMessage, DevCommandMessage,
+    ActiveSector, AmmoStock, AssignFleetToGarrisonMessage, AssignUnitsToSweepMessage,
+    CancelSectorSweepMessage, DefenseCoreDestroyedMessage, DefenseWaveClearedMessage,
+    DefenseWaveStartedMessage, DeployFromReserveMessage, DevCommandMessage,
     DismissFleetUnitMessage, DispatchCrossSectorTransitMessage, EmpireOverviewCache,
-    FleetOrderCommand, FleetStance, FleetTransitRegistry, FleetUnit, Health,
-    IssueFleetOrderMessage, MiningHub, OutpostFactory, OutpostRaidStartedMessage,
-    OutpostStructureDestroyedMessage, OutpostStructurePlacedMessage, PlayerInput, PlayerLoadout,
-    PlayerProgression, PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage,
-    PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, RecallGarrisonToWingMessage,
-    RecruitFleetUnitMessage, SelectShipHullMessage, SellOutpostStructureMessage,
-    SetFactoryRecipeMessage, SetFleetStanceMessage, Shield, SimPaused,
-    StartDefenseWaveEarlyMessage, ToggleEquipMessage, UpgradeItemMessage, UpgradeMiningHubMessage,
+    EmpireReserveState, FleetOrderCommand, FleetStance, FleetTransitRegistry, FleetUnit, Health,
+    IssueFleetOrderMessage, LaunchSectorSweepMessage, MiningHub, OutpostFactory,
+    OutpostRaidStartedMessage, OutpostStructureDestroyedMessage, OutpostStructurePlacedMessage,
+    PlayerInput, PlayerLoadout, PlayerProgression, PurchaseAmmoPackMessage, PurchaseItemMessage,
+    PurchaseReactorMessage, PurchaseShipHullMessage, PurchaseSystemUpgradeMessage,
+    RecallGarrisonToWingMessage, RecallToReserveMessage, RecruitFleetUnitMessage,
+    RepairOutpostAllMessage, RepairStructureMessage, SectorRegistry, SelectShipHullMessage,
+    SellOutpostStructureMessage, SetFactoryPausedMessage, SetFactoryRecipeMessage,
+    SetFleetStanceMessage, SetGlobalShipyardPauseMessage, SetShipyardOutputModeMessage, Shield,
+    SimPaused, StartDefenseWaveEarlyMessage, ToggleEquipMessage, ToggleSectorAutoReinforceMessage,
+    UpgradeItemMessage, UpgradeMiningHubMessage,
 };
 
 use crate::AppSet;
@@ -81,6 +90,7 @@ pub enum EmpireTab {
     #[default]
     Outposts,
     Economy,
+    Operations,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -179,11 +189,51 @@ pub(super) enum UiAction {
     ToggleOutpostBar,
     ArmOutpostPlacement(StructureKind),
     UpgradeSelectedHub,
+    RepairSelectedHub,
     SellSelectedHub,
     AssignSelectedToHub,
     RecallHubGarrisonToWing,
+    DeployReserveToSelectedHub {
+        vanguards: u32,
+        aegis_drones: u32,
+        frigates: u32,
+        deploy_all: bool,
+    },
+    RecallSelectedHubToReserve,
     SetSelectedForgeRecipe(ForgeRecipe),
     SetSelectedShipyardRecipe(ShipyardRecipe),
+    ToggleSelectedFactoryPaused,
+    ToggleSelectedShipyardOutputMode,
+    ToggleGlobalShipyardPause,
+    DeployReserveToOutpost {
+        sector: SectorId,
+        hub_id: u64,
+        vanguards: u32,
+        aegis_drones: u32,
+        frigates: u32,
+    },
+    RecallOutpostToReserve {
+        sector: SectorId,
+        hub_id: u64,
+    },
+    RepairOutpost {
+        sector: SectorId,
+        hub_id: u64,
+    },
+    LaunchSectorSweep {
+        sector: SectorId,
+        desired_total: u32,
+    },
+    ToggleSectorAutoReinforce {
+        sector: SectorId,
+        auto_reinforce: bool,
+    },
+    CancelSectorSweep {
+        sector: SectorId,
+        recall_to_reserve: bool,
+    },
+    AssignSelectedToSweep,
+    RepairSelectedFactory,
     SellSelectedFactory,
     StartDefenseWaveEarly,
     BuySystemUpgrade(ShipUpgradeKind),
@@ -405,8 +455,19 @@ struct UiActionMessages<'w> {
     dispatch_transit: MessageWriter<'w, DispatchCrossSectorTransitMessage>,
     start_defense_wave: MessageWriter<'w, StartDefenseWaveEarlyMessage>,
     upgrade_hub: MessageWriter<'w, UpgradeMiningHubMessage>,
+    repair_structure: MessageWriter<'w, RepairStructureMessage>,
+    repair_outpost: MessageWriter<'w, RepairOutpostAllMessage>,
     sell_outpost: MessageWriter<'w, SellOutpostStructureMessage>,
     set_factory_recipe: MessageWriter<'w, SetFactoryRecipeMessage>,
+    set_factory_paused: MessageWriter<'w, SetFactoryPausedMessage>,
+    set_shipyard_output: MessageWriter<'w, SetShipyardOutputModeMessage>,
+    set_global_shipyard_pause: MessageWriter<'w, SetGlobalShipyardPauseMessage>,
+    deploy_reserve: MessageWriter<'w, DeployFromReserveMessage>,
+    recall_reserve: MessageWriter<'w, RecallToReserveMessage>,
+    launch_sweep: MessageWriter<'w, LaunchSectorSweepMessage>,
+    assign_sweep: MessageWriter<'w, AssignUnitsToSweepMessage>,
+    toggle_sweep_auto: MessageWriter<'w, ToggleSectorAutoReinforceMessage>,
+    cancel_sweep: MessageWriter<'w, CancelSectorSweepMessage>,
     toggle_equip: MessageWriter<'w, ToggleEquipMessage>,
     upgrade_item: MessageWriter<'w, UpgradeItemMessage>,
     dev_cmd: MessageWriter<'w, DevCommandMessage>,
@@ -440,6 +501,7 @@ struct UiClickQueries<'w, 's> {
     hubs: HubClickQuery<'w, 's>,
     factories: FactoryClickQuery<'w, 's>,
     actions: Query<'w, 's, &'static UiAction>,
+    empire_cache: Res<'w, EmpireOverviewCache>,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -454,6 +516,8 @@ fn handle_ui_button_clicks(
     mut settings: ResMut<AppSettings>,
     mut save_state: ResMut<SaveRuntimeState>,
     mut player_input: ResMut<PlayerInput>,
+    active_sector: Res<ActiveSector>,
+    reserve_state: Res<EmpireReserveState>,
     progression: Res<PlayerProgression>,
     loadout: Res<PlayerLoadout>,
     ammo: Res<AmmoStock>,
@@ -938,6 +1002,49 @@ fn handle_ui_button_clicks(
                 (FLASH_RED, Some(UiSoundEvent::Error))
             }
         }
+        UiAction::RepairSelectedHub => {
+            if let Some(hub_id) = fleet_selection.selected_hub_id
+                && let Some((_, hp)) = queries
+                    .hubs
+                    .iter()
+                    .find(|(h, hp)| h.structure_id == hub_id && !is_destroyed(hp.current))
+            {
+                let (c, s) = calculate_structure_repair_cost(
+                    hp.current,
+                    hp.max,
+                    MINING_HUB_CREDIT_COST,
+                    MINING_HUB_SCRAP_COST,
+                );
+                if c == 0 && s == 0 {
+                    msgs.toasts.write(UiToastMessage {
+                        kind: ToastKind::Info,
+                        text: "Mining Hub is Already at Full Hull".to_string(),
+                    });
+                    (FLASH_CYAN, Some(UiSoundEvent::Click))
+                } else if progression.credits >= c && progression.scrap >= s {
+                    msgs.repair_structure.write(RepairStructureMessage {
+                        structure_id: hub_id,
+                    });
+                    msgs.toasts.write(UiToastMessage {
+                        kind: ToastKind::Success,
+                        text: format!(
+                            "Mining Hub Repaired (-{} C, -{} Scrap)",
+                            format_credits_short(c),
+                            s
+                        ),
+                    });
+                    (FLASH_GREEN, Some(UiSoundEvent::Success))
+                } else {
+                    msgs.toasts.write(UiToastMessage {
+                        kind: ToastKind::Error,
+                        text: "Insufficient Credits or Scrap for Repair".to_string(),
+                    });
+                    (FLASH_RED, Some(UiSoundEvent::Error))
+                }
+            } else {
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            }
+        }
         UiAction::SellSelectedHub => {
             if let Some(hub_id) = fleet_selection.selected_hub_id.take() {
                 let (c_ref, s_ref) = structure_sell_refund(StructureKind::MiningHub);
@@ -1026,6 +1133,367 @@ fn handle_ui_button_clicks(
                     shipyard_recipe: Some(*recipe),
                 });
                 (FLASH_GREEN, Some(UiSoundEvent::Click))
+            } else {
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            }
+        }
+        UiAction::ToggleSelectedFactoryPaused => {
+            if let Some(fac_id) = fleet_selection.selected_factory_id
+                && let Some((factory, _)) = queries
+                    .factories
+                    .iter()
+                    .find(|(f, hp)| f.structure_id == fac_id && !is_destroyed(hp.current))
+            {
+                let next_paused = !factory.paused;
+                msgs.set_factory_paused.write(SetFactoryPausedMessage {
+                    structure_id: fac_id,
+                    paused: next_paused,
+                });
+                msgs.toasts.write(UiToastMessage {
+                    kind: ToastKind::Info,
+                    text: if next_paused {
+                        "Shipyard Production Paused".to_string()
+                    } else {
+                        "Shipyard Production Resumed".to_string()
+                    },
+                });
+                (
+                    if next_paused {
+                        FLASH_AMBER
+                    } else {
+                        FLASH_GREEN
+                    },
+                    Some(UiSoundEvent::Click),
+                )
+            } else {
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            }
+        }
+        UiAction::ToggleSelectedShipyardOutputMode => {
+            if let Some(fac_id) = fleet_selection.selected_factory_id
+                && let Some((factory, _)) = queries
+                    .factories
+                    .iter()
+                    .find(|(f, hp)| f.structure_id == fac_id && !is_destroyed(hp.current))
+            {
+                let next_mode = match factory.output_mode {
+                    ShipyardOutputMode::Reserve => ShipyardOutputMode::LocalGarrison,
+                    ShipyardOutputMode::LocalGarrison => ShipyardOutputMode::Reserve,
+                };
+                msgs.set_shipyard_output
+                    .write(SetShipyardOutputModeMessage {
+                        structure_id: fac_id,
+                        output_mode: next_mode,
+                    });
+                msgs.toasts.write(UiToastMessage {
+                    kind: ToastKind::Info,
+                    text: format!("Shipyard Output Routed to {}", next_mode.short_label()),
+                });
+                (FLASH_CYAN, Some(UiSoundEvent::Click))
+            } else {
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            }
+        }
+        UiAction::ToggleGlobalShipyardPause => {
+            let next_paused = !reserve_state.shipyards_globally_paused;
+            msgs.set_global_shipyard_pause
+                .write(SetGlobalShipyardPauseMessage {
+                    paused: next_paused,
+                });
+            ui_state.modal_dirty = true;
+            msgs.toasts.write(UiToastMessage {
+                kind: if next_paused {
+                    ToastKind::Warning
+                } else {
+                    ToastKind::Success
+                },
+                text: if next_paused {
+                    "All Empire Shipyards Paused".to_string()
+                } else {
+                    "All Empire Shipyards Resumed".to_string()
+                },
+            });
+            (
+                if next_paused {
+                    FLASH_AMBER
+                } else {
+                    FLASH_GREEN
+                },
+                Some(UiSoundEvent::Click),
+            )
+        }
+        UiAction::DeployReserveToSelectedHub {
+            vanguards,
+            aegis_drones,
+            frigates,
+            deploy_all,
+        } => {
+            if let Some(hub_id) = fleet_selection.selected_hub_id {
+                let (v, a, f) = if *deploy_all {
+                    (
+                        reserve_state.pool.vanguards,
+                        reserve_state.pool.aegis_drones,
+                        reserve_state.pool.frigates,
+                    )
+                } else {
+                    (*vanguards, *aegis_drones, *frigates)
+                };
+                if reserve_state.pool.is_empty() || (v == 0 && a == 0 && f == 0) {
+                    msgs.toasts.write(UiToastMessage {
+                        kind: ToastKind::Warning,
+                        text: "No Ships Available in Empire Reserves".to_string(),
+                    });
+                    (FLASH_RED, Some(UiSoundEvent::Error))
+                } else {
+                    msgs.deploy_reserve.write(DeployFromReserveMessage {
+                        sector: active_sector.current,
+                        hub_id,
+                        vanguards: v,
+                        aegis_drones: a,
+                        frigates: f,
+                    });
+                    msgs.toasts.write(UiToastMessage {
+                        kind: ToastKind::Success,
+                        text: "Deploying Ships from Empire Reserves".to_string(),
+                    });
+                    (FLASH_GREEN, Some(UiSoundEvent::Success))
+                }
+            } else {
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            }
+        }
+        UiAction::RecallSelectedHubToReserve => {
+            if let Some(hub_id) = fleet_selection.selected_hub_id {
+                msgs.recall_reserve.write(RecallToReserveMessage {
+                    sector: active_sector.current,
+                    hub_id: Some(hub_id),
+                    unit_ids: None,
+                    recall_all_garrison: true,
+                });
+                msgs.toasts.write(UiToastMessage {
+                    kind: ToastKind::Info,
+                    text: "Recalled Hub Garrison to Empire Reserves".to_string(),
+                });
+                (FLASH_CYAN, Some(UiSoundEvent::Success))
+            } else {
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            }
+        }
+        UiAction::DeployReserveToOutpost {
+            sector,
+            hub_id,
+            vanguards,
+            aegis_drones,
+            frigates,
+        } => {
+            if reserve_state.pool.is_empty() {
+                msgs.toasts.write(UiToastMessage {
+                    kind: ToastKind::Warning,
+                    text: "No Ships Available in Empire Reserves".to_string(),
+                });
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            } else {
+                msgs.deploy_reserve.write(DeployFromReserveMessage {
+                    sector: *sector,
+                    hub_id: *hub_id,
+                    vanguards: *vanguards,
+                    aegis_drones: *aegis_drones,
+                    frigates: *frigates,
+                });
+                ui_state.modal_dirty = true;
+                msgs.toasts.write(UiToastMessage {
+                    kind: ToastKind::Success,
+                    text: format!("Deployed Reserves to Hub #{hub_id}"),
+                });
+                (FLASH_GREEN, Some(UiSoundEvent::Success))
+            }
+        }
+        UiAction::RecallOutpostToReserve { sector, hub_id } => {
+            msgs.recall_reserve.write(RecallToReserveMessage {
+                sector: *sector,
+                hub_id: Some(*hub_id),
+                unit_ids: None,
+                recall_all_garrison: true,
+            });
+            ui_state.modal_dirty = true;
+            msgs.toasts.write(UiToastMessage {
+                kind: ToastKind::Info,
+                text: format!("Recalled Hub #{hub_id} Garrison to Reserves"),
+            });
+            (FLASH_CYAN, Some(UiSoundEvent::Success))
+        }
+        UiAction::RepairOutpost { sector, hub_id } => {
+            if let Some(outpost) = queries
+                .empire_cache
+                .outposts
+                .iter()
+                .find(|o| o.sector == *sector && o.hub_id == *hub_id)
+            {
+                let (c, s) = (outpost.repair_credits, outpost.repair_scrap);
+                if c == 0 && s == 0 {
+                    msgs.toasts.write(UiToastMessage {
+                        kind: ToastKind::Info,
+                        text: format!("Hub #{hub_id} Structures Are Already at Full Hull"),
+                    });
+                    (FLASH_CYAN, Some(UiSoundEvent::Click))
+                } else if progression.credits >= c && progression.scrap >= s {
+                    msgs.repair_outpost.write(RepairOutpostAllMessage {
+                        sector: *sector,
+                        hub_id: *hub_id,
+                    });
+                    ui_state.modal_dirty = true;
+                    msgs.toasts.write(UiToastMessage {
+                        kind: ToastKind::Success,
+                        text: format!(
+                            "Outpost Hub #{hub_id} Repaired (-{} C, -{} Scrap)",
+                            format_credits_short(c),
+                            s
+                        ),
+                    });
+                    (FLASH_GREEN, Some(UiSoundEvent::Success))
+                } else {
+                    msgs.toasts.write(UiToastMessage {
+                        kind: ToastKind::Error,
+                        text: "Insufficient Credits or Scrap for Outpost Repair".to_string(),
+                    });
+                    (FLASH_RED, Some(UiSoundEvent::Error))
+                }
+            } else {
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            }
+        }
+        UiAction::LaunchSectorSweep {
+            sector,
+            desired_total,
+        } => {
+            let (v, a, f) =
+                draft_sweep_composition_from_reserve(&reserve_state.pool, *desired_total);
+            if v == 0 && a == 0 && f == 0 {
+                msgs.toasts.write(UiToastMessage {
+                    kind: ToastKind::Warning,
+                    text: "No Ships Available in Empire Reserves".to_string(),
+                });
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            } else {
+                let total = v + a + f;
+                let sec_name = sector_definition(*sector).name;
+                msgs.launch_sweep.write(LaunchSectorSweepMessage {
+                    sector: *sector,
+                    vanguards: v,
+                    aegis_drones: a,
+                    frigates: f,
+                    auto_reinforce: true,
+                });
+                ui_state.modal_dirty = true;
+                msgs.toasts.write(UiToastMessage {
+                    kind: ToastKind::Success,
+                    text: format!("Launched {sec_name} Sector Sweep (+{total} ships)"),
+                });
+                (FLASH_GREEN, Some(UiSoundEvent::Success))
+            }
+        }
+        UiAction::ToggleSectorAutoReinforce {
+            sector,
+            auto_reinforce,
+        } => {
+            msgs.toggle_sweep_auto
+                .write(ToggleSectorAutoReinforceMessage {
+                    sector: *sector,
+                    auto_reinforce: *auto_reinforce,
+                });
+            ui_state.modal_dirty = true;
+            let sec_name = sector_definition(*sector).name;
+            msgs.toasts.write(UiToastMessage {
+                kind: ToastKind::Info,
+                text: format!(
+                    "{sec_name} 50% Auto-Reinforce {}",
+                    if *auto_reinforce {
+                        "ENABLED"
+                    } else {
+                        "DISABLED"
+                    }
+                ),
+            });
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::CancelSectorSweep {
+            sector,
+            recall_to_reserve,
+        } => {
+            msgs.cancel_sweep.write(CancelSectorSweepMessage {
+                sector: *sector,
+                recall_to_reserve: *recall_to_reserve,
+            });
+            ui_state.modal_dirty = true;
+            let sec_name = sector_definition(*sector).name;
+            msgs.toasts.write(UiToastMessage {
+                kind: ToastKind::Info,
+                text: format!("Recalled {sec_name} Sweep Task Force to Reserves"),
+            });
+            (FLASH_AMBER, Some(UiSoundEvent::Success))
+        }
+        UiAction::AssignSelectedToSweep => {
+            if fleet_selection.selected_unit_ids.is_empty() {
+                msgs.toasts.write(UiToastMessage {
+                    kind: ToastKind::Warning,
+                    text: "Select Fleet Units First to Assign Sector Sweep".to_string(),
+                });
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            } else {
+                let count = fleet_selection.selected_unit_ids.len();
+                msgs.assign_sweep.write(AssignUnitsToSweepMessage {
+                    unit_ids: fleet_selection.selected_unit_ids.clone(),
+                    auto_reinforce: true,
+                });
+                let noun = if count == 1 { "ship" } else { "ships" };
+                msgs.toasts.write(UiToastMessage {
+                    kind: ToastKind::Success,
+                    text: format!("Assigned {count} {noun} to Sector Sweep (Auto-Reinforce ON)"),
+                });
+                (FLASH_CYAN, Some(UiSoundEvent::Success))
+            }
+        }
+        UiAction::RepairSelectedFactory => {
+            if let Some(fac_id) = fleet_selection.selected_factory_id
+                && let Some((factory, hp)) = queries
+                    .factories
+                    .iter()
+                    .find(|(f, hp)| f.structure_id == fac_id && !is_destroyed(hp.current))
+            {
+                let fstats = factory_stats(factory.kind);
+                let (c, s) = calculate_structure_repair_cost(
+                    hp.current,
+                    hp.max,
+                    fstats.credit_cost,
+                    fstats.scrap_cost,
+                );
+                if c == 0 && s == 0 {
+                    msgs.toasts.write(UiToastMessage {
+                        kind: ToastKind::Info,
+                        text: format!("{} is Already at Full Hull", fstats.display_name),
+                    });
+                    (FLASH_CYAN, Some(UiSoundEvent::Click))
+                } else if progression.credits >= c && progression.scrap >= s {
+                    msgs.repair_structure.write(RepairStructureMessage {
+                        structure_id: fac_id,
+                    });
+                    msgs.toasts.write(UiToastMessage {
+                        kind: ToastKind::Success,
+                        text: format!(
+                            "{} Repaired (-{} C, -{} Scrap)",
+                            fstats.display_name,
+                            format_credits_short(c),
+                            s
+                        ),
+                    });
+                    (FLASH_GREEN, Some(UiSoundEvent::Success))
+                } else {
+                    msgs.toasts.write(UiToastMessage {
+                        kind: ToastKind::Error,
+                        text: "Insufficient Credits or Scrap for Repair".to_string(),
+                    });
+                    (FLASH_RED, Some(UiSoundEvent::Error))
+                }
             } else {
                 (FLASH_RED, Some(UiSoundEvent::Error))
             }
@@ -1146,8 +1614,12 @@ fn handle_ui_button_clicks(
             }
         }
         UiAction::SetUiScale(scale) => {
+            let prev = settings.0.sanitized().ui_scale;
             settings.ui_scale = *scale;
             settings.0 = settings.0.sanitized();
+            if (settings.ui_scale - prev).abs() < 0.001 {
+                return;
+            }
             ui_state.modal_dirty = true;
             (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
@@ -1315,6 +1787,8 @@ fn rebuild_modal_if_dirty(
     ammo: Res<AmmoStock>,
     empire_cache: Res<EmpireOverviewCache>,
     transit_registry: Res<FleetTransitRegistry>,
+    reserve_state: Res<EmpireReserveState>,
+    sector_registry: Res<SectorRegistry>,
     fleet_q: Query<(&FleetUnit, &Health, &Shield)>,
     mut last_fleet_count: Local<usize>,
     existing_modal_q: Query<Entity, With<ModalRoot>>,
@@ -1345,7 +1819,10 @@ fn rebuild_modal_if_dirty(
         || fleet_changed))
         || (ui_state.active_modal == ActiveModal::Settings && settings.is_changed())
         || (ui_state.active_modal == ActiveModal::Empire
-            && (empire_cache.is_changed() || transit_registry.is_changed()))
+            && (empire_cache.is_changed()
+                || transit_registry.is_changed()
+                || reserve_state.is_changed()
+                || sector_registry.is_changed()))
     {
         ui_state.modal_dirty = true;
     }
@@ -1388,6 +1865,8 @@ fn rebuild_modal_if_dirty(
                 &ui_state,
                 &empire_cache,
                 &transit_registry,
+                &reserve_state,
+                &sector_registry,
             );
         }
     }

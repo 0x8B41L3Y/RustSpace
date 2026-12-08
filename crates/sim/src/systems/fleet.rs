@@ -9,30 +9,33 @@ use bevy::prelude::*;
 use domain::combat::is_destroyed;
 use domain::empire::AlertSeverity;
 use domain::fleet::{
-    FleetAssignment, FleetUnitKind, MAX_BOID_NEIGHBORS, MAX_SECTOR_FLEET_UNITS, SavedGarrisonUnit,
-    TransitSquad, calculate_boid_separation, calculate_escort_slot_position,
-    calculate_fleet_move_velocity, calculate_garrison_patrol_position,
-    calculate_grid_formation_offsets, calculate_transit_duration, dismiss_credit_refund,
-    fleet_unit_stats, hull_command_capacity,
+    FleetAssignment, FleetUnitKind, MAX_BOID_NEIGHBORS, MAX_SECTOR_FLEET_UNITS,
+    ReinforcementDecision, SavedGarrisonUnit, SectorSweepOrder, TransitSquad,
+    calculate_boid_separation, calculate_escort_slot_position, calculate_fleet_move_velocity,
+    calculate_garrison_patrol_position, calculate_grid_formation_offsets,
+    calculate_sweep_patrol_waypoint, calculate_transit_duration, dismiss_credit_refund,
+    evaluate_sweep_reinforcement, fleet_unit_stats, hull_command_capacity,
 };
-use domain::models::{Faction, LaserAmmoType, Position};
+use domain::industry::sector_supports_outposts;
+use domain::models::{Faction, LaserAmmoType, Position, Rect};
 use domain::movement::clamp_to_world_bounds;
 use domain::save::SavedFleetUnit;
-use domain::sector::sector_definition;
+use domain::sector::{SectorId, sector_definition};
 
 use crate::components::{
-    AimState, AlliedShieldTether, Combatant, FireCooldown, FleetOrder, FleetStance, FleetUnit,
-    Health, LaserProjectile, MiningHub, Player, Position2D, Shield,
+    AimState, AlliedShieldTether, CombatDamageTimer, Combatant, FireCooldown, FleetOrder,
+    FleetStance, FleetUnit, Health, LaserProjectile, MiningHub, Player, Position2D, Shield,
 };
 use crate::messages::{
-    AssignFleetToGarrisonMessage, DismissFleetUnitMessage, DispatchCrossSectorTransitMessage,
-    EmpireAlertMessage, FleetOrderCommand, FleetOrderIssuedMessage, FleetUnitDestroyedMessage,
-    IssueFleetOrderMessage, RecallGarrisonToWingMessage, RecruitFleetUnitMessage,
-    SetFleetStanceMessage, TransitSquadArrivedMessage,
+    AssignFleetToGarrisonMessage, AssignUnitsToSweepMessage, CancelSectorSweepMessage,
+    DismissFleetUnitMessage, DispatchCrossSectorTransitMessage, EmpireAlertMessage,
+    FleetOrderCommand, FleetOrderIssuedMessage, FleetUnitDestroyedMessage, IssueFleetOrderMessage,
+    LaunchSectorSweepMessage, RecallGarrisonToWingMessage, RecruitFleetUnitMessage,
+    SetFleetStanceMessage, ToggleSectorAutoReinforceMessage, TransitSquadArrivedMessage,
 };
 use crate::resources::{
-    ActiveSector, FleetCommandState, FleetTransitRegistry, PlayerLoadout, PlayerProgression,
-    SectorRegistry, SpatialIndex, WorldConfig,
+    ActiveSector, EmpireReserveState, FleetCommandState, FleetTransitRegistry, PlayerLoadout,
+    PlayerProgression, SectorRegistry, SpatialIndex, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -41,6 +44,11 @@ pub const FLEET_FORMATION_SPACING: f32 = 72.0;
 pub const FLEET_ENGAGE_SCAN_RANGE: f32 = 500.0;
 pub const FLEET_ARRIVAL_RADIUS: f32 = 18.0;
 pub const GARRISON_INTERCEPT_RADIUS: f32 = 560.0;
+pub const SWEEP_SCAN_RADIUS: f32 = 950.0;
+pub const SWEEP_WAYPOINT_ARRIVAL_RADIUS: f32 = 140.0;
+const SWEEP_REINFORCE_TICK_SECS: f32 = 2.0;
+const SWEEP_REINFORCE_COOLDOWN_SECS: f32 = 8.0;
+const SWEEP_LOW_RESERVE_ALERT_COOLDOWN_SECS: f32 = 90.0;
 
 /// Spawns a single allied [`FleetUnit`] entity with unified `Faction::Player` [`Combatant`] components.
 #[allow(clippy::too_many_arguments)]
@@ -72,6 +80,7 @@ pub(super) fn spawn_fleet_unit(
                 order,
                 slot_index,
                 assignment,
+                sweep_patrol_index: slot_index % 6,
             },
             Combatant {
                 faction: Faction::Player,
@@ -88,6 +97,7 @@ pub(super) fn spawn_fleet_unit(
                 current: shield,
                 max: stats.shield,
             },
+            CombatDamageTimer::default(),
             FireCooldown(0.0),
         ))
         .id()
@@ -467,8 +477,465 @@ struct FleetAiSnapshot {
     order: FleetOrder,
     assignment: FleetAssignment,
     slot_index: usize,
+    sweep_patrol_index: usize,
     fire_cd: f32,
     had_tether: bool,
+}
+
+#[derive(SystemParam)]
+pub struct SectorSweepCommandMessages<'w, 's> {
+    launch: MessageReader<'w, 's, LaunchSectorSweepMessage>,
+    assign: MessageReader<'w, 's, AssignUnitsToSweepMessage>,
+    toggle_auto: MessageReader<'w, 's, ToggleSectorAutoReinforceMessage>,
+    cancel: MessageReader<'w, 's, CancelSectorSweepMessage>,
+}
+
+fn sector_sweep_staging_anchor(sector: SectorId, hub_pos: Option<Vec2>) -> Vec2 {
+    if let Some(pos) = hub_pos {
+        return pos;
+    }
+    let def = sector_definition(sector);
+    if let Some(gate) = def.jump_gates.first() {
+        return to_bevy_vec2(gate.position);
+    }
+    Vec2::new(
+        (def.world_bounds.min_x + def.world_bounds.max_x) * 0.5,
+        (def.world_bounds.min_y + def.world_bounds.max_y) * 0.5,
+    )
+}
+
+/// Processes [`LaunchSectorSweepMessage`], [`AssignUnitsToSweepMessage`],
+/// [`ToggleSectorAutoReinforceMessage`], and [`CancelSectorSweepMessage`] in `Update`.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn process_sector_sweep_commands_system(
+    mut commands: Commands,
+    active_sector: Res<ActiveSector>,
+    mut fleet_state: ResMut<FleetCommandState>,
+    mut sector_registry: ResMut<SectorRegistry>,
+    mut reserve_state: ResMut<EmpireReserveState>,
+    mut msgs: SectorSweepCommandMessages,
+    hubs_q: Query<(&MiningHub, &Position2D, &Health), Without<FleetUnit>>,
+    mut fleet_q: Query<(Entity, &mut FleetUnit, &Position2D, &Health), Without<MiningHub>>,
+) {
+    let active = active_sector.current;
+    let active_hub_pos = hubs_q
+        .iter()
+        .find(|(_, _, hp)| !is_destroyed(hp.current))
+        .map(|(_, p, _)| p.0);
+
+    let mut active_sector_fleet_count: usize = fleet_q
+        .iter()
+        .filter(|(_, _, _, hp)| !is_destroyed(hp.current))
+        .count();
+
+    // 1. Launch Sector Sweep from Empire Reserves
+    for msg in msgs.launch.read() {
+        if !sector_supports_outposts(msg.sector)
+            || (msg.vanguards == 0 && msg.aegis_drones == 0 && msg.frigates == 0)
+        {
+            continue;
+        }
+        if msg.sector == active {
+            let headroom = MAX_SECTOR_FLEET_UNITS.saturating_sub(active_sector_fleet_count);
+            if headroom == 0 {
+                continue;
+            }
+            let (v, a, f) = reserve_state.pool.take_mixed(
+                msg.vanguards,
+                msg.aegis_drones,
+                msg.frigates,
+                headroom,
+            );
+            let deployed = (v as usize) + (a as usize) + (f as usize);
+            if deployed == 0 {
+                continue;
+            }
+            let anchor = sector_sweep_staging_anchor(active, active_hub_pos);
+            let bounds = sector_definition(active).world_bounds;
+            let mut spawn_idx = 0usize;
+            for (kind, count) in [
+                (FleetUnitKind::VanguardInterceptor, v),
+                (FleetUnitKind::AegisSupportDrone, a),
+                (FleetUnitKind::SiegeFrigate, f),
+            ] {
+                for _ in 0..count {
+                    let angle = (spawn_idx as f32 / deployed.max(1) as f32) * TAU;
+                    let radius = 150.0 + ((spawn_idx % 5) as f32) * 26.0;
+                    let raw_pos =
+                        calculate_garrison_patrol_position(from_bevy_vec2(anchor), angle, radius);
+                    let clamped = to_bevy_vec2(clamp_to_world_bounds(raw_pos, bounds));
+                    spawn_fleet_unit(
+                        &mut commands,
+                        &mut fleet_state,
+                        kind,
+                        clamped,
+                        angle,
+                        active_sector_fleet_count,
+                        FleetOrder::EscortFlagship,
+                        FleetAssignment::SectorSweep { sector: active },
+                        None,
+                        None,
+                    );
+                    active_sector_fleet_count += 1;
+                    spawn_idx += 1;
+                }
+            }
+
+            let (mut live_v, mut live_a, mut live_f) = (v, a, f);
+            for (_, unit, _, hp) in &fleet_q {
+                if !is_destroyed(hp.current)
+                    && matches!(unit.assignment, FleetAssignment::SectorSweep { .. })
+                {
+                    match unit.kind {
+                        FleetUnitKind::VanguardInterceptor => live_v += 1,
+                        FleetUnitKind::AegisSupportDrone => live_a += 1,
+                        FleetUnitKind::SiegeFrigate => live_f += 1,
+                    }
+                }
+            }
+            let entry = sector_registry.sectors.entry(active).or_default();
+            entry.sweep_order = SectorSweepOrder {
+                enabled: true,
+                target_vanguards: live_v,
+                target_aegis: live_a,
+                target_frigates: live_f,
+                auto_reinforce: msg.auto_reinforce,
+                reinforce_threshold_ratio: 0.5,
+            };
+        } else {
+            let entry = sector_registry.sectors.entry(msg.sector).or_default();
+            let used = entry.garrison_units.len() + entry.sweep_units.len();
+            let headroom = MAX_SECTOR_FLEET_UNITS.saturating_sub(used);
+            if headroom == 0 {
+                continue;
+            }
+            let (v, a, f) = reserve_state.pool.take_mixed(
+                msg.vanguards,
+                msg.aegis_drones,
+                msg.frigates,
+                headroom,
+            );
+            if v == 0 && a == 0 && f == 0 {
+                continue;
+            }
+            for (kind, count) in [
+                (FleetUnitKind::VanguardInterceptor, v),
+                (FleetUnitKind::AegisSupportDrone, a),
+                (FleetUnitKind::SiegeFrigate, f),
+            ] {
+                let ustats = fleet_unit_stats(kind);
+                for _ in 0..count {
+                    entry.sweep_units.push(SavedFleetUnit {
+                        kind,
+                        hp: ustats.hp,
+                        shield: ustats.shield,
+                    });
+                }
+            }
+            let (mut total_v, mut total_a, mut total_f) = (0u32, 0u32, 0u32);
+            for u in &entry.sweep_units {
+                if u.hp > 0.0 {
+                    match u.kind {
+                        FleetUnitKind::VanguardInterceptor => total_v += 1,
+                        FleetUnitKind::AegisSupportDrone => total_a += 1,
+                        FleetUnitKind::SiegeFrigate => total_f += 1,
+                    }
+                }
+            }
+            entry.sweep_order = SectorSweepOrder {
+                enabled: true,
+                target_vanguards: total_v,
+                target_aegis: total_a,
+                target_frigates: total_f,
+                auto_reinforce: msg.auto_reinforce,
+                reinforce_threshold_ratio: 0.5,
+            };
+        }
+    }
+
+    // 2. Assign Selected Live Units in Active Sector directly to SectorSweep
+    for msg in msgs.assign.read() {
+        if !sector_supports_outposts(active) || msg.unit_ids.is_empty() {
+            continue;
+        }
+        let mut assigned_any = false;
+        for (_, mut unit, _, hp) in &mut fleet_q {
+            if !is_destroyed(hp.current) && msg.unit_ids.contains(&unit.id) {
+                unit.assignment = FleetAssignment::SectorSweep { sector: active };
+                unit.order = FleetOrder::EscortFlagship;
+                assigned_any = true;
+            }
+        }
+        if assigned_any {
+            let (mut live_v, mut live_a, mut live_f) = (0u32, 0u32, 0u32);
+            for (_, unit, _, hp) in &fleet_q {
+                if !is_destroyed(hp.current)
+                    && matches!(unit.assignment, FleetAssignment::SectorSweep { .. })
+                {
+                    match unit.kind {
+                        FleetUnitKind::VanguardInterceptor => live_v += 1,
+                        FleetUnitKind::AegisSupportDrone => live_a += 1,
+                        FleetUnitKind::SiegeFrigate => live_f += 1,
+                    }
+                }
+            }
+            let entry = sector_registry.sectors.entry(active).or_default();
+            entry.sweep_order = SectorSweepOrder {
+                enabled: true,
+                target_vanguards: live_v,
+                target_aegis: live_a,
+                target_frigates: live_f,
+                auto_reinforce: msg.auto_reinforce,
+                reinforce_threshold_ratio: 0.5,
+            };
+        }
+    }
+
+    // 3. Toggle 50% Auto-Reinforce
+    for msg in msgs.toggle_auto.read() {
+        if !sector_supports_outposts(msg.sector) {
+            continue;
+        }
+        let entry = sector_registry.sectors.entry(msg.sector).or_default();
+        entry.sweep_order.auto_reinforce = msg.auto_reinforce;
+    }
+
+    // 4. Cancel Sector Sweep (optionally recalling sweepers back to Reserves)
+    let mut despawned: Vec<Entity> = Vec::new();
+    for msg in msgs.cancel.read() {
+        if !sector_supports_outposts(msg.sector) {
+            continue;
+        }
+        if let Some(entry) = sector_registry.sectors.get_mut(&msg.sector) {
+            entry.sweep_order.enabled = false;
+            entry.sweep_order.auto_reinforce = false;
+            entry.sweep_order.target_vanguards = 0;
+            entry.sweep_order.target_aegis = 0;
+            entry.sweep_order.target_frigates = 0;
+            if msg.sector != active && msg.recall_to_reserve {
+                for u in entry.sweep_units.drain(..) {
+                    if u.hp > 0.0 {
+                        reserve_state.pool.add(u.kind, 1);
+                    }
+                }
+            }
+        }
+        if msg.sector == active {
+            for (entity, mut unit, pos, hp) in &mut fleet_q {
+                if is_destroyed(hp.current) || despawned.contains(&entity) {
+                    continue;
+                }
+                if matches!(unit.assignment, FleetAssignment::SectorSweep { .. }) {
+                    if msg.recall_to_reserve {
+                        reserve_state.pool.add(unit.kind, 1);
+                        commands.entity(entity).despawn();
+                        despawned.push(entity);
+                    } else {
+                        unit.order = FleetOrder::HoldPosition(pos.0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Auto-Reinforcement Director ticked every `2.0s` in `SimSet::Ai`: monitors all open sectors with
+/// active `SectorSweepOrder`s and automatically deploys replacements from [`EmpireReserveState`]
+/// when task-force strength drops to or below 50%.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn sector_sweep_reinforce_system(
+    mut commands: Commands,
+    time: Res<Time<Fixed>>,
+    active_sector: Res<ActiveSector>,
+    mut fleet_state: ResMut<FleetCommandState>,
+    mut sector_registry: ResMut<SectorRegistry>,
+    mut reserve_state: ResMut<EmpireReserveState>,
+    mut alert_msgs: MessageWriter<EmpireAlertMessage>,
+    hubs_q: Query<(&MiningHub, &Position2D, &Health), Without<FleetUnit>>,
+    fleet_q: Query<(&FleetUnit, &Health), Without<MiningHub>>,
+) {
+    let dt = time.delta_secs();
+    for data in sector_registry.sectors.values_mut() {
+        data.reinforce_cooldown_secs = (data.reinforce_cooldown_secs - dt).max(0.0);
+        data.low_reserve_alert_cooldown = (data.low_reserve_alert_cooldown - dt).max(0.0);
+    }
+
+    sector_registry.sweep_reinforce_accumulator += dt;
+    if sector_registry.sweep_reinforce_accumulator < SWEEP_REINFORCE_TICK_SECS {
+        return;
+    }
+    sector_registry.sweep_reinforce_accumulator -= SWEEP_REINFORCE_TICK_SECS;
+
+    let active = active_sector.current;
+    let active_hub_pos = hubs_q
+        .iter()
+        .find(|(_, _, hp)| !is_destroyed(hp.current))
+        .map(|(_, p, _)| p.0);
+
+    let mut active_total_fleet = 0usize;
+    let (mut active_sweep_v, mut active_sweep_a, mut active_sweep_f) = (0u32, 0u32, 0u32);
+    for (unit, hp) in &fleet_q {
+        if is_destroyed(hp.current) {
+            continue;
+        }
+        active_total_fleet += 1;
+        if matches!(unit.assignment, FleetAssignment::SectorSweep { .. }) {
+            match unit.kind {
+                FleetUnitKind::VanguardInterceptor => active_sweep_v += 1,
+                FleetUnitKind::AegisSupportDrone => active_sweep_a += 1,
+                FleetUnitKind::SiegeFrigate => active_sweep_f += 1,
+            }
+        }
+    }
+
+    for sec in [
+        SectorId::FrontierBay,
+        SectorId::AmberBelt,
+        SectorId::CrimsonRift,
+    ] {
+        let Some(data) = sector_registry.sectors.get_mut(&sec) else {
+            continue;
+        };
+        let order = data.sweep_order;
+        if !order.enabled {
+            continue;
+        }
+
+        let (live_v, live_a, live_f, available_slots) = if sec == active {
+            (
+                active_sweep_v,
+                active_sweep_a,
+                active_sweep_f,
+                MAX_SECTOR_FLEET_UNITS.saturating_sub(active_total_fleet),
+            )
+        } else {
+            let (mut sv, mut sa, mut sf) = (0u32, 0u32, 0u32);
+            for u in &data.sweep_units {
+                if u.hp > 0.0 {
+                    match u.kind {
+                        FleetUnitKind::VanguardInterceptor => sv += 1,
+                        FleetUnitKind::AegisSupportDrone => sa += 1,
+                        FleetUnitKind::SiegeFrigate => sf += 1,
+                    }
+                }
+            }
+            let used = data.garrison_units.len() + data.sweep_units.len();
+            (sv, sa, sf, MAX_SECTOR_FLEET_UNITS.saturating_sub(used))
+        };
+
+        let live_sweep_count = live_v + live_a + live_f;
+        if live_sweep_count == 0 && !order.auto_reinforce {
+            data.sweep_order.enabled = false;
+            data.sweep_order.target_vanguards = 0;
+            data.sweep_order.target_aegis = 0;
+            data.sweep_order.target_frigates = 0;
+            if sec != active {
+                data.sweep_units.clear();
+            }
+            continue;
+        }
+        if !order.auto_reinforce || data.reinforce_cooldown_secs > 0.0 {
+            continue;
+        }
+
+        let sec_name = sector_definition(sec).name;
+        match evaluate_sweep_reinforcement(
+            &order,
+            live_v,
+            live_a,
+            live_f,
+            &reserve_state.pool,
+            available_slots,
+        ) {
+            ReinforcementDecision::NotNeeded => {}
+            ReinforcementDecision::Deploy {
+                vanguards,
+                aegis_drones,
+                frigates,
+            } => {
+                let (v, a, f) = reserve_state.pool.take_mixed(
+                    vanguards,
+                    aegis_drones,
+                    frigates,
+                    available_slots,
+                );
+                let deployed = (v as usize) + (a as usize) + (f as usize);
+                if deployed == 0 {
+                    continue;
+                }
+                if sec == active {
+                    let anchor = sector_sweep_staging_anchor(active, active_hub_pos);
+                    let bounds = sector_definition(active).world_bounds;
+                    let mut spawn_idx = 0usize;
+                    for (kind, count) in [
+                        (FleetUnitKind::VanguardInterceptor, v),
+                        (FleetUnitKind::AegisSupportDrone, a),
+                        (FleetUnitKind::SiegeFrigate, f),
+                    ] {
+                        for _ in 0..count {
+                            let angle = (spawn_idx as f32 / deployed.max(1) as f32) * TAU;
+                            let radius = 150.0 + ((spawn_idx % 5) as f32) * 26.0;
+                            let raw_pos = calculate_garrison_patrol_position(
+                                from_bevy_vec2(anchor),
+                                angle,
+                                radius,
+                            );
+                            let clamped = to_bevy_vec2(clamp_to_world_bounds(raw_pos, bounds));
+                            spawn_fleet_unit(
+                                &mut commands,
+                                &mut fleet_state,
+                                kind,
+                                clamped,
+                                angle,
+                                active_total_fleet,
+                                FleetOrder::EscortFlagship,
+                                FleetAssignment::SectorSweep { sector: active },
+                                None,
+                                None,
+                            );
+                            active_total_fleet += 1;
+                            spawn_idx += 1;
+                        }
+                    }
+                } else {
+                    for (kind, count) in [
+                        (FleetUnitKind::VanguardInterceptor, v),
+                        (FleetUnitKind::AegisSupportDrone, a),
+                        (FleetUnitKind::SiegeFrigate, f),
+                    ] {
+                        let ustats = fleet_unit_stats(kind);
+                        for _ in 0..count {
+                            data.sweep_units.push(SavedFleetUnit {
+                                kind,
+                                hp: ustats.hp,
+                                shield: ustats.shield,
+                            });
+                        }
+                    }
+                }
+                data.reinforce_cooldown_secs = SWEEP_REINFORCE_COOLDOWN_SECS;
+                alert_msgs.write(EmpireAlertMessage {
+                    severity: AlertSeverity::Logistics,
+                    sector: sec,
+                    hub_id: None,
+                    title: "SWEEP AUTO-REINFORCED".to_string(),
+                    detail: format!("Deployed +{deployed} ships to {sec_name} from Reserves"),
+                });
+            }
+            ReinforcementDecision::ReserveDepleted => {
+                if data.low_reserve_alert_cooldown <= 0.0 {
+                    data.low_reserve_alert_cooldown = SWEEP_LOW_RESERVE_ALERT_COOLDOWN_SECS;
+                    alert_msgs.write(EmpireAlertMessage {
+                        severity: AlertSeverity::Warning,
+                        sector: sec,
+                        hub_id: None,
+                        title: "RESERVE DEPLETED".to_string(),
+                        detail: format!("{sec_name} Sweep below 50% — no reserve ships available"),
+                    });
+                }
+            }
+        }
+    }
 }
 
 /// Boid-flocking, order execution, garrison patrol/intercept, weapon firing, and Aegis shield-tether AI
@@ -504,15 +971,26 @@ pub fn fleet_ai_system(
         .find_map(|(_, _, pos, _, _, aim, ..)| aim.map(|a| (pos.0, a.angle)))
         .unwrap_or((Vec2::ZERO, 0.0));
 
-    // Map live MiningHub positions for garrison patrol & intercept
+    // Map live MiningHub positions for garrison patrol & intercept, and living enemies for SectorSweep fallback
     let mut live_hubs: HashMap<u64, Vec2> = HashMap::new();
-    for (_, _, pos, hp, _, _, _, _, _, hub) in &combatants_q {
-        if let Some(h) = hub
-            && !is_destroyed(hp.current)
-        {
+    let mut live_enemies: Vec<(Entity, Vec2)> = Vec::new();
+    for (ent, c, pos, hp, _, _, _, _, _, hub) in &combatants_q {
+        if is_destroyed(hp.current) {
+            continue;
+        }
+        if let Some(h) = hub {
             live_hubs.insert(h.structure_id, pos.0);
         }
+        if c.is_targetable && Faction::Player.is_hostile_to(c.faction) {
+            live_enemies.push((ent, pos.0));
+        }
     }
+    let world_rect = Rect::new(
+        bounds.min_x,
+        bounds.min_y,
+        bounds.max_x - bounds.min_x,
+        bounds.max_y - bounds.min_y,
+    );
 
     // Snapshot all living fleet units and normalize wing slot indices cleanly
     let mut snapshots: Vec<FleetAiSnapshot> = combatants_q
@@ -531,6 +1009,7 @@ pub fn fleet_ai_system(
                 order: u.order,
                 assignment: u.assignment,
                 slot_index: u.slot_index,
+                sweep_patrol_index: u.sweep_patrol_index,
                 fire_cd: cd.map_or(0.0, |c| c.0),
                 had_tether: tether.is_some(),
             })
@@ -560,7 +1039,7 @@ pub fn fleet_ai_system(
     let mut nearby: Vec<Entity> = Vec::with_capacity(32);
     let mut neighbor_positions: Vec<Position> = Vec::with_capacity(MAX_BOID_NEIGHBORS);
 
-    let mut movement_updates: Vec<(Entity, Vec2, f32, FleetOrder, usize, f32)> =
+    let mut movement_updates: Vec<(Entity, Vec2, f32, FleetOrder, usize, usize, f32)> =
         Vec::with_capacity(snapshots.len());
     let mut projectiles_to_spawn: Vec<(Vec2, LaserProjectile)> = Vec::new();
     let mut heal_ops: Vec<(Entity, f32)> = Vec::new();
@@ -570,6 +1049,7 @@ pub fn fleet_ai_system(
         let stats = fleet_unit_stats(snap.kind);
         let is_support = stats.shield_heal_rate > 0.0;
         let mut next_order = snap.order;
+        let mut next_patrol_index = snap.sweep_patrol_index;
         let mut next_cd = (snap.fire_cd - dt).max(0.0);
 
         // 1. Gather up to MAX_BOID_NEIGHBORS nearby allied positions via SpatialIndex
@@ -631,7 +1111,84 @@ pub fn fleet_ai_system(
             FleetOrder::MoveTo(_) | FleetOrder::AttackMove(_) | FleetOrder::FocusTarget(_)
         );
 
-        let goal_pos: Vec2 = if let FleetAssignment::Garrison { hub_id, .. } = snap.assignment
+        let goal_pos: Vec2 = if matches!(snap.assignment, FleetAssignment::SectorSweep { .. })
+            && !has_explicit_override
+        {
+            if is_support {
+                // Aegis Support Drone: follow nearest allied SectorSweep combat ship
+                let nearest_combat_sweeper = snapshots
+                    .iter()
+                    .filter(|other| {
+                        other.entity != snap.entity
+                            && matches!(other.assignment, FleetAssignment::SectorSweep { .. })
+                            && fleet_unit_stats(other.kind).shield_heal_rate == 0.0
+                    })
+                    .min_by(|a, b| {
+                        a.pos
+                            .distance_squared(snap.pos)
+                            .total_cmp(&b.pos.distance_squared(snap.pos))
+                    });
+                if let Some(ally) = nearest_combat_sweeper {
+                    let offset_dir = (snap.pos - ally.pos).normalize_or(Vec2::X);
+                    ally.pos + offset_dir * 85.0
+                } else {
+                    let wp = to_bevy_vec2(calculate_sweep_patrol_waypoint(
+                        world_rect,
+                        next_patrol_index,
+                    ));
+                    if snap.pos.distance(wp) <= SWEEP_WAYPOINT_ARRIVAL_RADIUS {
+                        next_patrol_index = (next_patrol_index + 1) % 6;
+                    }
+                    wp
+                }
+            } else {
+                // Vanguard & Siege Frigate: hunt nearest enemy via SpatialIndex (950px),
+                // fallback to nearest live enemy in sector, else roam 6-point patrol grid.
+                let mut sweep_target = nearest_hostile;
+                if sweep_target.is_none() {
+                    spatial_index.query_radius(snap.pos, SWEEP_SCAN_RADIUS, &mut nearby);
+                    for &cand in &nearby {
+                        if let Ok((_, cand_c, cand_pos, cand_hp, ..)) = combatants_q.get(cand)
+                            && cand_c.is_targetable
+                            && !is_destroyed(cand_hp.current)
+                            && Faction::Player.is_hostile_to(cand_c.faction)
+                        {
+                            let dist = snap.pos.distance(cand_pos.0);
+                            if dist <= SWEEP_SCAN_RADIUS
+                                && sweep_target.is_none_or(|(_, _, best_d)| dist < best_d)
+                            {
+                                sweep_target = Some((cand, cand_pos.0, dist));
+                            }
+                        }
+                    }
+                }
+                if sweep_target.is_none() {
+                    for &(e_ent, e_pos) in &live_enemies {
+                        let dist = snap.pos.distance(e_pos);
+                        if sweep_target.is_none_or(|(_, _, best_d)| dist < best_d) {
+                            sweep_target = Some((e_ent, e_pos, dist));
+                        }
+                    }
+                }
+
+                if let Some((h_ent, h_pos, h_dist)) = sweep_target {
+                    if h_dist <= stats.range {
+                        combat_target = Some((h_ent, h_pos, h_dist));
+                    }
+                    let approach_dir = (snap.pos - h_pos).normalize_or_zero();
+                    h_pos + approach_dir * (stats.range * 0.78)
+                } else {
+                    let wp = to_bevy_vec2(calculate_sweep_patrol_waypoint(
+                        world_rect,
+                        next_patrol_index,
+                    ));
+                    if snap.pos.distance(wp) <= SWEEP_WAYPOINT_ARRIVAL_RADIUS {
+                        next_patrol_index = (next_patrol_index + 1) % 6;
+                    }
+                    wp
+                }
+            }
+        } else if let FleetAssignment::Garrison { hub_id, .. } = snap.assignment
             && !has_explicit_override
         {
             if let Some(&hub_pos) = live_hubs.get(&hub_id) {
@@ -751,7 +1308,10 @@ pub fn fleet_ai_system(
                         }
                         let approach_dir = (snap.pos - t_pos).normalize_or_zero();
                         t_pos + approach_dir * (stats.range * 0.82)
-                    } else if matches!(snap.assignment, FleetAssignment::Garrison { .. }) {
+                    } else if matches!(
+                        snap.assignment,
+                        FleetAssignment::Garrison { .. } | FleetAssignment::SectorSweep { .. }
+                    ) {
                         next_order = FleetOrder::EscortFlagship;
                         snap.pos
                     } else {
@@ -867,19 +1427,23 @@ pub fn fleet_ai_system(
             next_heading,
             next_order,
             snap.slot_index,
+            next_patrol_index,
             next_cd,
         ));
     }
 
-    // Apply movement, heading, order, slot_index, and fire cooldown updates
-    for (entity, next_pos, next_heading, next_order, slot_index, next_cd) in movement_updates {
-        if let Ok((_, _, mut pos, _, _, _, Some(mut unit), mut cd, _, _)) =
+    // Apply movement, heading, order, slot_index, sweep_patrol_index, and fire cooldown updates
+    for (entity, next_pos, next_heading, next_order, slot_index, sweep_patrol_index, next_cd) in
+        movement_updates
+    {
+        if let Ok((_, _, mut pos, _, _, _, Some(mut unit), mut cd, ..)) =
             combatants_q.get_mut(entity)
         {
             pos.0 = next_pos;
             unit.heading = next_heading;
             unit.order = next_order;
             unit.slot_index = slot_index;
+            unit.sweep_patrol_index = sweep_patrol_index;
             if let Some(ref mut fire_cd) = cd {
                 fire_cd.0 = next_cd;
             }

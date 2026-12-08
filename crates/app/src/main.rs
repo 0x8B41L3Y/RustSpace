@@ -18,6 +18,7 @@ mod visuals;
 
 use bevy::prelude::*;
 use bevy::remote::{RemotePlugin, http::RemoteHttpPlugin};
+use bevy::window::WindowResolution;
 use sim::SimPlugin;
 
 use camera::LiveCameraState;
@@ -50,6 +51,7 @@ fn main() {
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "Spacegame — Bevy 0.20 HDR".to_string(),
+                resolution: WindowResolution::new(1600, 900),
                 present_mode: present_mode_for(initial_settings.fps_limit),
                 ..default()
             }),

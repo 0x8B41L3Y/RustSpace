@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::{MAX_UPGRADE_TIER, item_catalog, reactor_core_catalog};
 use crate::equipment::{calculate_equipment_bonuses, trim_loadout_for_hull};
 use crate::fleet::{
-    FleetUnitKind, MAX_SECTOR_FLEET_UNITS, SavedGarrisonUnit, TransitSquad,
+    EmpireReservePool, FleetUnitKind, MAX_SECTOR_FLEET_UNITS, SavedGarrisonUnit, TransitSquad,
     calculate_transit_duration, fleet_unit_stats, hull_command_capacity,
 };
 use crate::industry::{
@@ -55,6 +55,10 @@ fn is_zero_u32(v: &u32) -> bool {
     *v == 0
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 /// Complete persistent game state snapshot.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SaveData {
@@ -91,6 +95,10 @@ pub struct SaveData {
     pub raid_states: Vec<SavedSectorRaidState>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transit_squads: Vec<TransitSquad>,
+    #[serde(default, skip_serializing_if = "EmpireReservePool::is_empty")]
+    pub reserve_pool: EmpireReservePool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub shipyards_globally_paused: bool,
 }
 
 /// Strict validation error returned when decoding or verifying a save file fails.
@@ -230,6 +238,14 @@ pub fn validate_and_normalize_save_data(
         for unit in &sector_state.garrison_units {
             check_non_negative_finite(unit.hp, "sector_outposts.garrison_units.hp")?;
             check_non_negative_finite(unit.shield, "sector_outposts.garrison_units.shield")?;
+        }
+        check_non_negative_finite(
+            sector_state.sweep_order.reinforce_threshold_ratio,
+            "sector_outposts.sweep_order.reinforce_threshold_ratio",
+        )?;
+        for unit in &sector_state.sweep_units {
+            check_non_negative_finite(unit.hp, "sector_outposts.sweep_units.hp")?;
+            check_non_negative_finite(unit.shield, "sector_outposts.sweep_units.shield")?;
         }
     }
     for raid in &data.raid_states {
@@ -433,9 +449,29 @@ pub fn validate_and_normalize_save_data(
             unit.shield = unit.shield.min(stats.shield);
             valid_garrison.push(unit);
         }
-        if !valid_structures.is_empty() || !valid_garrison.is_empty() {
+        let mut valid_sweep: Vec<SavedFleetUnit> =
+            Vec::with_capacity(sector_state.sweep_units.len().min(MAX_SECTOR_FLEET_UNITS));
+        for mut unit in sector_state.sweep_units {
+            if unit.hp <= 0.0 || valid_sweep.len() >= MAX_SECTOR_FLEET_UNITS {
+                continue;
+            }
+            let stats = fleet_unit_stats(unit.kind);
+            unit.hp = unit.hp.min(stats.hp);
+            unit.shield = unit.shield.min(stats.shield);
+            valid_sweep.push(unit);
+        }
+        sector_state.sweep_order.reinforce_threshold_ratio = sector_state
+            .sweep_order
+            .reinforce_threshold_ratio
+            .clamp(0.0, 1.0);
+        if !valid_structures.is_empty()
+            || !valid_garrison.is_empty()
+            || !valid_sweep.is_empty()
+            || sector_state.sweep_order.enabled
+        {
             sector_state.structures = valid_structures;
             sector_state.garrison_units = valid_garrison;
+            sector_state.sweep_units = valid_sweep;
             normalized_outposts.push(sector_state);
         }
     }
@@ -553,6 +589,8 @@ mod tests {
                     parent_hub_id: 0,
                     forge_recipe: crate::industry::ForgeRecipe::default(),
                     shipyard_recipe: crate::industry::ShipyardRecipe::default(),
+                    paused: false,
+                    output_mode: crate::industry::ShipyardOutputMode::default(),
                 }],
                 last_sim_elapsed_secs: 42.5,
                 garrison_units: vec![SavedGarrisonUnit {
@@ -561,6 +599,8 @@ mod tests {
                     shield: 6_500.0,
                     hub_id: 1,
                 }],
+                sweep_order: crate::fleet::SectorSweepOrder::default(),
+                sweep_units: vec![],
             }],
             raid_states: vec![SavedSectorRaidState {
                 sector: SectorId::AmberBelt,
@@ -580,6 +620,12 @@ mod tests {
                 remaining_secs: 4.5,
                 total_secs: 8.0,
             }],
+            reserve_pool: EmpireReservePool {
+                vanguards: 6,
+                aegis_drones: 2,
+                frigates: 1,
+            },
+            shipyards_globally_paused: true,
         }
     }
 
@@ -775,6 +821,8 @@ mod tests {
             sector_outposts: vec![],
             raid_states: vec![],
             transit_squads: vec![],
+            reserve_pool: EmpireReservePool::default(),
+            shipyards_globally_paused: false,
         };
 
         let encoded = encode_save(&data, 123).unwrap();

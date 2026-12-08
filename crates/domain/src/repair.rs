@@ -109,6 +109,38 @@ pub fn time_until_repair(
     (effective_regen_delay_ms - (current_time_ms - last_hit_time_ms)).max(0.0)
 }
 
+/// Computes out-of-combat shield or hull regeneration over `dt_secs`.
+///
+/// Returns `current` unchanged if `secs_since_damage < delay_secs`, `current >= max`,
+/// or any numerical input is invalid/non-positive; otherwise returns `(current + gain).min(max)`.
+#[must_use]
+pub fn calculate_out_of_combat_regen(
+    current: f32,
+    max: f32,
+    secs_since_damage: f32,
+    delay_secs: f32,
+    rate_ratio_per_sec: f32,
+    dt_secs: f32,
+) -> f32 {
+    if !current.is_finite()
+        || !max.is_finite()
+        || !secs_since_damage.is_finite()
+        || !delay_secs.is_finite()
+        || !rate_ratio_per_sec.is_finite()
+        || !dt_secs.is_finite()
+        || max <= 0.0
+        || current >= max
+        || secs_since_damage < delay_secs
+        || rate_ratio_per_sec <= 0.0
+        || dt_secs <= 0.0
+    {
+        return current;
+    }
+
+    let gain = max * rate_ratio_per_sec * dt_secs;
+    (current.max(0.0) + gain).min(max)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,5 +199,25 @@ mod tests {
         ));
         assert_eq!(time_until_repair(6_000.0, 1_000.0, 5_000.0), 0.0);
         assert_eq!(time_until_repair(3_000.0, 1_000.0, 5_000.0), 3_000.0);
+    }
+
+    #[test]
+    fn out_of_combat_regen_respects_delay_rate_and_max_clamp() {
+        // Before delay expires -> unchanged
+        assert_eq!(
+            calculate_out_of_combat_regen(200.0, 1_000.0, 5.9, 6.0, 0.08, 1.0),
+            200.0
+        );
+        // At/after delay -> regenerates rate * max * dt
+        let after = calculate_out_of_combat_regen(200.0, 1_000.0, 6.0, 6.0, 0.08, 1.0);
+        assert!(approximately(after, 280.0, 1e-4));
+        // Clamped to max
+        let capped = calculate_out_of_combat_regen(980.0, 1_000.0, 10.0, 6.0, 0.08, 1.0);
+        assert_eq!(capped, 1_000.0);
+        // Already at or above max -> unchanged
+        assert_eq!(
+            calculate_out_of_combat_regen(1_000.0, 1_000.0, 10.0, 6.0, 0.08, 1.0),
+            1_000.0
+        );
     }
 }

@@ -1,5 +1,6 @@
 //! Main HUD telemetry bars, collapsible controls guide, and animated bottom action bar.
 
+use bevy::ecs::system::SystemParam;
 use bevy::picking::Pickable;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
@@ -12,18 +13,19 @@ use domain::economy::format_credits_short;
 use domain::fleet::{FleetAssignment, FleetUnitKind, fleet_unit_stats};
 use domain::industry::{
     ALL_FORGE_RECIPES, ALL_SHIPYARD_RECIPES, FactoryKind, ForgeRecipe, MAX_MINING_HUB_TIER,
-    MINING_HUB_TETHER_RADIUS, ShipyardRecipe, StructureKind, best_asteroid_grade_near,
-    factory_stats, hub_bot_cap, hub_ore_per_minute, mining_hub_upgrade_cost, sector_asteroid_nodes,
+    MINING_HUB_CREDIT_COST, MINING_HUB_SCRAP_COST, MINING_HUB_TETHER_RADIUS, ShipyardRecipe,
+    StructureKind, best_asteroid_grade_near, calculate_structure_repair_cost, factory_stats,
+    hub_bot_cap, hub_ore_per_minute, mining_hub_upgrade_cost, sector_asteroid_nodes,
     sector_is_contested_for_raids, sector_supports_outposts, structure_stats,
 };
 use domain::models::{LaserAmmoType, WeaponArchetype};
 use domain::sector::{SectorId, sector_definition};
 use sim::{
     AbilityCooldowns, ActiveSector, Alien, AmmoStock, DashState, DefensePhase, DefenseWaveState,
-    FleetCommandState, FleetStance, FleetUnit, Health, JumpGate, MiningBot, MiningHub,
-    OutpostFactory, OutpostRaidStartedMessage, Player, PlayerInput, PlayerLoadout,
-    PlayerProgression, Position2D, SectorRaidState, SectorRegistry, Shield, WarpCore, WorldConfig,
-    from_bevy_vec2,
+    EmpireOverviewCache, EmpireReserveState, FleetCommandState, FleetStance, FleetUnit, Health,
+    JumpGate, MiningBot, MiningHub, OutpostFactory, OutpostRaidStartedMessage, Player, PlayerInput,
+    PlayerLoadout, PlayerProgression, Position2D, SectorRaidState, SectorRegistry, Shield,
+    WarpCore, WorldConfig, from_bevy_vec2,
 };
 
 use crate::input::{ControlMode, FleetSelection};
@@ -143,6 +145,15 @@ pub(super) struct ControlModePillText;
 pub(super) struct FleetStanceButton(FleetStance);
 
 #[derive(Component)]
+pub(super) struct FleetSweepButton;
+
+#[derive(Component)]
+pub(super) struct HudSweepBadge;
+
+#[derive(Component)]
+pub(super) struct HudSweepBadgeText;
+
+#[derive(Component)]
 pub(super) struct FleetSelectedBadgeText;
 
 #[derive(Component)]
@@ -194,6 +205,12 @@ pub(super) struct HubInspectorUpgradeButton;
 pub(super) struct HubInspectorUpgradeText;
 
 #[derive(Component)]
+pub(super) struct HubInspectorRepairButton;
+
+#[derive(Component)]
+pub(super) struct HubInspectorRepairText;
+
+#[derive(Component)]
 pub(super) struct FactoryInspectorCard;
 
 #[derive(Component)]
@@ -201,6 +218,12 @@ pub(super) struct FactoryInspectorTitleText;
 
 #[derive(Component)]
 pub(super) struct FactoryInspectorStatsText;
+
+#[derive(Component)]
+pub(super) struct FactoryInspectorRepairButton;
+
+#[derive(Component)]
+pub(super) struct FactoryInspectorRepairText;
 
 #[derive(Component)]
 pub(super) struct FactoryForgeRecipeRow;
@@ -213,6 +236,27 @@ pub(super) struct FactoryForgeRecipeBtn(ForgeRecipe);
 
 #[derive(Component)]
 pub(super) struct FactoryShipyardRecipeBtn(ShipyardRecipe);
+
+#[derive(Component)]
+pub(super) struct FactoryInspectorStatusPill;
+
+#[derive(Component)]
+pub(super) struct FactoryInspectorStatusPillText;
+
+#[derive(Component)]
+pub(super) struct FactoryShipyardControlsRow;
+
+#[derive(Component)]
+pub(super) struct FactoryPauseButton;
+
+#[derive(Component)]
+pub(super) struct FactoryPauseButtonText;
+
+#[derive(Component)]
+pub(super) struct FactoryOutputModeButton;
+
+#[derive(Component)]
+pub(super) struct FactoryOutputModeButtonText;
 
 #[derive(Component)]
 pub(super) struct RaidAlertBanner;
@@ -287,6 +331,35 @@ pub(super) fn spawn_main_hud(mut commands: Commands, config: Res<WorldConfig>) {
                 ));
             });
 
+            // Compact Cyan Sweep Status Badge (visible when active sector has an active SectorSweepOrder)
+            col.spawn((
+                HudSweepBadge,
+                Pickable::IGNORE,
+                Node {
+                    padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                    border: UiRect::all(Val::Px(1.2)),
+                    border_radius: BorderRadius::all(Val::Px(5.0)),
+                    align_self: AlignSelf::FlexStart,
+                    display: Display::None,
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.05, 0.16, 0.24, 0.92)),
+                BorderColor::all(CYAN_BORDER),
+                panel_shadow(),
+            ))
+            .with_children(|pill| {
+                pill.spawn((
+                    HudSweepBadgeText,
+                    Pickable::IGNORE,
+                    Text::new("SWEEP: 0/0 • AUTO-REINFORCE ON"),
+                    TextFont {
+                        font_size: FontSize::Px(11.0),
+                        ..default()
+                    },
+                    TextColor(Color::srgb(0.45, 0.96, 1.0)),
+                ));
+            });
+
             let ctrl_style = UiButtonStyle::primary();
             col.spawn((
                 UiButton,
@@ -331,7 +404,7 @@ pub(super) fn spawn_main_hud(mut commands: Commands, config: Res<WorldConfig>) {
             .with_children(|p| {
                 p.spawn((
                     Text::new(
-                        "WASD / Arrows: Move (Pilot) / Pan Camera (Tactical)\nTab: Toggle Pilot / Tactical Command View\nC / Home: Center Camera on Flagship (Tactical)\nLMB: Primary Fire (Pilot) | LMB Drag: Select Fleet (Tactical)\nRMB: Rockets (Pilot) | Move / Focus / Garrison Hub (Tactical)\nA+LMB: Attack-Move | S/H: Hold | G: Escort (Tactical)\nCtrl+1-4: Bind Control Groups | 1-4: Recall (2x: Center)\nZ / X / V: Fleet Stances (Escort / Engage / Hold)\nSpace / F: Rockets | Shift: Dash | E: EMP | J: Jump Gate\n1-5: Switch Elemental Ammo (Pilot) | Scroll: Live Zoom\nM / F2: Empire Command Dashboard | I: Hangar | B: Shop | O / F10: Settings | `: Dev",
+                        "WASD / Arrows: Move (Pilot) / Pan Camera (Tactical)\nTab: Toggle Pilot / Tactical Command View\nC / Home: Center Camera on Flagship (Tactical)\nLMB: Primary Fire (Pilot) | LMB Drag: Select Fleet (Tactical)\nRMB: Rockets (Pilot) | Move / Focus / Garrison Hub (Tactical)\nA+LMB: Attack-Move | S/H: Hold | G: Escort | Q (Tactical): Assign Selected to Sector Sweep\nCtrl+1-4: Bind Control Groups | 1-4: Recall (2x: Center)\nZ / X / V: Fleet Stances (Escort / Engage / Hold)\nSpace / F: Rockets | Shift: Dash | E: EMP | J: Jump Gate\n1-5: Switch Elemental Ammo (Pilot) | Scroll: Live Zoom\nM / F2: Empire Command Dashboard | I: Hangar | B: Shop | O / F10: Settings | `: Dev",
                     ),
                     TextFont {
                         font_size: FontSize::Px(11.5),
@@ -743,6 +816,37 @@ pub(super) fn spawn_main_hud(mut commands: Commands, config: Res<WorldConfig>) {
                             ));
                         });
                     }
+
+                    // Tactical View Quick Sweep button ([Q] CLEAR SECTOR)
+                    let sweep_style = UiButtonStyle::primary();
+                    row.spawn((
+                        FleetSweepButton,
+                        UiButton,
+                        Hovered::default(),
+                        UiAction::AssignSelectedToSweep,
+                        sweep_style,
+                        UiTransform::IDENTITY,
+                        Node {
+                            padding: UiRect::axes(Val::Px(7.0), Val::Px(4.0)),
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(4.0)),
+                            display: Display::None,
+                            ..default()
+                        },
+                        BackgroundColor(sweep_style.normal_bg),
+                        BorderColor::all(sweep_style.normal_border),
+                    ))
+                    .with_children(|btn| {
+                        btn.spawn((
+                            Pickable::IGNORE,
+                            Text::new("[Q] CLEAR SECTOR"),
+                            TextFont {
+                                font_size: FontSize::Px(10.5),
+                                ..default()
+                            },
+                            TextColor(Color::srgb(0.45, 0.96, 1.0)),
+                        ));
+                    });
                 });
         });
 
@@ -1058,6 +1162,127 @@ pub(super) fn spawn_main_hud(mut commands: Commands, config: Res<WorldConfig>) {
                 ));
             });
 
+            // Compact RESERVES action row (Deploy +5V / +2A / +2F / ALL & Recall Garrison to Reserve)
+            card.spawn((
+                Text::new("RESERVES"),
+                TextFont {
+                    font_size: FontSize::Px(10.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.45, 0.96, 1.0)),
+            ));
+            card.spawn(Node {
+                flex_direction: FlexDirection::Row,
+                flex_wrap: FlexWrap::Wrap,
+                column_gap: Val::Px(4.0),
+                row_gap: Val::Px(4.0),
+                ..default()
+            })
+            .with_children(|row| {
+                for (label, action) in [
+                    (
+                        "DEPLOY +5V",
+                        UiAction::DeployReserveToSelectedHub {
+                            vanguards: 5,
+                            aegis_drones: 0,
+                            frigates: 0,
+                            deploy_all: false,
+                        },
+                    ),
+                    (
+                        "DEPLOY +2A",
+                        UiAction::DeployReserveToSelectedHub {
+                            vanguards: 0,
+                            aegis_drones: 2,
+                            frigates: 0,
+                            deploy_all: false,
+                        },
+                    ),
+                    (
+                        "DEPLOY +2F",
+                        UiAction::DeployReserveToSelectedHub {
+                            vanguards: 0,
+                            aegis_drones: 0,
+                            frigates: 2,
+                            deploy_all: false,
+                        },
+                    ),
+                    (
+                        "DEPLOY ALL",
+                        UiAction::DeployReserveToSelectedHub {
+                            vanguards: 0,
+                            aegis_drones: 0,
+                            frigates: 0,
+                            deploy_all: true,
+                        },
+                    ),
+                    (
+                        "RECALL GARRISON TO RESERVE",
+                        UiAction::RecallSelectedHubToReserve,
+                    ),
+                ] {
+                    let style = UiButtonStyle::subtle();
+                    row.spawn((
+                        UiButton,
+                        Hovered::default(),
+                        action,
+                        style,
+                        UiTransform::IDENTITY,
+                        Node {
+                            padding: UiRect::axes(Val::Px(6.0), Val::Px(3.0)),
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(4.0)),
+                            ..default()
+                        },
+                        BackgroundColor(style.normal_bg),
+                        BorderColor::all(style.normal_border),
+                    ))
+                    .with_children(|btn| {
+                        btn.spawn((
+                            Pickable::IGNORE,
+                            Text::new(label),
+                            TextFont {
+                                font_size: FontSize::Px(9.5),
+                                ..default()
+                            },
+                            TextColor(Color::srgb(0.88, 0.96, 1.0)),
+                        ));
+                    });
+                }
+            });
+
+            let repair_style = UiButtonStyle::emerald();
+            card.spawn((
+                HubInspectorRepairButton,
+                UiButton,
+                Hovered::default(),
+                UiAction::RepairSelectedHub,
+                repair_style,
+                UiTransform::IDENTITY,
+                Node {
+                    padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                    justify_content: JustifyContent::Center,
+                    display: Display::None,
+                    ..default()
+                },
+                BackgroundColor(repair_style.normal_bg),
+                BorderColor::all(repair_style.normal_border),
+            ))
+            .with_children(|btn| {
+                btn.spawn((
+                    HubInspectorRepairText,
+                    Pickable::IGNORE,
+                    Text::new("REPAIR"),
+                    TextFont {
+                        font_size: FontSize::Px(10.5),
+                        ..default()
+                    },
+                    TextColor(Color::srgb(0.45, 1.0, 0.72)),
+                ));
+            });
+
             let upg_style = UiButtonStyle::amber();
             card.spawn((
                 HubInspectorUpgradeButton,
@@ -1086,6 +1311,38 @@ pub(super) fn spawn_main_hud(mut commands: Commands, config: Res<WorldConfig>) {
                         ..default()
                     },
                     TextColor(Color::srgb(1.0, 0.94, 0.65)),
+                ));
+            });
+
+            let repair_style = UiButtonStyle::emerald();
+            card.spawn((
+                FactoryInspectorRepairButton,
+                UiButton,
+                Hovered::default(),
+                UiAction::RepairSelectedFactory,
+                repair_style,
+                UiTransform::IDENTITY,
+                Node {
+                    padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                    justify_content: JustifyContent::Center,
+                    display: Display::None,
+                    ..default()
+                },
+                BackgroundColor(repair_style.normal_bg),
+                BorderColor::all(repair_style.normal_border),
+            ))
+            .with_children(|btn| {
+                btn.spawn((
+                    FactoryInspectorRepairText,
+                    Pickable::IGNORE,
+                    Text::new("REPAIR"),
+                    TextFont {
+                        font_size: FontSize::Px(10.5),
+                        ..default()
+                    },
+                    TextColor(Color::srgb(0.45, 1.0, 0.72)),
                 ));
             });
 
@@ -1159,6 +1416,33 @@ pub(super) fn spawn_main_hud(mut commands: Commands, config: Res<WorldConfig>) {
                 },
                 TextColor(Color::srgb(0.84, 0.94, 1.0)),
             ));
+
+            // Amber status pill (shown when PAUSED or GLOBAL SUPPLY CAP REACHED)
+            card.spawn((
+                FactoryInspectorStatusPill,
+                Node {
+                    padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                    justify_content: JustifyContent::Center,
+                    display: Display::None,
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.28, 0.18, 0.03, 0.92)),
+                BorderColor::all(Color::srgba(1.0, 0.78, 0.22, 0.95)),
+            ))
+            .with_children(|pill| {
+                pill.spawn((
+                    FactoryInspectorStatusPillText,
+                    Pickable::IGNORE,
+                    Text::new("PAUSED"),
+                    TextFont {
+                        font_size: FontSize::Px(10.0),
+                        ..default()
+                    },
+                    TextColor(Color::srgb(1.0, 0.88, 0.35)),
+                ));
+            });
 
             // Munitions Forge recipe switcher row
             card.spawn((
@@ -1248,6 +1532,112 @@ pub(super) fn spawn_main_hud(mut commands: Commands, config: Res<WorldConfig>) {
                         ));
                     });
                 }
+            });
+
+            // Fleet Shipyard Pause & Output Routing controls row
+            card.spawn((
+                FactoryShipyardControlsRow,
+                Node {
+                    flex_direction: FlexDirection::Row,
+                    flex_wrap: FlexWrap::Wrap,
+                    column_gap: Val::Px(6.0),
+                    row_gap: Val::Px(4.0),
+                    display: Display::None,
+                    ..default()
+                },
+            ))
+            .with_children(|row| {
+                let pause_style = UiButtonStyle::subtle();
+                row.spawn((
+                    FactoryPauseButton,
+                    UiButton,
+                    Hovered::default(),
+                    UiAction::ToggleSelectedFactoryPaused,
+                    pause_style,
+                    UiTransform::IDENTITY,
+                    Node {
+                        padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(4.0)),
+                        ..default()
+                    },
+                    BackgroundColor(pause_style.normal_bg),
+                    BorderColor::all(pause_style.normal_border),
+                ))
+                .with_children(|btn| {
+                    btn.spawn((
+                        FactoryPauseButtonText,
+                        Pickable::IGNORE,
+                        Text::new("[PAUSE]"),
+                        TextFont {
+                            font_size: FontSize::Px(10.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(1.0, 0.90, 0.55)),
+                    ));
+                });
+
+                let out_style = UiButtonStyle::primary();
+                row.spawn((
+                    FactoryOutputModeButton,
+                    UiButton,
+                    Hovered::default(),
+                    UiAction::ToggleSelectedShipyardOutputMode,
+                    out_style,
+                    UiTransform::IDENTITY,
+                    Node {
+                        padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(4.0)),
+                        ..default()
+                    },
+                    BackgroundColor(out_style.normal_bg),
+                    BorderColor::all(out_style.normal_border),
+                ))
+                .with_children(|btn| {
+                    btn.spawn((
+                        FactoryOutputModeButtonText,
+                        Pickable::IGNORE,
+                        Text::new("[OUTPUT: RESERVE]"),
+                        TextFont {
+                            font_size: FontSize::Px(10.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(0.45, 0.96, 1.0)),
+                    ));
+                });
+            });
+
+            let repair_style = UiButtonStyle::emerald();
+            card.spawn((
+                FactoryInspectorRepairButton,
+                UiButton,
+                Hovered::default(),
+                UiAction::RepairSelectedFactory,
+                repair_style,
+                UiTransform::IDENTITY,
+                Node {
+                    padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                    justify_content: JustifyContent::Center,
+                    display: Display::None,
+                    ..default()
+                },
+                BackgroundColor(repair_style.normal_bg),
+                BorderColor::all(repair_style.normal_border),
+            ))
+            .with_children(|btn| {
+                btn.spawn((
+                    FactoryInspectorRepairText,
+                    Pickable::IGNORE,
+                    Text::new("REPAIR"),
+                    TextFont {
+                        font_size: FontSize::Px(10.5),
+                        ..default()
+                    },
+                    TextColor(Color::srgb(0.45, 1.0, 0.72)),
+                ));
             });
 
             let sell_style = UiButtonStyle::subtle();
@@ -1455,16 +1845,23 @@ fn spawn_cooldown_tile<Tile: Component, Txt: Component, Bar: Component>(
         });
 }
 
+#[derive(SystemParam)]
+pub(super) struct HudTelemetryRes<'w> {
+    active_sector: Res<'w, ActiveSector>,
+    config: Res<'w, WorldConfig>,
+    input: Res<'w, PlayerInput>,
+    progression: Res<'w, PlayerProgression>,
+    loadout: Res<'w, PlayerLoadout>,
+    sector_registry: Res<'w, SectorRegistry>,
+    raid_state: Res<'w, SectorRaidState>,
+    empire_cache: Res<'w, EmpireOverviewCache>,
+    reserve_state: Res<'w, EmpireReserveState>,
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn update_hud_telemetry_bars_system(
     real_time: Res<Time>,
-    active_sector: Res<ActiveSector>,
-    config: Res<WorldConfig>,
-    input: Res<PlayerInput>,
-    progression: Res<PlayerProgression>,
-    loadout: Res<PlayerLoadout>,
-    sector_registry: Res<SectorRegistry>,
-    raid_state: Res<SectorRaidState>,
+    res: HudTelemetryRes,
     mut anim: ResMut<HudAnimationState>,
     player_q: Query<(&Position2D, &Health, &Shield), With<Player>>,
     fleet_q: Query<(&FleetUnit, &Health), Without<Player>>,
@@ -1487,6 +1884,15 @@ pub(super) fn update_hud_telemetry_bars_system(
         (With<ShopNavButton>, Without<AmmoSlotButton>),
     >,
 ) {
+    let active_sector = &res.active_sector;
+    let config = &res.config;
+    let input = &res.input;
+    let progression = &res.progression;
+    let loadout = &res.loadout;
+    let sector_registry = &res.sector_registry;
+    let raid_state = &res.raid_state;
+    let empire_cache = &res.empire_cache;
+    let reserve_state = &res.reserve_state;
     let dt = real_time.delta_secs();
     let elapsed = real_time.elapsed_secs();
     let bar_smooth = 1.0 - (-12.0 * dt).exp();
@@ -1648,8 +2054,22 @@ pub(super) fn update_hud_telemetry_bars_system(
                 String::new()
             };
 
+        let eco = &empire_cache.economy;
+        let total_empire_ships = eco
+            .total_fleet_ships
+            .saturating_add(reserve_state.pool.total());
+        let supply_cap = eco
+            .global_supply_cap
+            .max(domain::fleet::BASE_EMPIRE_SUPPLY_CAP);
+        let res_total = reserve_state.pool.total();
+        let supply_suffix = if total_empire_ships > 0 || eco.total_hubs > 0 {
+            format!("  |  Supply: {total_empire_ships}/{supply_cap} (Res: {res_total})")
+        } else {
+            String::new()
+        };
+
         text.0 = format!(
-            "Hull: {}  |  Weapon: {}{}\nXP: {}  |  {} C  |  Scrap: {}  |  Ore: {}{}\nFleet: {} / {} CMD{}",
+            "Hull: {}  |  Weapon: {}{}\nXP: {}  |  {} C  |  Scrap: {}  |  Ore: {}{}\nFleet: {} / {} CMD{}{}",
             loadout.active_hull_def().name,
             archetype_label,
             if in_base { "  |  [DOCKED]" } else { "" },
@@ -1660,6 +2080,7 @@ pub(super) fn update_hud_telemetry_bars_system(
             ore_rate_suffix,
             used_cmd,
             max_cmd,
+            supply_suffix,
             threat_line,
         );
     }
@@ -1926,21 +2347,39 @@ pub(super) fn update_control_mode_pill_system(
     }
 }
 
-/// Keeps the bottom-left Fleet Stance strip active highlight and `SELECTED: N` badge in sync.
+/// Keeps the bottom-left Fleet Stance strip active highlight, `[Q] CLEAR SECTOR` tactical button,
+/// top-left HUD Sweep Status Badge, and `SELECTED: N` badge in sync.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn update_fleet_stance_bar_system(
+    active_sector: Res<ActiveSector>,
+    control_mode: Res<ControlMode>,
     fleet_state: Res<FleetCommandState>,
     fleet_selection: Res<FleetSelection>,
-    fleet_q: Query<&Health, With<FleetUnit>>,
-    mut badge_q: Query<&mut Text, With<FleetSelectedBadgeText>>,
+    sector_registry: Res<SectorRegistry>,
+    fleet_q: Query<(&FleetUnit, &Health)>,
+    mut text_q: ParamSet<(
+        Query<&mut Text, With<FleetSelectedBadgeText>>,
+        Query<&mut Text, With<HudSweepBadgeText>>,
+    )>,
     mut btn_q: Query<(&FleetStanceButton, &mut UiButtonStyle, &mut BoxShadow)>,
+    mut sweep_nodes_q: ParamSet<(
+        Query<&mut Node, With<FleetSweepButton>>,
+        Query<&mut Node, With<HudSweepBadge>>,
+    )>,
 ) {
-    let total_units = fleet_q
-        .iter()
-        .filter(|hp| !is_destroyed(hp.current))
-        .count();
+    let mut total_units = 0usize;
+    let mut live_sweepers = 0u32;
+    for (u, hp) in &fleet_q {
+        if !is_destroyed(hp.current) {
+            total_units += 1;
+            if matches!(u.assignment, FleetAssignment::SectorSweep { .. }) {
+                live_sweepers += 1;
+            }
+        }
+    }
     let selected = fleet_selection.selected_unit_ids.len();
 
-    if let Ok(mut text) = badge_q.single_mut() {
+    if let Ok(mut text) = text_q.p0().single_mut() {
         let next = if fleet_selection.attack_move_armed {
             format!("FLEET: {total_units}  |  SELECTED: {selected}  |  [A-MOVE]")
         } else {
@@ -1948,6 +2387,40 @@ pub(super) fn update_fleet_stance_bar_system(
         };
         if text.0 != next {
             text.0 = next;
+        }
+    }
+
+    if let Ok(mut sweep_btn_node) = sweep_nodes_q.p0().single_mut() {
+        sweep_btn_node.display = if *control_mode == ControlMode::TacticalCommand {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+
+    let active_order = sector_registry
+        .sectors
+        .get(&active_sector.current)
+        .map(|d| d.sweep_order)
+        .filter(|o| o.enabled);
+    if let Ok(mut badge_node) = sweep_nodes_q.p1().single_mut() {
+        badge_node.display = if active_order.is_some() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+    if let Some(order) = active_order
+        && let Ok(mut badge_text) = text_q.p1().single_mut()
+    {
+        let next = format!(
+            "SWEEP: {}/{} • AUTO-REINFORCE {}",
+            live_sweepers,
+            order.target_total(),
+            if order.auto_reinforce { "ON" } else { "OFF" }
+        );
+        if badge_text.0 != next {
+            badge_text.0 = next;
         }
     }
 
@@ -2156,55 +2629,37 @@ pub(super) fn update_outpost_hud_system(
 pub(super) fn update_factory_inspector_and_raid_banner_system(
     time: Res<Time>,
     control_mode: Res<ControlMode>,
+    progression: Res<PlayerProgression>,
     fleet_selection: Res<FleetSelection>,
+    empire_cache: Res<EmpireOverviewCache>,
+    reserve_state: Res<EmpireReserveState>,
     mut anim: ResMut<HudAnimationState>,
     mut raid_msgs: MessageReader<OutpostRaidStartedMessage>,
     factories_q: Query<(&OutpostFactory, &Health, &Shield)>,
-    mut card_q: Query<
-        &mut Node,
-        (
-            With<FactoryInspectorCard>,
-            Without<FactoryForgeRecipeRow>,
-            Without<FactoryShipyardRecipeRow>,
-            Without<RaidAlertBanner>,
-        ),
-    >,
-    mut forge_row_q: Query<
-        &mut Node,
-        (
-            With<FactoryForgeRecipeRow>,
-            Without<FactoryInspectorCard>,
-            Without<FactoryShipyardRecipeRow>,
-            Without<RaidAlertBanner>,
-        ),
-    >,
-    mut shipyard_row_q: Query<
-        &mut Node,
-        (
-            With<FactoryShipyardRecipeRow>,
-            Without<FactoryInspectorCard>,
-            Without<FactoryForgeRecipeRow>,
-            Without<RaidAlertBanner>,
-        ),
-    >,
-    mut banner_q: Query<
-        &mut Node,
-        (
-            With<RaidAlertBanner>,
-            Without<FactoryInspectorCard>,
-            Without<FactoryForgeRecipeRow>,
-            Without<FactoryShipyardRecipeRow>,
-        ),
-    >,
+    mut nodes_q: ParamSet<(
+        Query<&mut Node, With<FactoryInspectorCard>>,
+        Query<&mut Node, With<FactoryForgeRecipeRow>>,
+        Query<&mut Node, With<FactoryShipyardRecipeRow>>,
+        Query<&mut Node, With<FactoryShipyardControlsRow>>,
+        Query<&mut Node, With<FactoryInspectorStatusPill>>,
+        Query<&mut Node, With<RaidAlertBanner>>,
+        Query<&mut Node, With<FactoryInspectorRepairButton>>,
+    )>,
     mut text_q: ParamSet<(
         Query<&mut Text, With<FactoryInspectorTitleText>>,
         Query<&mut Text, With<FactoryInspectorStatsText>>,
+        Query<&mut Text, With<FactoryInspectorStatusPillText>>,
+        Query<&mut Text, With<FactoryPauseButtonText>>,
+        Query<&mut Text, With<FactoryOutputModeButtonText>>,
+        Query<&mut Text, With<FactoryInspectorRepairText>>,
     )>,
-    mut forge_btns_q: Query<(&FactoryForgeRecipeBtn, &mut UiButtonStyle)>,
-    mut shipyard_btns_q: Query<
-        (&FactoryShipyardRecipeBtn, &mut UiButtonStyle),
-        Without<FactoryForgeRecipeBtn>,
-    >,
+    mut btns_q: ParamSet<(
+        Query<(&FactoryForgeRecipeBtn, &mut UiButtonStyle)>,
+        Query<(&FactoryShipyardRecipeBtn, &mut UiButtonStyle)>,
+        Query<&mut UiButtonStyle, With<FactoryPauseButton>>,
+        Query<&mut UiButtonStyle, With<FactoryOutputModeButton>>,
+        Query<&mut UiButtonStyle, With<FactoryInspectorRepairButton>>,
+    )>,
 ) {
     if raid_msgs.read().next().is_some() {
         anim.raid_banner_timer = 6.0;
@@ -2212,7 +2667,7 @@ pub(super) fn update_factory_inspector_and_raid_banner_system(
     if anim.raid_banner_timer > 0.0 {
         anim.raid_banner_timer = (anim.raid_banner_timer - time.delta_secs()).max(0.0);
     }
-    if let Ok(mut bnode) = banner_q.single_mut() {
+    if let Ok(mut bnode) = nodes_q.p5().single_mut() {
         bnode.display = if anim.raid_banner_timer > 0.0 {
             Display::Flex
         } else {
@@ -2230,15 +2685,16 @@ pub(super) fn update_factory_inspector_and_raid_banner_system(
         None
     };
 
-    let Ok(mut card_node) = card_q.single_mut() else {
-        return;
-    };
     let Some((factory, hp, sh)) = selected_factory else {
-        card_node.display = Display::None;
+        if let Ok(mut card_node) = nodes_q.p0().single_mut() {
+            card_node.display = Display::None;
+        }
         return;
     };
 
-    card_node.display = Display::Flex;
+    if let Ok(mut card_node) = nodes_q.p0().single_mut() {
+        card_node.display = Display::Flex;
+    }
     let fstats = factory_stats(factory.kind);
 
     if let Ok(mut title) = text_q.p0().single_mut() {
@@ -2267,34 +2723,137 @@ pub(super) fn update_factory_inspector_and_raid_banner_system(
         }
     }
 
-    if let Ok(mut frow) = forge_row_q.single_mut() {
+    let eco = &empire_cache.economy;
+    let supply_cap = eco
+        .global_supply_cap
+        .max(domain::fleet::BASE_EMPIRE_SUPPLY_CAP);
+    let total_supply = eco
+        .total_fleet_ships
+        .saturating_add(reserve_state.pool.total());
+    let status_pill_label: Option<&'static str> = if factory.paused {
+        Some("PAUSED")
+    } else if factory.kind == FactoryKind::FleetShipyard && reserve_state.shipyards_globally_paused
+    {
+        Some("ALL SHIPYARDS PAUSED")
+    } else if factory.kind == FactoryKind::FleetShipyard && total_supply >= supply_cap {
+        Some("GLOBAL SUPPLY CAP REACHED")
+    } else {
+        None
+    };
+
+    if let Ok(mut pill_node) = nodes_q.p4().single_mut() {
+        pill_node.display = if status_pill_label.is_some() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+    if let Some(label) = status_pill_label
+        && let Ok(mut ptext) = text_q.p2().single_mut()
+        && ptext.0 != label
+    {
+        ptext.0 = label.to_string();
+    }
+
+    if let Ok(mut frow) = nodes_q.p1().single_mut() {
         frow.display = if factory.kind == FactoryKind::MunitionsForge {
             Display::Flex
         } else {
             Display::None
         };
     }
-    if let Ok(mut srow) = shipyard_row_q.single_mut() {
+    if let Ok(mut srow) = nodes_q.p2().single_mut() {
         srow.display = if factory.kind == FactoryKind::FleetShipyard {
             Display::Flex
         } else {
             Display::None
         };
     }
+    if let Ok(mut crow) = nodes_q.p3().single_mut() {
+        crow.display = if factory.kind == FactoryKind::FleetShipyard {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
 
-    for (btn, mut style) in &mut forge_btns_q {
+    if factory.kind == FactoryKind::FleetShipyard {
+        let pause_label = if factory.paused {
+            "[RESUME]"
+        } else {
+            "[PAUSE]"
+        };
+        if let Ok(mut t) = text_q.p3().single_mut()
+            && t.0 != pause_label
+        {
+            t.0 = pause_label.to_string();
+        }
+        let out_label = format!("[OUTPUT: {}]", factory.output_mode.short_label());
+        if let Ok(mut t) = text_q.p4().single_mut()
+            && t.0 != out_label
+        {
+            t.0 = out_label;
+        }
+        if let Ok(mut style) = btns_q.p2().single_mut() {
+            *style = if factory.paused {
+                UiButtonStyle::amber()
+            } else {
+                UiButtonStyle::subtle()
+            };
+        }
+        if let Ok(mut style) = btns_q.p3().single_mut() {
+            *style = UiButtonStyle::primary();
+        }
+    }
+
+    for (btn, mut style) in &mut btns_q.p0() {
         *style = if btn.0 == factory.forge_recipe {
             UiButtonStyle::active()
         } else {
             UiButtonStyle::subtle()
         };
     }
-    for (btn, mut style) in &mut shipyard_btns_q {
+    for (btn, mut style) in &mut btns_q.p1() {
         *style = if btn.0 == factory.shipyard_recipe {
             UiButtonStyle::emerald()
         } else {
             UiButtonStyle::subtle()
         };
+    }
+
+    let damaged = hp.current < hp.max - 1.0;
+    if let Ok(mut rnode) = nodes_q.p6().single_mut() {
+        rnode.display = if damaged {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+    if damaged {
+        let (r_credits, r_scrap) = calculate_structure_repair_cost(
+            hp.current,
+            hp.max,
+            fstats.credit_cost,
+            fstats.scrap_cost,
+        );
+        let affordable = progression.credits >= r_credits && progression.scrap >= r_scrap;
+        let label = format!(
+            "REPAIR ({} C + {} Scrap)",
+            format_credits_short(r_credits),
+            r_scrap
+        );
+        if let Ok(mut rtext) = text_q.p5().single_mut()
+            && rtext.0 != label
+        {
+            rtext.0 = label;
+        }
+        if let Ok(mut rstyle) = btns_q.p4().single_mut() {
+            *rstyle = if affordable {
+                UiButtonStyle::emerald()
+            } else {
+                UiButtonStyle::disabled()
+            };
+        }
     }
 }
 
@@ -2307,17 +2866,33 @@ pub(super) fn update_hub_inspector_system(
     hubs_q: Query<(&MiningHub, &Health, &Shield)>,
     bots_q: Query<(&MiningBot, &Health), Without<MiningHub>>,
     fleet_q: Query<(&FleetUnit, &Health), (Without<MiningHub>, Without<MiningBot>)>,
-    mut card_q: Query<&mut Node, (With<HubInspectorCard>, Without<HubInspectorAssignButton>)>,
+    mut card_q: Query<
+        &mut Node,
+        (
+            With<HubInspectorCard>,
+            Without<HubInspectorAssignButton>,
+            Without<HubInspectorRepairButton>,
+        ),
+    >,
     mut text_q: ParamSet<(
         Query<&mut Text, With<HubInspectorTitleText>>,
         Query<&mut Text, With<HubInspectorStatsText>>,
         Query<&mut Text, With<HubInspectorGarrisonText>>,
         Query<&mut Text, With<HubInspectorUpgradeText>>,
+        Query<&mut Text, With<HubInspectorRepairText>>,
     )>,
     mut btn_q: ParamSet<(
         Query<&mut UiButtonStyle, With<HubInspectorUpgradeButton>>,
         Query<(&mut UiButtonStyle, &mut Node), With<HubInspectorAssignButton>>,
         Query<&mut UiButtonStyle, With<HubInspectorRecallButton>>,
+        Query<
+            (&mut UiButtonStyle, &mut Node),
+            (
+                With<HubInspectorRepairButton>,
+                Without<HubInspectorCard>,
+                Without<HubInspectorAssignButton>,
+            ),
+        >,
     )>,
 ) {
     let selected_hub = if *control_mode == ControlMode::TacticalCommand {
@@ -2441,5 +3016,42 @@ pub(super) fn update_hub_inspector_system(
         } else {
             UiButtonStyle::disabled()
         };
+    }
+
+    let damaged = hp.current < hp.max - 1.0;
+    let (r_credits, r_scrap) = if damaged {
+        calculate_structure_repair_cost(
+            hp.current,
+            hp.max,
+            MINING_HUB_CREDIT_COST,
+            MINING_HUB_SCRAP_COST,
+        )
+    } else {
+        (0, 0)
+    };
+    if let Ok((mut rstyle, mut rnode)) = btn_q.p3().single_mut() {
+        rnode.display = if damaged {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        let affordable = progression.credits >= r_credits && progression.scrap >= r_scrap;
+        *rstyle = if affordable {
+            UiButtonStyle::emerald()
+        } else {
+            UiButtonStyle::disabled()
+        };
+    }
+    if damaged {
+        let label = format!(
+            "REPAIR ({} C + {} Scrap)",
+            format_credits_short(r_credits),
+            r_scrap
+        );
+        if let Ok(mut rtext) = text_q.p4().single_mut()
+            && rtext.0 != label
+        {
+            rtext.0 = label;
+        }
     }
 }

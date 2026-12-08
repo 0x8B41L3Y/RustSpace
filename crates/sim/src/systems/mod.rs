@@ -14,7 +14,10 @@ pub mod sectors;
 pub mod weapons;
 
 pub use ai::{alien_ai_system, alien_respawn_system, tick_status_effects_system};
-pub use combat::{alien_destruction_system, player_death_and_respawn_system};
+pub use combat::{
+    alien_destruction_system, entity_shield_and_fleet_repair_system,
+    player_death_and_respawn_system,
+};
 pub use defense::{
     defense_turret_destruction_system, defense_turret_system, defense_wave_director_system,
     process_defense_commands_system,
@@ -22,6 +25,7 @@ pub use defense::{
 pub use economy::process_economy_and_loadout_system;
 pub use fleet::{
     fleet_ai_system, fleet_destruction_system, fleet_transit_system, process_fleet_commands_system,
+    process_sector_sweep_commands_system, sector_sweep_reinforce_system,
 };
 pub use industry::{
     background_sector_production_system, collect_sector_outposts_for_save,
@@ -52,9 +56,9 @@ use domain::models::{AlienBehavior, AlienType, Faction};
 use domain::spawn::{generate_random_position, validate_spawn_position};
 
 use crate::components::{
-    AbilityCooldowns, AimState, Alien, AlienWander, AmbientShip, CarrierSpawner, Combatant,
-    DashState, DefenseTurret, FireCooldown, FleetUnit, Health, LastHitTime, MineLayerCooldown,
-    MiningBot, Player, Position2D, Shield, StatusEffects,
+    AbilityCooldowns, AimState, Alien, AlienWander, AmbientShip, CarrierSpawner, CombatDamageTimer,
+    Combatant, DashState, DefenseTurret, FireCooldown, FleetUnit, Health, LastHitTime,
+    MineLayerCooldown, MiningBot, Player, Position2D, Shield, StatusEffects,
 };
 use crate::resources::{
     ActiveSector, FleetCommandState, NextAlienId, PlayerLoadout, SectorRegistry, SimPaused, SimRng,
@@ -201,6 +205,7 @@ pub(super) fn spawn_alien_entity(
             current: stats.shield,
             max: stats.shield,
         },
+        CombatDamageTimer::default(),
         FireCooldown(rng.next_f32() * 2.0),
         StatusEffects::default(),
         AlienWander {

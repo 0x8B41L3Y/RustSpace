@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::fleet::{EmpireReservePool, SectorSweepOrder, calculate_global_supply_cap};
 use crate::industry::{
     ALL_FORGE_RECIPES, AsteroidGrade, FactoryKind, ForgeRecipe, ShipyardRecipe, factory_stats,
     hub_ore_per_second,
@@ -60,6 +61,30 @@ pub struct OutpostSnapshot {
     pub defense_rating: DefenseRating,
     pub under_attack: bool,
     pub active_raiders: usize,
+    #[serde(default)]
+    pub repair_credits: u32,
+    #[serde(default)]
+    pub repair_scrap: u32,
+}
+
+/// Live strategic snapshot of an autonomous Sector Sweep operation in an open sector.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SectorSweepSnapshot {
+    pub sector: SectorId,
+    pub order: SectorSweepOrder,
+    pub live_vanguards: u32,
+    pub live_aegis: u32,
+    pub live_frigates: u32,
+}
+
+impl SectorSweepSnapshot {
+    /// Total live ships currently participating in this sector's sweep operation.
+    #[must_use]
+    pub const fn live_total(&self) -> u32 {
+        self.live_vanguards
+            .saturating_add(self.live_aegis)
+            .saturating_add(self.live_frigates)
+    }
 }
 
 /// Empire-wide industrial production, consumption, bottleneck, and asset summary.
@@ -78,6 +103,10 @@ pub struct EconomyTelemetry {
     pub total_factories: usize,
     pub total_fleet_ships: usize,
     pub ships_in_transit: usize,
+    pub reserve_pool: EmpireReservePool,
+    pub total_empire_ships: usize,
+    pub global_supply_cap: usize,
+    pub shipyards_globally_paused: bool,
 }
 
 /// Lightweight input record for a single live or off-screen Mining Hub.
@@ -220,6 +249,7 @@ pub fn calculate_offscreen_raid_step(
 
 /// Aggregates empire-wide production, consumption, bottleneck status, and asset totals across
 /// all active and off-screen sectors.
+#[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn calculate_economy_telemetry(
     hubs: &[EconomyHubInput],
@@ -227,6 +257,9 @@ pub fn calculate_economy_telemetry(
     total_turrets: usize,
     total_fleet_ships: usize,
     ships_in_transit: usize,
+    reserve_pool: EmpireReservePool,
+    conquered_strongholds: usize,
+    shipyards_globally_paused: bool,
 ) -> EconomyTelemetry {
     let mut ore_produced_per_min = 0.0_f32;
     for hub in hubs {
@@ -280,6 +313,9 @@ pub fn calculate_economy_telemetry(
     let net_ore_per_min = ore_produced_per_min - ore_consumed_per_min;
     let has_ore_bottleneck = ore_consumed_per_min > ore_produced_per_min + 0.1;
 
+    let total_empire_ships = total_fleet_ships.saturating_add(reserve_pool.total());
+    let global_supply_cap = calculate_global_supply_cap(hubs.len(), conquered_strongholds);
+
     EconomyTelemetry {
         ore_produced_per_min,
         ore_consumed_per_min,
@@ -294,6 +330,10 @@ pub fn calculate_economy_telemetry(
         total_factories: factories.len(),
         total_fleet_ships,
         ships_in_transit,
+        reserve_pool,
+        total_empire_ships,
+        global_supply_cap,
+        shipyards_globally_paused,
     }
 }
 
@@ -397,7 +437,16 @@ mod tests {
             },
         ];
 
-        let tele = calculate_economy_telemetry(&hubs, &factories, 2, 12, 4);
+        let tele = calculate_economy_telemetry(
+            &hubs,
+            &factories,
+            2,
+            12,
+            4,
+            EmpireReservePool::default(),
+            0,
+            false,
+        );
         assert!(tele.has_ore_bottleneck);
         assert!(tele.net_ore_per_min < 0.0);
         assert!(tele.credits_per_min > 0.0);
@@ -407,6 +456,8 @@ mod tests {
         assert_eq!(tele.total_factories, 3);
         assert_eq!(tele.total_fleet_ships, 12);
         assert_eq!(tele.ships_in_transit, 4);
+        assert_eq!(tele.total_empire_ships, 12);
+        assert_eq!(tele.global_supply_cap, 55);
 
         // With 1 Tier-3 Pristine hub + 1 MunitionsForge + 1 Shipyard -> positive net Ore, no bottleneck
         let rich_hubs = [EconomyHubInput {
@@ -427,11 +478,29 @@ mod tests {
                 has_power: true,
             },
         ];
-        let tele_ok = calculate_economy_telemetry(&rich_hubs, &balanced_factories, 4, 20, 0);
+        let reserve = EmpireReservePool {
+            vanguards: 5,
+            aegis_drones: 2,
+            frigates: 1,
+        };
+        let tele_ok = calculate_economy_telemetry(
+            &rich_hubs,
+            &balanced_factories,
+            4,
+            20,
+            0,
+            reserve,
+            0,
+            true,
+        );
         assert!(!tele_ok.has_ore_bottleneck);
         assert!(tele_ok.net_ore_per_min > 0.0);
         assert_eq!(tele_ok.active_shipyards, 1);
         assert_eq!(tele_ok.ammo_per_min.len(), 1);
         assert_eq!(tele_ok.ammo_per_min[0].0, ForgeRecipe::AcidX3);
+        assert_eq!(tele_ok.reserve_pool, reserve);
+        assert_eq!(tele_ok.total_empire_ships, 28);
+        assert_eq!(tele_ok.global_supply_cap, 55);
+        assert!(tele_ok.shipyards_globally_paused);
     }
 }

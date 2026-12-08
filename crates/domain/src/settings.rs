@@ -2,10 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const UI_SCALE_MIN: f32 = 0.75;
-pub const UI_SCALE_MAX: f32 = 2.0;
+pub const UI_SCALE_MIN: f32 = 0.80;
+pub const UI_SCALE_MAX: f32 = 1.50;
+pub const UI_SCALE_STEP: f32 = 0.10;
 pub const UI_SCALE_DEFAULT: f32 = 1.0;
-pub const UI_SCALE_PRESETS: [f32; 6] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+pub const UI_SCALE_PRESETS: [f32; 8] = [0.80, 0.90, 1.0, 1.10, 1.20, 1.30, 1.40, 1.50];
 
 pub const CAMERA_ZOOM_MIN: f32 = 0.65;
 pub const CAMERA_ZOOM_MAX: f32 = 1.6;
@@ -173,7 +174,8 @@ impl DisplaySettings {
     #[must_use]
     pub fn sanitized(self) -> Self {
         let ui_scale = if self.ui_scale.is_finite() {
-            self.ui_scale.clamp(UI_SCALE_MIN, UI_SCALE_MAX)
+            let clamped = self.ui_scale.clamp(UI_SCALE_MIN, UI_SCALE_MAX);
+            ((clamped * 10.0).round() / 10.0).clamp(UI_SCALE_MIN, UI_SCALE_MAX)
         } else {
             UI_SCALE_DEFAULT
         };
@@ -347,5 +349,36 @@ mod tests {
         assert_eq!(BloomPreset::Subtle.intensity(), Some(0.08));
         assert_eq!(BloomPreset::Normal.intensity(), Some(0.15));
         assert_eq!(BloomPreset::High.intensity(), Some(0.28));
+    }
+
+    #[test]
+    fn ui_scale_sanitized_clamps_and_snaps_to_10_percent_steps() {
+        let low = DisplaySettings {
+            ui_scale: 0.75,
+            ..DisplaySettings::default()
+        }
+        .sanitized();
+        assert!((low.ui_scale - 0.80).abs() < 1e-5);
+
+        let high = DisplaySettings {
+            ui_scale: 1.75,
+            ..DisplaySettings::default()
+        }
+        .sanitized();
+        assert!((high.ui_scale - 1.50).abs() < 1e-5);
+
+        let snapped_down = DisplaySettings {
+            ui_scale: 1.14,
+            ..DisplaySettings::default()
+        }
+        .sanitized();
+        assert!((snapped_down.ui_scale - 1.10).abs() < 1e-5);
+
+        let snapped_up = DisplaySettings {
+            ui_scale: 1.26,
+            ..DisplaySettings::default()
+        }
+        .sanitized();
+        assert!((snapped_up.ui_scale - 1.30).abs() < 1e-5);
     }
 }

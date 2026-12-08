@@ -14,9 +14,11 @@ use domain::config::{
     ROCKET_TURN_RATE_RAD_PER_SEC, SHOOTING_RANGE, WORLD_BOUNDS, default_ammo_capacity,
     default_ammo_quantity,
 };
-use domain::empire::{EconomyTelemetry, OutpostSnapshot};
+use domain::empire::{EconomyTelemetry, OutpostSnapshot, SectorSweepSnapshot};
 use domain::equipment::{calculate_equipment_bonuses, can_equip_item};
-use domain::fleet::{SavedGarrisonUnit, TransitSquad, hull_command_capacity};
+use domain::fleet::{
+    EmpireReservePool, SavedGarrisonUnit, SectorSweepOrder, TransitSquad, hull_command_capacity,
+};
 use domain::industry::{SavedSectorRaidState, SavedSectorState, SavedSectorStructure};
 use domain::models::{
     AlienType, AmmoPackKind, CalculatedStats, InventoryItem, LaserAmmoType, Position, Rect,
@@ -27,6 +29,7 @@ use domain::progression::{
     calculate_effective_ammo_capacities, calculate_hull_and_perk_stats, calculate_tractor_params,
     ship_hull_def,
 };
+use domain::save::SavedFleetUnit;
 use domain::sector::SectorId;
 use domain::spatial::SpatialGrid;
 
@@ -640,12 +643,16 @@ pub struct DefenseWaveState {
     pub highest_wave_cleared: u32,
 }
 
-/// Persistent per-sector outpost structures, stationed garrison units, and last simulated timestamp.
+/// Persistent per-sector outpost structures, stationed garrison units, sweep ops, and last simulated timestamp.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct PersistentSectorData {
     pub structures: Vec<SavedSectorStructure>,
     pub last_sim_elapsed_secs: f32,
     pub garrison_units: Vec<SavedGarrisonUnit>,
+    pub sweep_order: SectorSweepOrder,
+    pub sweep_units: Vec<SavedFleetUnit>,
+    pub reinforce_cooldown_secs: f32,
+    pub low_reserve_alert_cooldown: f32,
 }
 
 /// Persistent registry of player-built structures across all open sectors (`FrontierBay`, `AmberBelt`, `CrimsonRift`).
@@ -658,6 +665,7 @@ pub struct SectorRegistry {
     pub offscreen_factory_progress: HashMap<u64, f32>,
     pub sim_elapsed_secs: f32,
     pub background_prod_accumulator: f32,
+    pub sweep_reinforce_accumulator: f32,
     pub next_structure_id: u64,
 }
 
@@ -682,7 +690,12 @@ impl SectorRegistry {
         let mut states: Vec<SavedSectorState> = self
             .sectors
             .iter()
-            .filter(|(_, data)| !data.structures.is_empty() || !data.garrison_units.is_empty())
+            .filter(|(_, data)| {
+                !data.structures.is_empty()
+                    || !data.garrison_units.is_empty()
+                    || !data.sweep_units.is_empty()
+                    || data.sweep_order.enabled
+            })
             .map(|(&sector, data)| {
                 let mut structures = data.structures.clone();
                 structures.sort_by_key(|s| s.structure_id);
@@ -691,6 +704,8 @@ impl SectorRegistry {
                     structures,
                     last_sim_elapsed_secs: data.last_sim_elapsed_secs,
                     garrison_units: data.garrison_units.clone(),
+                    sweep_order: data.sweep_order,
+                    sweep_units: data.sweep_units.clone(),
                 }
             })
             .collect();
@@ -715,12 +730,17 @@ impl SectorRegistry {
                     structures: state.structures,
                     last_sim_elapsed_secs: state.last_sim_elapsed_secs,
                     garrison_units: state.garrison_units,
+                    sweep_order: state.sweep_order,
+                    sweep_units: state.sweep_units,
+                    reinforce_cooldown_secs: 0.0,
+                    low_reserve_alert_cooldown: 0.0,
                 },
             );
         }
         self.next_structure_id = max_id;
         self.sim_elapsed_secs = max_elapsed;
         self.offscreen_factory_progress.clear();
+        self.sweep_reinforce_accumulator = 0.0;
     }
 }
 
@@ -731,6 +751,15 @@ pub struct FleetTransitRegistry {
     #[reflect(ignore)]
     pub squads: Vec<TransitSquad>,
     pub next_transit_id: u64,
+}
+
+/// Off-map docked empire ship reserves and global shipyard pause toggle.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq, Reflect)]
+#[reflect(Resource)]
+pub struct EmpireReserveState {
+    #[reflect(ignore)]
+    pub pool: EmpireReservePool,
+    pub shipyards_globally_paused: bool,
 }
 
 impl FleetTransitRegistry {
@@ -819,7 +848,7 @@ impl SectorRaidState {
     }
 }
 
-/// Cached empire-wide strategic overview of all outposts and industrial economy rates.
+/// Cached empire-wide strategic overview of all outposts, sector sweep operations, and economy rates.
 #[derive(Resource, Debug, Default, Clone, Reflect)]
 #[reflect(Resource)]
 pub struct EmpireOverviewCache {
@@ -827,6 +856,8 @@ pub struct EmpireOverviewCache {
     pub outposts: Vec<OutpostSnapshot>,
     #[reflect(ignore)]
     pub economy: EconomyTelemetry,
+    #[reflect(ignore)]
+    pub sweep_snapshots: Vec<SectorSweepSnapshot>,
     pub refresh_timer: f32,
 }
 

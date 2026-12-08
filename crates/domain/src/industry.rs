@@ -6,9 +6,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::defense::{TURRET_MIN_SPACING, TURRET_SELL_REFUND_RATIO, TurretKind, turret_stats};
-use crate::fleet::{FleetUnitKind, SavedGarrisonUnit};
+use crate::fleet::{FleetUnitKind, SavedGarrisonUnit, SectorSweepOrder};
 use crate::math::distance;
 use crate::models::{AlienType, AmmoPackKind, Position};
+use crate::save::SavedFleetUnit;
 use crate::sector::{SectorId, sector_definition};
 
 /// Mining Hub construction cost, combat pools, and operational radii.
@@ -94,6 +95,33 @@ impl ForgeRecipe {
             Self::ArcX4 => 60,
             Self::SabX5 => 75,
             Self::HomingRockets => 8,
+        }
+    }
+}
+
+/// Output routing mode for [`FactoryKind::FleetShipyard`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ShipyardOutputMode {
+    /// Newly constructed ships dock directly into the off-map Empire Reserve Pool (zero map clutter).
+    #[default]
+    Reserve,
+    /// Newly constructed ships spawn immediately into the parent hub's local garrison (up to `MAX_SECTOR_FLEET_UNITS`).
+    LocalGarrison,
+}
+
+impl ShipyardOutputMode {
+    /// Returns `true` if `self` is the default (`Reserve`) mode.
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Reserve)
+    }
+
+    /// Short uppercase label for UI toggle pills.
+    #[must_use]
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Reserve => "RESERVE",
+            Self::LocalGarrison => "GARRISON",
         }
     }
 }
@@ -832,6 +860,29 @@ pub fn structure_sell_refund_full(kind: StructureKind) -> (u32, u32, u32) {
     )
 }
 
+/// Computes `(credits, scrap)` repair cost for a damaged structure based on missing HP ratio.
+///
+/// - Returns `(0, 0)` if `current_hp >= max_hp - 0.5`.
+/// - Otherwise charges `missing_ratio * 0.35` of `(base_credits, base_scrap)` rounded up,
+///   with a minimum of `100 Credits` when damaged.
+#[must_use]
+pub fn calculate_structure_repair_cost(
+    current_hp: f32,
+    max_hp: f32,
+    base_credits: u32,
+    base_scrap: u32,
+) -> (u32, u32) {
+    if !current_hp.is_finite() || !max_hp.is_finite() || max_hp <= 0.0 || current_hp >= max_hp - 0.5
+    {
+        return (0, 0);
+    }
+    let missing_ratio = ((max_hp - current_hp.max(0.0)) / max_hp).clamp(0.0, 1.0);
+    let factor = missing_ratio * 0.35;
+    let credits = (((base_credits as f32) * factor).ceil() as u32).max(100);
+    let scrap = ((base_scrap as f32) * factor).ceil() as u32;
+    (credits, scrap)
+}
+
 /// Returns `true` if `sector` supports persistent player outposts (`MiningHub` + turrets).
 #[must_use]
 pub const fn sector_supports_outposts(sector: SectorId) -> bool {
@@ -949,6 +1000,10 @@ fn default_structure_tier() -> u8 {
     1
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 /// Persistent snapshot of a single player-built open-sector structure (`MiningHub`, `Turret`, or `Factory`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedSectorStructure {
@@ -965,9 +1020,13 @@ pub struct SavedSectorStructure {
     pub forge_recipe: ForgeRecipe,
     #[serde(default)]
     pub shipyard_recipe: ShipyardRecipe,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub paused: bool,
+    #[serde(default, skip_serializing_if = "ShipyardOutputMode::is_default")]
+    pub output_mode: ShipyardOutputMode,
 }
 
-/// Persistent snapshot of all player-built structures and stationed garrison units in a single open sector.
+/// Persistent snapshot of all player-built structures, stationed garrison units, and active sweep ops in a single open sector.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedSectorState {
     pub sector: SectorId,
@@ -976,6 +1035,10 @@ pub struct SavedSectorState {
     pub last_sim_elapsed_secs: f32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub garrison_units: Vec<SavedGarrisonUnit>,
+    #[serde(default, skip_serializing_if = "SectorSweepOrder::is_default_inactive")]
+    pub sweep_order: SectorSweepOrder,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sweep_units: Vec<SavedFleetUnit>,
 }
 
 #[cfg(test)]
@@ -1368,5 +1431,36 @@ mod tests {
         let cr_raid = calculate_raid_plan(SectorId::CrimsonRift, 4, 2);
         assert!(cr_raid.enemies.contains(&AlienType::AegisWeaver));
         assert!(cr_raid.enemies.contains(&AlienType::Juggernaut));
+    }
+
+    #[test]
+    fn structure_repair_cost_handles_undamaged_minimum_and_proportional_damage() {
+        // Undamaged or within 0.5 tolerance -> free
+        assert_eq!(
+            calculate_structure_repair_cost(14_000.0, 14_000.0, 12_000, 30),
+            (0, 0)
+        );
+        assert_eq!(
+            calculate_structure_repair_cost(13_999.6, 14_000.0, 12_000, 30),
+            (0, 0)
+        );
+
+        // Tiny damage hits minimum 100 Credits floor
+        let (min_c, min_s) = calculate_structure_repair_cost(13_990.0, 14_000.0, 12_000, 30);
+        assert_eq!(min_c, 100);
+        assert_eq!(min_s, 1);
+
+        // 50% damage -> 0.5 * 0.35 = 17.5% of build cost, rounded up
+        // 12_000 * 0.175 = 2_100, 30 * 0.175 = 5.25 -> 6
+        assert_eq!(
+            calculate_structure_repair_cost(7_000.0, 14_000.0, 12_000, 30),
+            (2_100, 6)
+        );
+
+        // 100% missing (0 HP) -> 35% of build cost
+        assert_eq!(
+            calculate_structure_repair_cost(0.0, 10_000.0, 10_000, 40),
+            (3_500, 14)
+        );
     }
 }

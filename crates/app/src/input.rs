@@ -13,10 +13,10 @@ use domain::industry::{StructureKind, sector_supports_outposts};
 use domain::models::{Faction, LaserAmmoType, WeaponArchetype};
 use domain::sector::SectorId;
 use sim::{
-    ActiveSector, AssignFleetToGarrisonMessage, Combatant, FleetOrderCommand, FleetStance,
-    FleetUnit, FleetUnitDestroyedMessage, Health, IssueFleetOrderMessage, MiningHub,
-    OutpostFactory, PlaceOutpostStructureMessage, PlaceTurretMessage, Player, PlayerInput,
-    Position2D, SetFleetStanceMessage, from_bevy_vec2,
+    ActiveSector, AssignFleetToGarrisonMessage, AssignUnitsToSweepMessage, Combatant,
+    FleetOrderCommand, FleetStance, FleetUnit, FleetUnitDestroyedMessage, Health,
+    IssueFleetOrderMessage, MiningHub, OutpostFactory, PlaceOutpostStructureMessage,
+    PlaceTurretMessage, Player, PlayerInput, Position2D, SetFleetStanceMessage, from_bevy_vec2,
 };
 
 use crate::audio::UiSoundEvent;
@@ -261,6 +261,7 @@ pub struct RtsInputMessages<'w, 's> {
     order_msgs: MessageWriter<'w, IssueFleetOrderMessage>,
     stance_msgs: MessageWriter<'w, SetFleetStanceMessage>,
     assign_garrison_msgs: MessageWriter<'w, AssignFleetToGarrisonMessage>,
+    assign_sweep_msgs: MessageWriter<'w, AssignUnitsToSweepMessage>,
     place_turret_msgs: MessageWriter<'w, PlaceTurretMessage>,
     place_outpost_msgs: MessageWriter<'w, PlaceOutpostStructureMessage>,
     toasts: MessageWriter<'w, UiToastMessage>,
@@ -507,6 +508,20 @@ pub fn tactical_rts_input_system(
             unit_ids: selection.selected_unit_ids.clone(),
             order_kind: FleetOrderCommand::EscortFlagship,
         });
+    }
+    if keys.just_pressed(KeyCode::KeyQ) && !selection.selected_unit_ids.is_empty() {
+        selection.attack_move_armed = false;
+        let count = selection.selected_unit_ids.len();
+        msgs.assign_sweep_msgs.write(AssignUnitsToSweepMessage {
+            unit_ids: selection.selected_unit_ids.clone(),
+            auto_reinforce: true,
+        });
+        let noun = if count == 1 { "ship" } else { "ships" };
+        msgs.toasts.write(UiToastMessage {
+            kind: ToastKind::Success,
+            text: format!("Assigned {count} {noun} to Sector Sweep (Auto-Reinforce ON)"),
+        });
+        msgs.ui_sound.write(UiSoundEvent::Success);
     }
     if keys.just_pressed(KeyCode::KeyZ) {
         msgs.stance_msgs.write(SetFleetStanceMessage {

@@ -11,9 +11,10 @@ use domain::industry::{StructureKind, sector_asteroid_nodes};
 use domain::save::{decode_and_validate_save, encode_save};
 use domain::sector::SectorId;
 use sim::{
-    ActiveSector, AsteroidNode, DefenseTurret, Health, JumpGate, LoadSaveDataMessage, MiningHub,
-    PlaceOutpostStructureMessage, Player, PlayerInput, PlayerProgression, Position2D,
-    ResetProgressMessage, SIM_FIXED_HZ, Shield, SimPlugin, extract_save_data_from_world,
+    ActiveSector, AsteroidNode, CombatDamageTimer, DefenseTurret, Health, JumpGate,
+    LoadSaveDataMessage, MiningHub, PlaceOutpostStructureMessage, Player, PlayerInput,
+    PlayerProgression, Position2D, ResetProgressMessage, SIM_FIXED_HZ, Shield, SimPlugin,
+    extract_save_data_from_world,
 };
 
 fn build_headless_sim_app(shuffle_seed: u64) -> App {
@@ -109,22 +110,25 @@ fn test_mining_hub_and_turret_persist_across_jump_gate_warps() {
     {
         let mut hq = app
             .world_mut()
-            .query_filtered::<(&mut Health, &mut Shield), With<MiningHub>>();
-        let (mut hp, mut sh) = hq
+            .query_filtered::<(&mut Health, &mut Shield, &mut CombatDamageTimer), With<MiningHub>>(
+            );
+        let (mut hp, mut sh, mut timer) = hq
             .single_mut(app.world_mut())
             .expect("MiningHub must exist");
         hp.current = expected_hub_hp;
         sh.current = expected_hub_shield;
+        timer.secs_since_damage = 0.0;
     }
     {
         let mut tq = app
             .world_mut()
-            .query_filtered::<(&mut Health, &mut Shield), With<DefenseTurret>>();
-        let (mut hp, mut sh) = tq
+            .query_filtered::<(&mut Health, &mut Shield, &mut CombatDamageTimer), With<DefenseTurret>>();
+        let (mut hp, mut sh, mut timer) = tq
             .single_mut(app.world_mut())
             .expect("FlakBattery must exist");
         hp.current = expected_turret_hp;
         sh.current = expected_turret_shield;
+        timer.secs_since_damage = 0.0;
     }
 
     // Warp AmberBelt -> FrontierBay
@@ -151,7 +155,9 @@ fn test_mining_hub_and_turret_persist_across_jump_gate_warps() {
             .expect("MiningHub must be restored in AmberBelt");
         assert!(pos.0.distance(hub_pos) < 0.01);
         assert!((hp.current - expected_hub_hp).abs() < 0.01);
-        assert!((sh.current - expected_hub_shield).abs() < 0.01);
+        assert!(
+            sh.current >= expected_hub_shield - 0.01 && sh.current <= expected_hub_shield + 40.0
+        );
     }
     {
         let mut tq = app
@@ -164,7 +170,10 @@ fn test_mining_hub_and_turret_persist_across_jump_gate_warps() {
         assert!(turret.structure_id > 0);
         assert!(pos.0.distance(turret_pos) < 0.01);
         assert!((hp.current - expected_turret_hp).abs() < 0.01);
-        assert!((sh.current - expected_turret_shield).abs() < 0.01);
+        assert!(
+            sh.current >= expected_turret_shield - 0.01
+                && sh.current <= expected_turret_shield + 40.0
+        );
     }
 }
 

@@ -11,43 +11,49 @@ use domain::combat::{distribute_damage, is_destroyed};
 use domain::config::SHIELD_DAMAGE_RATIO;
 use domain::defense::{TurretKind, turret_stats};
 use domain::empire::{
-    AlertSeverity, EconomyFactoryInput, EconomyHubInput, OutpostSnapshot, calculate_defender_power,
-    calculate_economy_telemetry, calculate_offscreen_raid_step, calculate_outpost_defense_rating,
-    calculate_raider_squad_power,
+    AlertSeverity, EconomyFactoryInput, EconomyHubInput, OutpostSnapshot, SectorSweepSnapshot,
+    calculate_defender_power, calculate_economy_telemetry, calculate_offscreen_raid_step,
+    calculate_outpost_defense_rating, calculate_raider_squad_power,
 };
 use domain::fleet::{
     FleetAssignment, FleetUnitKind, MAX_SECTOR_FLEET_UNITS, SavedGarrisonUnit,
-    calculate_garrison_patrol_position, fleet_unit_stats,
+    calculate_garrison_patrol_position, calculate_global_supply_cap, fleet_unit_stats,
 };
 use domain::industry::{
     AsteroidGrade, FactoryKind, ForgeRecipe, MAX_MINING_HUB_TIER, MINING_BOT_ASTEROID_RIM_PADDING,
     MINING_BOT_DEPOSIT_RADIUS, MINING_BOT_HIT_RADIUS, MINING_BOT_MAX_HP, MINING_BOT_MAX_SHIELD,
     MINING_BOT_REBUILD_DELAY_SECS, MINING_BOT_SPEED_PER_60HZ, MINING_HUB_HIT_RADIUS,
     MINING_HUB_TETHER_RADIUS, MINING_HUB_TURRET_PERIMETER_RADIUS, SavedSectorState,
-    SavedSectorStructure, ShipyardRecipe, StructureKind, best_asteroid_grade_near,
-    calculate_offscreen_ore_yield, calculate_raid_plan, can_place_outpost_structure, factory_stats,
-    hub_bot_cap, mining_duration_secs, mining_hub_tier_stats, mining_hub_upgrade_cost,
-    mining_trip_ore_yield, sector_asteroid_nodes, sector_is_contested_for_raids,
-    sector_raid_threat_rate, sector_supports_outposts, structure_sell_refund_full, structure_stats,
+    SavedSectorStructure, ShipyardOutputMode, ShipyardRecipe, StructureKind,
+    best_asteroid_grade_near, calculate_offscreen_ore_yield, calculate_raid_plan,
+    calculate_structure_repair_cost, can_place_outpost_structure, factory_stats, hub_bot_cap,
+    mining_duration_secs, mining_hub_tier_stats, mining_hub_upgrade_cost, mining_trip_ore_yield,
+    sector_asteroid_nodes, sector_is_contested_for_raids, sector_raid_threat_rate,
+    sector_supports_outposts, structure_sell_refund_full, structure_stats,
 };
 use domain::models::{Faction, LaserAmmoType, Position};
 use domain::movement::clamp_to_world_bounds;
+use domain::repair::calculate_out_of_combat_regen;
+use domain::save::SavedFleetUnit;
 use domain::sector::{SectorId, sector_definition};
 
 use crate::components::{
-    Alien, AsteroidNode, Combatant, DefenseTurret, FireCooldown, FleetOrder, FleetUnit, Health,
-    MiningBot, MiningBotState, MiningHub, OutpostFactory, Position2D, RaiderTarget, Shield,
+    Alien, AsteroidNode, CombatDamageTimer, Combatant, DefenseTurret, FireCooldown, FleetOrder,
+    FleetUnit, Health, MiningBot, MiningBotState, MiningHub, OutpostFactory, Position2D,
+    RaiderTarget, Shield,
 };
 use crate::messages::{
-    EmpireAlertMessage, FactoryCycleCompletedMessage, OreDepositedMessage,
-    OutpostRaidStartedMessage, OutpostStructureDestroyedMessage, OutpostStructurePlacedMessage,
-    PlaceOutpostStructureMessage, SellOutpostStructureMessage, SetFactoryRecipeMessage,
-    UpgradeMiningHubMessage,
+    DeployFromReserveMessage, EmpireAlertMessage, FactoryCycleCompletedMessage,
+    OreDepositedMessage, OutpostRaidStartedMessage, OutpostStructureDestroyedMessage,
+    OutpostStructurePlacedMessage, PlaceOutpostStructureMessage, RecallToReserveMessage,
+    RepairOutpostAllMessage, RepairStructureMessage, SellOutpostStructureMessage,
+    SetFactoryPausedMessage, SetFactoryRecipeMessage, SetGlobalShipyardPauseMessage,
+    SetShipyardOutputModeMessage, UpgradeMiningHubMessage,
 };
 use crate::resources::{
-    ActiveOffscreenRaid, ActiveSector, AmmoStock, EmpireOverviewCache, FleetCommandState,
-    FleetTransitRegistry, NextAlienId, PersistentSectorData, PlayerProgression, SectorRaidState,
-    SectorRegistry, SimRng, WorldConfig,
+    ActiveOffscreenRaid, ActiveSector, AmmoStock, EmpireOverviewCache, EmpireReserveState,
+    FleetCommandState, FleetTransitRegistry, NextAlienId, PersistentSectorData, PlayerProgression,
+    SectorRaidState, SectorRegistry, SimRng, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -156,6 +162,7 @@ pub(super) fn spawn_mining_hub(
             current: shield,
             max: tier_stats.max_shield,
         },
+        CombatDamageTimer::default(),
     ));
 
     for slot in 0..tier_stats.bot_cap {
@@ -200,6 +207,7 @@ pub(super) fn spawn_outpost_turret(
             current: shield,
             max: stats.shield,
         },
+        CombatDamageTimer::default(),
         FireCooldown(0.0),
     ));
 }
@@ -214,6 +222,8 @@ pub(super) fn spawn_outpost_factory(
     pos: Vec2,
     forge_recipe: ForgeRecipe,
     shipyard_recipe: ShipyardRecipe,
+    paused: bool,
+    output_mode: ShipyardOutputMode,
     hp_override: Option<f32>,
     shield_override: Option<f32>,
 ) {
@@ -231,6 +241,8 @@ pub(super) fn spawn_outpost_factory(
             cycle_progress: 0.0,
             forge_recipe,
             shipyard_recipe,
+            paused,
+            output_mode,
         },
         Combatant {
             faction: Faction::Player,
@@ -247,6 +259,7 @@ pub(super) fn spawn_outpost_factory(
             current: shield,
             max: stats.shield,
         },
+        CombatDamageTimer::default(),
     ));
 }
 
@@ -300,6 +313,8 @@ pub(super) fn restore_sector_outposts(
                     pos,
                     st.forge_recipe,
                     st.shipyard_recipe,
+                    st.paused,
+                    st.output_mode,
                     Some(st.hp),
                     Some(st.shield),
                 );
@@ -307,12 +322,14 @@ pub(super) fn restore_sector_outposts(
         }
     }
 
+    let mut restored_units = 0usize;
+    let bounds = sector_definition(sector_id).world_bounds;
+    let fallback_center = Vec2::new(
+        (bounds.min_x + bounds.max_x) * 0.5,
+        (bounds.min_y + bounds.max_y) * 0.5,
+    );
+
     if !data.garrison_units.is_empty() {
-        let bounds = sector_definition(sector_id).world_bounds;
-        let fallback_center = Vec2::new(
-            (bounds.min_x + bounds.max_x) * 0.5,
-            (bounds.min_y + bounds.max_y) * 0.5,
-        );
         let total = data.garrison_units.len().clamp(1, MAX_SECTOR_FLEET_UNITS);
         for (idx, u) in data
             .garrison_units
@@ -343,6 +360,45 @@ pub(super) fn restore_sector_outposts(
                     sector: sector_id,
                     hub_id: u.hub_id,
                 },
+                Some(u.hp),
+                Some(u.shield),
+            );
+            restored_units += 1;
+        }
+    }
+
+    if !data.sweep_units.is_empty() && restored_units < MAX_SECTOR_FLEET_UNITS {
+        let remaining_cap = MAX_SECTOR_FLEET_UNITS.saturating_sub(restored_units);
+        let staging_anchor = hub_positions
+            .values()
+            .next()
+            .copied()
+            .or_else(|| {
+                sector_definition(sector_id)
+                    .jump_gates
+                    .first()
+                    .map(|g| to_bevy_vec2(g.position))
+            })
+            .unwrap_or(fallback_center);
+        let total = data.sweep_units.len().clamp(1, remaining_cap);
+        for (idx, u) in data.sweep_units.iter().take(remaining_cap).enumerate() {
+            if u.hp <= 0.0 {
+                continue;
+            }
+            let angle = (idx as f32 / total as f32) * TAU;
+            let radius = 160.0 + ((idx % 5) as f32) * 26.0;
+            let raw_pos =
+                calculate_garrison_patrol_position(from_bevy_vec2(staging_anchor), angle, radius);
+            let clamped = to_bevy_vec2(clamp_to_world_bounds(raw_pos, bounds));
+            spawn_fleet_unit(
+                commands,
+                fleet_state,
+                u.kind,
+                clamped,
+                angle,
+                idx,
+                FleetOrder::EscortFlagship,
+                FleetAssignment::SectorSweep { sector: sector_id },
                 Some(u.hp),
                 Some(u.shield),
             );
@@ -377,6 +433,8 @@ pub(super) fn snapshot_active_sector_outposts<'a>(
                 parent_hub_id: 0,
                 forge_recipe: ForgeRecipe::default(),
                 shipyard_recipe: ShipyardRecipe::default(),
+                paused: false,
+                output_mode: ShipyardOutputMode::default(),
             });
         }
     }
@@ -392,6 +450,8 @@ pub(super) fn snapshot_active_sector_outposts<'a>(
                 parent_hub_id: 0,
                 forge_recipe: ForgeRecipe::default(),
                 shipyard_recipe: ShipyardRecipe::default(),
+                paused: false,
+                output_mode: ShipyardOutputMode::default(),
             });
         }
     }
@@ -407,34 +467,67 @@ pub(super) fn snapshot_active_sector_outposts<'a>(
                 parent_hub_id: factory.parent_hub_id,
                 forge_recipe: factory.forge_recipe,
                 shipyard_recipe: factory.shipyard_recipe,
+                paused: factory.paused,
+                output_mode: factory.output_mode,
             });
         }
     }
     structures.sort_by_key(|s| s.structure_id);
 
     let mut garrison_items: Vec<(u64, SavedGarrisonUnit)> = Vec::new();
+    let mut sweep_items: Vec<(u64, SavedFleetUnit)> = Vec::new();
     for (unit, hp, sh) in fleet_units {
         if is_destroyed(hp.current) {
             continue;
         }
-        if let FleetAssignment::Garrison { hub_id, .. } = unit.assignment {
-            garrison_items.push((
-                unit.id,
-                SavedGarrisonUnit {
-                    kind: unit.kind,
-                    hp: hp.current.max(0.0),
-                    shield: sh.current.max(0.0),
-                    hub_id,
-                },
-            ));
+        match unit.assignment {
+            FleetAssignment::Garrison { hub_id, .. } => {
+                garrison_items.push((
+                    unit.id,
+                    SavedGarrisonUnit {
+                        kind: unit.kind,
+                        hp: hp.current.max(0.0),
+                        shield: sh.current.max(0.0),
+                        hub_id,
+                    },
+                ));
+            }
+            FleetAssignment::SectorSweep { .. } => {
+                sweep_items.push((
+                    unit.id,
+                    SavedFleetUnit {
+                        kind: unit.kind,
+                        hp: hp.current.max(0.0),
+                        shield: sh.current.max(0.0),
+                    },
+                ));
+            }
+            FleetAssignment::FlagshipWing => {}
         }
     }
     garrison_items.sort_by_key(|(id, _)| *id);
+    sweep_items.sort_by_key(|(id, _)| *id);
     let garrison_units: Vec<SavedGarrisonUnit> = garrison_items
         .into_iter()
         .take(MAX_SECTOR_FLEET_UNITS)
         .map(|(_, u)| u)
         .collect();
+    let sweep_units: Vec<SavedFleetUnit> = sweep_items
+        .into_iter()
+        .take(MAX_SECTOR_FLEET_UNITS)
+        .map(|(_, u)| u)
+        .collect();
+
+    let (sweep_order, reinforce_cooldown_secs, low_reserve_alert_cooldown) = registry
+        .sectors
+        .get(&sector_id)
+        .map_or((Default::default(), 0.0, 0.0), |prev| {
+            (
+                prev.sweep_order,
+                prev.reinforce_cooldown_secs,
+                prev.low_reserve_alert_cooldown,
+            )
+        });
 
     registry.sectors.insert(
         sector_id,
@@ -442,6 +535,10 @@ pub(super) fn snapshot_active_sector_outposts<'a>(
             structures,
             last_sim_elapsed_secs: registry.sim_elapsed_secs,
             garrison_units,
+            sweep_order,
+            sweep_units,
+            reinforce_cooldown_secs,
+            low_reserve_alert_cooldown,
         },
     );
 }
@@ -477,23 +574,89 @@ pub fn tick_sector_registry_clock_system(
     registry.sim_elapsed_secs += time.delta_secs();
 }
 
+/// Computes `(total_empire_ships, global_supply_cap)` across active-sector units,
+/// off-screen persisted garrisons, in-transit squads, and docked Empire Reserves.
+pub(crate) fn count_total_empire_supply_and_cap(
+    active_sector: SectorId,
+    active_fleet_count: usize,
+    active_hub_count: usize,
+    registry: &SectorRegistry,
+    transit_registry: &FleetTransitRegistry,
+    reserve_state: &EmpireReserveState,
+) -> (usize, usize) {
+    let mut offscreen_garrison = 0usize;
+    let mut offscreen_hubs = 0usize;
+    for (&sec, data) in &registry.sectors {
+        if sec == active_sector || !sector_supports_outposts(sec) {
+            continue;
+        }
+        offscreen_garrison += data.garrison_units.iter().filter(|u| u.hp > 0.0).count();
+        offscreen_garrison += data.sweep_units.iter().filter(|u| u.hp > 0.0).count();
+        offscreen_hubs += data
+            .structures
+            .iter()
+            .filter(|s| s.kind == StructureKind::MiningHub && s.hp > 0.0)
+            .count();
+    }
+    let transit_count: usize = transit_registry.squads.iter().map(|s| s.units.len()).sum();
+    let total_ships = active_fleet_count
+        .saturating_add(offscreen_garrison)
+        .saturating_add(transit_count)
+        .saturating_add(reserve_state.pool.total());
+    let total_hubs = active_hub_count.saturating_add(offscreen_hubs);
+    let supply_cap = calculate_global_supply_cap(total_hubs, 0);
+    (total_ships, supply_cap)
+}
+
+fn saved_structure_max_pools(kind: StructureKind, tier: u8) -> (f32, f32) {
+    match kind {
+        StructureKind::MiningHub => {
+            let s = mining_hub_tier_stats(tier);
+            (s.max_hp, s.max_shield)
+        }
+        StructureKind::Turret(tk) => {
+            let s = turret_stats(tk);
+            (s.hp, s.shield)
+        }
+        StructureKind::Factory(fk) => {
+            let s = factory_stats(fk);
+            (s.hp, s.shield)
+        }
+    }
+}
+
+fn structure_repair_cost(kind: StructureKind, current_hp: f32, max_hp: f32) -> (u32, u32) {
+    let stats = structure_stats(kind);
+    calculate_structure_repair_cost(current_hp, max_hp, stats.credit_cost, stats.scrap_cost)
+}
+
 #[derive(SystemParam)]
 pub struct OutpostCommandMessages<'w, 's> {
     place: MessageReader<'w, 's, PlaceOutpostStructureMessage>,
     sell: MessageReader<'w, 's, SellOutpostStructureMessage>,
     upgrade: MessageReader<'w, 's, UpgradeMiningHubMessage>,
     set_recipe: MessageReader<'w, 's, SetFactoryRecipeMessage>,
+    set_paused: MessageReader<'w, 's, SetFactoryPausedMessage>,
+    set_output_mode: MessageReader<'w, 's, SetShipyardOutputModeMessage>,
+    set_global_pause: MessageReader<'w, 's, SetGlobalShipyardPauseMessage>,
+    deploy_reserve: MessageReader<'w, 's, DeployFromReserveMessage>,
+    recall_reserve: MessageReader<'w, 's, RecallToReserveMessage>,
+    repair_structure: MessageReader<'w, 's, RepairStructureMessage>,
+    repair_outpost: MessageReader<'w, 's, RepairOutpostAllMessage>,
     placed_writer: MessageWriter<'w, OutpostStructurePlacedMessage>,
+    alert_writer: MessageWriter<'w, EmpireAlertMessage>,
 }
 
-/// Processes [`PlaceOutpostStructureMessage`], [`SellOutpostStructureMessage`],
-/// [`UpgradeMiningHubMessage`], and [`SetFactoryRecipeMessage`] in `Update`.
+/// Processes outpost construction, selling, upgrades, factory pause/routing, reserve deploy/recall, and paid repairs in `Update`.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn process_outpost_commands_system(
     mut commands: Commands,
     active_sector: Res<ActiveSector>,
     mut progression: ResMut<PlayerProgression>,
     mut registry: ResMut<SectorRegistry>,
+    mut reserve_state: ResMut<EmpireReserveState>,
+    mut fleet_state: ResMut<FleetCommandState>,
+    mut empire_cache: ResMut<EmpireOverviewCache>,
     mut msgs: OutpostCommandMessages,
     mut hubs_q: Query<
         (
@@ -503,24 +666,442 @@ pub fn process_outpost_commands_system(
             &mut Health,
             &mut Shield,
         ),
-        (Without<DefenseTurret>, Without<OutpostFactory>),
+        (
+            Without<DefenseTurret>,
+            Without<OutpostFactory>,
+            Without<FleetUnit>,
+        ),
     >,
-    turrets_q: Query<
-        (Entity, &DefenseTurret, &Position2D, &Health, &Shield),
-        (Without<MiningHub>, Without<OutpostFactory>),
+    mut turrets_q: Query<
+        (Entity, &DefenseTurret, &Position2D, &mut Health, &Shield),
+        (
+            Without<MiningHub>,
+            Without<OutpostFactory>,
+            Without<FleetUnit>,
+        ),
     >,
     mut factories_q: Query<
-        (Entity, &mut OutpostFactory, &Position2D, &Health, &Shield),
-        (Without<MiningHub>, Without<DefenseTurret>),
+        (
+            Entity,
+            &mut OutpostFactory,
+            &Position2D,
+            &mut Health,
+            &Shield,
+        ),
+        (
+            Without<MiningHub>,
+            Without<DefenseTurret>,
+            Without<FleetUnit>,
+        ),
+    >,
+    fleet_q: Query<
+        (Entity, &FleetUnit, &Health),
+        (
+            Without<MiningHub>,
+            Without<DefenseTurret>,
+            Without<OutpostFactory>,
+        ),
     >,
     bots_q: Query<(Entity, &MiningBot)>,
 ) {
     let sector = active_sector.current;
+
+    // 0a. Global Shipyard Pause Toggle (works from any sector)
+    for msg in msgs.set_global_pause.read() {
+        reserve_state.shipyards_globally_paused = msg.paused;
+    }
+
+    // 0b. Deploy from Empire Reserve Pool to an active or off-screen hub garrison
+    let mut active_sector_fleet_count: usize = fleet_q
+        .iter()
+        .filter(|(_, _, hp)| !is_destroyed(hp.current))
+        .count();
+    for msg in msgs.deploy_reserve.read() {
+        if !sector_supports_outposts(msg.sector)
+            || (msg.vanguards == 0 && msg.aegis_drones == 0 && msg.frigates == 0)
+        {
+            continue;
+        }
+        if msg.sector == sector {
+            let Some(hub_pos) = hubs_q
+                .iter()
+                .find(|(_, h, _, hp, _)| h.structure_id == msg.hub_id && !is_destroyed(hp.current))
+                .map(|(_, _, p, _, _)| p.0)
+            else {
+                continue;
+            };
+            let headroom = MAX_SECTOR_FLEET_UNITS.saturating_sub(active_sector_fleet_count);
+            if headroom == 0 {
+                continue;
+            }
+            let (v, a, f) = reserve_state.pool.take_mixed(
+                msg.vanguards,
+                msg.aegis_drones,
+                msg.frigates,
+                headroom,
+            );
+            let total_deploy = (v as usize) + (a as usize) + (f as usize);
+            if total_deploy == 0 {
+                continue;
+            }
+            let bounds = sector_definition(sector).world_bounds;
+            let mut spawn_idx = 0usize;
+            for (kind, count) in [
+                (FleetUnitKind::VanguardInterceptor, v),
+                (FleetUnitKind::AegisSupportDrone, a),
+                (FleetUnitKind::SiegeFrigate, f),
+            ] {
+                for _ in 0..count {
+                    let angle = (spawn_idx as f32 / total_deploy.max(1) as f32) * TAU;
+                    let radius = 185.0 + ((spawn_idx % 4) as f32) * 24.0;
+                    let raw_pos =
+                        calculate_garrison_patrol_position(from_bevy_vec2(hub_pos), angle, radius);
+                    let clamped = to_bevy_vec2(clamp_to_world_bounds(raw_pos, bounds));
+                    spawn_fleet_unit(
+                        &mut commands,
+                        &mut fleet_state,
+                        kind,
+                        clamped,
+                        angle,
+                        active_sector_fleet_count,
+                        FleetOrder::EscortFlagship,
+                        FleetAssignment::Garrison {
+                            sector,
+                            hub_id: msg.hub_id,
+                        },
+                        None,
+                        None,
+                    );
+                    active_sector_fleet_count += 1;
+                    spawn_idx += 1;
+                }
+            }
+        } else if let Some(entry) = registry.sectors.get_mut(&msg.sector) {
+            let hub_exists = entry.structures.iter().any(|s| {
+                s.kind == StructureKind::MiningHub && s.structure_id == msg.hub_id && s.hp > 0.0
+            });
+            if !hub_exists {
+                continue;
+            }
+            let headroom = MAX_SECTOR_FLEET_UNITS.saturating_sub(entry.garrison_units.len());
+            if headroom == 0 {
+                continue;
+            }
+            let (v, a, f) = reserve_state.pool.take_mixed(
+                msg.vanguards,
+                msg.aegis_drones,
+                msg.frigates,
+                headroom,
+            );
+            for (kind, count) in [
+                (FleetUnitKind::VanguardInterceptor, v),
+                (FleetUnitKind::AegisSupportDrone, a),
+                (FleetUnitKind::SiegeFrigate, f),
+            ] {
+                let ustats = fleet_unit_stats(kind);
+                for _ in 0..count {
+                    entry.garrison_units.push(SavedGarrisonUnit {
+                        kind,
+                        hp: ustats.hp,
+                        shield: ustats.shield,
+                        hub_id: msg.hub_id,
+                    });
+                }
+            }
+        }
+    }
+
+    // 0c. Recall Garrison units back into Empire Reserve Pool
+    let mut recalled_entities: Vec<Entity> = Vec::new();
+    for msg in msgs.recall_reserve.read() {
+        if !sector_supports_outposts(msg.sector) {
+            continue;
+        }
+        if msg.sector == sector {
+            for (entity, unit, hp) in &fleet_q {
+                if is_destroyed(hp.current) || recalled_entities.contains(&entity) {
+                    continue;
+                }
+                let FleetAssignment::Garrison {
+                    sector: u_sec,
+                    hub_id: u_hub,
+                } = unit.assignment
+                else {
+                    continue;
+                };
+                if u_sec != msg.sector {
+                    continue;
+                }
+                if let Some(target_hub) = msg.hub_id
+                    && u_hub != target_hub
+                {
+                    continue;
+                }
+                let matched = if let Some(ref ids) = msg.unit_ids {
+                    ids.contains(&unit.id)
+                } else {
+                    msg.recall_all_garrison
+                };
+                if matched {
+                    reserve_state.pool.add(unit.kind, 1);
+                    commands.entity(entity).despawn();
+                    recalled_entities.push(entity);
+                }
+            }
+        } else if msg.recall_all_garrison
+            && let Some(entry) = registry.sectors.get_mut(&msg.sector)
+        {
+            let mut kept = Vec::with_capacity(entry.garrison_units.len());
+            for u in entry.garrison_units.drain(..) {
+                if u.hp > 0.0 && msg.hub_id.is_none_or(|target_hub| u.hub_id == target_hub) {
+                    reserve_state.pool.add(u.kind, 1);
+                } else {
+                    kept.push(u);
+                }
+            }
+            entry.garrison_units = kept;
+        }
+    }
+
+    // 0d. Individual Factory Pause / Output Mode toggles
+    for msg in msgs.set_paused.read() {
+        if msg.structure_id == 0 {
+            continue;
+        }
+        for (_, mut factory, _, hp, _) in &mut factories_q {
+            if factory.structure_id == msg.structure_id && !is_destroyed(hp.current) {
+                factory.paused = msg.paused;
+                break;
+            }
+        }
+        for data in registry.sectors.values_mut() {
+            if let Some(saved) = data
+                .structures
+                .iter_mut()
+                .find(|s| s.structure_id == msg.structure_id)
+            {
+                saved.paused = msg.paused;
+                break;
+            }
+        }
+    }
+
+    for msg in msgs.set_output_mode.read() {
+        if msg.structure_id == 0 {
+            continue;
+        }
+        for (_, mut factory, _, hp, _) in &mut factories_q {
+            if factory.structure_id == msg.structure_id
+                && factory.kind == FactoryKind::FleetShipyard
+                && !is_destroyed(hp.current)
+            {
+                factory.output_mode = msg.output_mode;
+                break;
+            }
+        }
+        for data in registry.sectors.values_mut() {
+            if let Some(saved) = data.structures.iter_mut().find(|s| {
+                s.structure_id == msg.structure_id
+                    && s.kind == StructureKind::Factory(FactoryKind::FleetShipyard)
+            }) {
+                saved.output_mode = msg.output_mode;
+                break;
+            }
+        }
+    }
+
+    // 0e. Repair entire Outpost (Hub + linked factories + nearby turrets) in any active or off-screen sector
+    for msg in msgs.repair_outpost.read() {
+        if msg.hub_id == 0 || !sector_supports_outposts(msg.sector) {
+            continue;
+        }
+        let (paid_credits, paid_scrap) = if msg.sector == sector {
+            let live_hub_count = hubs_q
+                .iter()
+                .filter(|(_, _, _, hp, _)| !is_destroyed(hp.current))
+                .count();
+            let Some(hub_pos) = hubs_q
+                .iter()
+                .find(|(_, h, _, hp, _)| h.structure_id == msg.hub_id && !is_destroyed(hp.current))
+                .map(|(_, _, p, _, _)| p.0)
+            else {
+                continue;
+            };
+
+            let mut total_credits = 0u32;
+            let mut total_scrap = 0u32;
+
+            for (_, h, _, hp, _) in &hubs_q {
+                if h.structure_id == msg.hub_id && !is_destroyed(hp.current) {
+                    let (c, s) =
+                        structure_repair_cost(StructureKind::MiningHub, hp.current, hp.max);
+                    total_credits = total_credits.saturating_add(c);
+                    total_scrap = total_scrap.saturating_add(s);
+                }
+            }
+            for (_, f, _, hp, _) in &factories_q {
+                if !is_destroyed(hp.current)
+                    && (f.parent_hub_id == msg.hub_id
+                        || (f.parent_hub_id == 0 && live_hub_count == 1))
+                {
+                    let (c, s) =
+                        structure_repair_cost(StructureKind::Factory(f.kind), hp.current, hp.max);
+                    total_credits = total_credits.saturating_add(c);
+                    total_scrap = total_scrap.saturating_add(s);
+                }
+            }
+            for (_, t, pos, hp, _) in &turrets_q {
+                if t.structure_id > 0
+                    && !is_destroyed(hp.current)
+                    && pos.0.distance(hub_pos) <= MINING_HUB_TURRET_PERIMETER_RADIUS
+                {
+                    let (c, s) =
+                        structure_repair_cost(StructureKind::Turret(t.kind), hp.current, hp.max);
+                    total_credits = total_credits.saturating_add(c);
+                    total_scrap = total_scrap.saturating_add(s);
+                }
+            }
+
+            if (total_credits == 0 && total_scrap == 0)
+                || progression.credits < total_credits
+                || progression.scrap < total_scrap
+            {
+                continue;
+            }
+
+            progression.credits -= total_credits;
+            progression.scrap -= total_scrap;
+
+            let mut repaired_ids: Vec<u64> = Vec::new();
+            for (_, h, _, mut hp, _) in &mut hubs_q {
+                if h.structure_id == msg.hub_id && !is_destroyed(hp.current) {
+                    hp.current = hp.max;
+                    repaired_ids.push(h.structure_id);
+                }
+            }
+            for (_, f, _, mut hp, _) in &mut factories_q {
+                if !is_destroyed(hp.current)
+                    && (f.parent_hub_id == msg.hub_id
+                        || (f.parent_hub_id == 0 && live_hub_count == 1))
+                {
+                    hp.current = hp.max;
+                    repaired_ids.push(f.structure_id);
+                }
+            }
+            for (_, t, pos, mut hp, _) in &mut turrets_q {
+                if t.structure_id > 0
+                    && !is_destroyed(hp.current)
+                    && pos.0.distance(hub_pos) <= MINING_HUB_TURRET_PERIMETER_RADIUS
+                {
+                    hp.current = hp.max;
+                    repaired_ids.push(t.structure_id);
+                }
+            }
+
+            if let Some(entry) = registry.sectors.get_mut(&sector) {
+                for saved in &mut entry.structures {
+                    if repaired_ids.contains(&saved.structure_id) {
+                        let (max_hp, _) = saved_structure_max_pools(saved.kind, saved.tier);
+                        saved.hp = max_hp;
+                    }
+                }
+            }
+            (total_credits, total_scrap)
+        } else {
+            let Some(entry) = registry.sectors.get_mut(&msg.sector) else {
+                continue;
+            };
+            let live_hub_count = entry
+                .structures
+                .iter()
+                .filter(|s| s.kind == StructureKind::MiningHub && s.hp > 0.0)
+                .count();
+            let Some(hub_pos) = entry
+                .structures
+                .iter()
+                .find(|s| {
+                    s.kind == StructureKind::MiningHub && s.structure_id == msg.hub_id && s.hp > 0.0
+                })
+                .map(|s| s.position)
+            else {
+                continue;
+            };
+
+            let mut total_credits = 0u32;
+            let mut total_scrap = 0u32;
+            let mut target_indices: Vec<usize> = Vec::new();
+            for (idx, st) in entry.structures.iter().enumerate() {
+                if st.hp <= 0.0 {
+                    continue;
+                }
+                let belongs = match st.kind {
+                    StructureKind::MiningHub => st.structure_id == msg.hub_id,
+                    StructureKind::Factory(_) => {
+                        st.parent_hub_id == msg.hub_id
+                            || (st.parent_hub_id == 0 && live_hub_count == 1)
+                    }
+                    StructureKind::Turret(_) => {
+                        domain::math::distance(st.position, hub_pos)
+                            <= MINING_HUB_TURRET_PERIMETER_RADIUS
+                    }
+                };
+                if belongs {
+                    let (max_hp, _) = saved_structure_max_pools(st.kind, st.tier);
+                    let (c, s) = structure_repair_cost(st.kind, st.hp, max_hp);
+                    total_credits = total_credits.saturating_add(c);
+                    total_scrap = total_scrap.saturating_add(s);
+                    target_indices.push(idx);
+                }
+            }
+
+            if (total_credits == 0 && total_scrap == 0)
+                || progression.credits < total_credits
+                || progression.scrap < total_scrap
+            {
+                continue;
+            }
+
+            progression.credits -= total_credits;
+            progression.scrap -= total_scrap;
+            for idx in target_indices {
+                let st = &mut entry.structures[idx];
+                let (max_hp, _) = saved_structure_max_pools(st.kind, st.tier);
+                st.hp = max_hp;
+            }
+            (total_credits, total_scrap)
+        };
+
+        if let Some(outpost) = empire_cache
+            .outposts
+            .iter_mut()
+            .find(|o| o.sector == msg.sector && o.hub_id == msg.hub_id)
+        {
+            outpost.hp = outpost.max_hp;
+            outpost.lowest_structure_hp_ratio = 1.0;
+            outpost.repair_credits = 0;
+            outpost.repair_scrap = 0;
+        }
+        empire_cache.refresh_timer = 0.0;
+
+        let def = sector_definition(msg.sector);
+        msgs.alert_writer.write(EmpireAlertMessage {
+            severity: AlertSeverity::Logistics,
+            sector: msg.sector,
+            hub_id: Some(msg.hub_id),
+            title: "OUTPOST REPAIRED".to_string(),
+            detail: format!(
+                "{} Hub #{} structures restored (-{paid_credits} C, -{paid_scrap} Scrap)",
+                def.name, msg.hub_id
+            ),
+        });
+    }
+
     if !sector_supports_outposts(sector) {
         msgs.place.clear();
         msgs.sell.clear();
         msgs.upgrade.clear();
         msgs.set_recipe.clear();
+        msgs.repair_structure.clear();
         return;
     }
 
@@ -665,6 +1246,97 @@ pub fn process_outpost_commands_system(
         }
     }
 
+    // 3b. Repair individual active-sector structure (MiningHub, OutpostFactory, or DefenseTurret)
+    for msg in msgs.repair_structure.read() {
+        if msg.structure_id == 0 || sold_ids.contains(&msg.structure_id) {
+            continue;
+        }
+        let mut repaired_info: Option<(StructureKind, Option<u64>, u32, u32, f32)> = None;
+
+        for (_, hub, _, mut hp, _) in &mut hubs_q {
+            if hub.structure_id == msg.structure_id && !is_destroyed(hp.current) {
+                let (c, s) = structure_repair_cost(StructureKind::MiningHub, hp.current, hp.max);
+                if (c > 0 || s > 0) && progression.credits >= c && progression.scrap >= s {
+                    progression.credits -= c;
+                    progression.scrap -= s;
+                    hp.current = hp.max;
+                    repaired_info = Some((
+                        StructureKind::MiningHub,
+                        Some(hub.structure_id),
+                        c,
+                        s,
+                        hp.max,
+                    ));
+                }
+                break;
+            }
+        }
+
+        if repaired_info.is_none() {
+            for (_, factory, _, mut hp, _) in &mut factories_q {
+                if factory.structure_id == msg.structure_id && !is_destroyed(hp.current) {
+                    let kind = StructureKind::Factory(factory.kind);
+                    let (c, s) = structure_repair_cost(kind, hp.current, hp.max);
+                    if (c > 0 || s > 0) && progression.credits >= c && progression.scrap >= s {
+                        progression.credits -= c;
+                        progression.scrap -= s;
+                        hp.current = hp.max;
+                        let hub_id = (factory.parent_hub_id > 0).then_some(factory.parent_hub_id);
+                        repaired_info = Some((kind, hub_id, c, s, hp.max));
+                    }
+                    break;
+                }
+            }
+        }
+
+        if repaired_info.is_none() {
+            for (_, turret, _, mut hp, _) in &mut turrets_q {
+                if turret.structure_id == msg.structure_id && !is_destroyed(hp.current) {
+                    let kind = StructureKind::Turret(turret.kind);
+                    let (c, s) = structure_repair_cost(kind, hp.current, hp.max);
+                    if (c > 0 || s > 0) && progression.credits >= c && progression.scrap >= s {
+                        progression.credits -= c;
+                        progression.scrap -= s;
+                        hp.current = hp.max;
+                        repaired_info = Some((kind, None, c, s, hp.max));
+                    }
+                    break;
+                }
+            }
+        }
+
+        if let Some((kind, hub_id, credits, scrap, max_hp)) = repaired_info {
+            if let Some(entry) = registry.sectors.get_mut(&sector)
+                && let Some(saved) = entry
+                    .structures
+                    .iter_mut()
+                    .find(|s| s.structure_id == msg.structure_id)
+            {
+                saved.hp = max_hp;
+            }
+            if kind == StructureKind::MiningHub
+                && let Some(outpost) = empire_cache
+                    .outposts
+                    .iter_mut()
+                    .find(|o| o.sector == sector && o.hub_id == msg.structure_id)
+            {
+                outpost.hp = outpost.max_hp;
+            }
+            empire_cache.refresh_timer = 0.0;
+            let stats = structure_stats(kind);
+            msgs.alert_writer.write(EmpireAlertMessage {
+                severity: AlertSeverity::Logistics,
+                sector,
+                hub_id,
+                title: "STRUCTURE REPAIRED".to_string(),
+                detail: format!(
+                    "{} repaired (-{credits} C, -{scrap} Scrap)",
+                    stats.display_name
+                ),
+            });
+        }
+    }
+
     // 4. Place new Mining Hubs, Turrets, and Modular Factories
     let asteroids = sector_asteroid_nodes(sector);
     let mut existing_hub_records: Vec<(u64, Position)> = hubs_q
@@ -751,6 +1423,8 @@ pub fn process_outpost_commands_system(
                     msg.position,
                     ForgeRecipe::default(),
                     ShipyardRecipe::default(),
+                    false,
+                    ShipyardOutputMode::default(),
                     None,
                     None,
                 );
@@ -770,6 +1444,8 @@ pub fn process_outpost_commands_system(
             parent_hub_id,
             forge_recipe: ForgeRecipe::default(),
             shipyard_recipe: ShipyardRecipe::default(),
+            paused: false,
+            output_mode: ShipyardOutputMode::default(),
         });
 
         msgs.placed_writer.write(OutpostStructurePlacedMessage {
@@ -995,14 +1671,17 @@ fn apply_forge_recipe_output(ammo: &mut AmmoStock, recipe: ForgeRecipe) -> Strin
 }
 
 /// Steps all active-sector [`OutpostFactory`] production cycles (`ScrapSmelter`, `MunitionsForge`,
-/// `FleetShipyard`) in `SimSet::Ai`, pausing cleanly without wasting Ore when output is full.
-/// `FleetShipyard` constructs ships directly into the parent hub's persistent garrison up to [`MAX_SECTOR_FLEET_UNITS`].
+/// `FleetShipyard`) in `SimSet::Ai`, pausing cleanly without wasting Ore when paused, at global
+/// supply cap, or when output is full.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn outpost_factory_production_system(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     active_sector: Res<ActiveSector>,
     config: Res<WorldConfig>,
+    registry: Res<SectorRegistry>,
+    transit_registry: Res<FleetTransitRegistry>,
+    mut reserve_state: ResMut<EmpireReserveState>,
     mut progression: ResMut<PlayerProgression>,
     mut ammo: ResMut<AmmoStock>,
     mut fleet_state: ResMut<FleetCommandState>,
@@ -1023,8 +1702,24 @@ pub fn outpost_factory_production_system(
         .map(|(h, _)| h.structure_id)
         .collect();
 
+    let (mut total_empire_ships, global_supply_cap) = count_total_empire_supply_and_cap(
+        active_sector.current,
+        sector_fleet_count,
+        live_hub_ids.len(),
+        &registry,
+        &transit_registry,
+        &reserve_state,
+    );
+
     for (mut factory, pos, hp) in &mut factories_q {
         if is_destroyed(hp.current) {
+            continue;
+        }
+        // Respect individual factory pause and global shipyard pause (preserves cycle_progress & Ore)
+        if factory.paused
+            || (factory.kind == FactoryKind::FleetShipyard
+                && reserve_state.shipyards_globally_paused)
+        {
             continue;
         }
         // Factory requires its parent MiningHub (or any live hub if legacy id == 0) to power it
@@ -1045,11 +1740,20 @@ pub fn outpost_factory_production_system(
                 fstats.cycle_secs,
                 !ammo.is_pack_full(factory.forge_recipe.ammo_pack_kind()),
             ),
-            FactoryKind::FleetShipyard => (
-                factory.shipyard_recipe.ore_cost(),
-                factory.shipyard_recipe.cycle_secs(),
-                sector_fleet_count < MAX_SECTOR_FLEET_UNITS,
-            ),
+            FactoryKind::FleetShipyard => {
+                let under_global_cap = total_empire_ships < global_supply_cap;
+                let mode_has_space = match factory.output_mode {
+                    ShipyardOutputMode::Reserve => true,
+                    ShipyardOutputMode::LocalGarrison => {
+                        sector_fleet_count < MAX_SECTOR_FLEET_UNITS
+                    }
+                };
+                (
+                    factory.shipyard_recipe.ore_cost(),
+                    factory.shipyard_recipe.cycle_secs(),
+                    under_global_cap && mode_has_space,
+                )
+            }
         };
 
         if !has_capacity || progression.ore < ore_cost {
@@ -1079,27 +1783,37 @@ pub fn outpost_factory_production_system(
             }
             FactoryKind::FleetShipyard => {
                 let unit_kind = factory.shipyard_recipe.fleet_unit_kind();
-                let spawn_pos = to_bevy_vec2(clamp_to_world_bounds(
-                    from_bevy_vec2(pos.0 + Vec2::new(56.0, 0.0)),
-                    config.world_bounds(),
-                ));
-                spawn_fleet_unit(
-                    &mut commands,
-                    &mut fleet_state,
-                    unit_kind,
-                    spawn_pos,
-                    0.0,
-                    sector_fleet_count,
-                    FleetOrder::EscortFlagship,
-                    FleetAssignment::Garrison {
-                        sector: active_sector.current,
-                        hub_id: factory.parent_hub_id,
-                    },
-                    None,
-                    None,
-                );
-                sector_fleet_count += 1;
-                format!("GARRISON: {}", factory.shipyard_recipe.short_label())
+                match factory.output_mode {
+                    ShipyardOutputMode::Reserve => {
+                        reserve_state.pool.add(unit_kind, 1);
+                        total_empire_ships += 1;
+                        format!("RESERVE: {}", factory.shipyard_recipe.short_label())
+                    }
+                    ShipyardOutputMode::LocalGarrison => {
+                        let spawn_pos = to_bevy_vec2(clamp_to_world_bounds(
+                            from_bevy_vec2(pos.0 + Vec2::new(56.0, 0.0)),
+                            config.world_bounds(),
+                        ));
+                        spawn_fleet_unit(
+                            &mut commands,
+                            &mut fleet_state,
+                            unit_kind,
+                            spawn_pos,
+                            0.0,
+                            sector_fleet_count,
+                            FleetOrder::EscortFlagship,
+                            FleetAssignment::Garrison {
+                                sector: active_sector.current,
+                                hub_id: factory.parent_hub_id,
+                            },
+                            None,
+                            None,
+                        );
+                        sector_fleet_count += 1;
+                        total_empire_ships += 1;
+                        format!("GARRISON: {}", factory.shipyard_recipe.short_label())
+                    }
+                }
             }
         };
 
@@ -1119,6 +1833,8 @@ struct PendingOffscreenFactory {
     kind: FactoryKind,
     forge_recipe: ForgeRecipe,
     shipyard_recipe: ShipyardRecipe,
+    paused: bool,
+    output_mode: ShipyardOutputMode,
     pos: Vec2,
     elapsed: f32,
 }
@@ -1126,15 +1842,20 @@ struct PendingOffscreenFactory {
 /// Periodic 5-second background production tick over all *non-active* sectors in
 /// [`SectorRegistry`], awarding deterministic off-screen Ore from Mining Hubs and running
 /// off-screen `ScrapSmelter`, `MunitionsForge`, and `FleetShipyard` cycles.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn background_sector_production_system(
     time: Res<Time<Fixed>>,
     active_sector: Res<ActiveSector>,
     mut registry: ResMut<SectorRegistry>,
+    raid_state: Res<SectorRaidState>,
+    transit_registry: Res<FleetTransitRegistry>,
+    mut reserve_state: ResMut<EmpireReserveState>,
     mut progression: ResMut<PlayerProgression>,
     mut ammo: ResMut<AmmoStock>,
     mut ore_msgs: MessageWriter<OreDepositedMessage>,
     mut factory_msgs: MessageWriter<FactoryCycleCompletedMessage>,
+    active_hubs_q: Query<&Health, (With<MiningHub>, Without<FleetUnit>)>,
+    active_fleet_q: Query<&Health, (With<FleetUnit>, Without<MiningHub>)>,
 ) {
     registry.background_prod_accumulator += time.delta_secs();
     if registry.background_prod_accumulator < BACKGROUND_PROD_TICK_SECS {
@@ -1145,6 +1866,23 @@ pub fn background_sector_production_system(
     let now_elapsed = registry.sim_elapsed_secs;
     let active = active_sector.current;
 
+    let active_hub_count = active_hubs_q
+        .iter()
+        .filter(|hp| !is_destroyed(hp.current))
+        .count();
+    let active_fleet_count = active_fleet_q
+        .iter()
+        .filter(|hp| !is_destroyed(hp.current))
+        .count();
+    let (mut total_empire_ships, global_supply_cap) = count_total_empire_supply_and_cap(
+        active,
+        active_fleet_count,
+        active_hub_count,
+        &registry,
+        &transit_registry,
+        &reserve_state,
+    );
+
     let mut pending_factories: Vec<PendingOffscreenFactory> = Vec::new();
 
     for (&sector_id, data) in &mut registry.sectors {
@@ -1153,7 +1891,63 @@ pub fn background_sector_production_system(
         }
         let elapsed = (now_elapsed - data.last_sim_elapsed_secs).max(0.0);
         data.last_sim_elapsed_secs = now_elapsed;
-        if elapsed <= 0.0 || data.structures.is_empty() {
+        if elapsed <= 0.0 {
+            continue;
+        }
+
+        // Slowly regenerate persisted off-screen garrison, sweep, and structure shields
+        // whenever this sector is not under an active off-screen raid.
+        let under_offscreen_raid = raid_state
+            .offscreen_raids
+            .iter()
+            .any(|r| r.sector == sector_id);
+        if !under_offscreen_raid {
+            const OFFSCREEN_SHIELD_REGEN_RATE: f32 = 0.05;
+            for st in &mut data.structures {
+                if st.hp <= 0.0 {
+                    continue;
+                }
+                let (_, max_shield) = saved_structure_max_pools(st.kind, st.tier);
+                st.shield = calculate_out_of_combat_regen(
+                    st.shield,
+                    max_shield,
+                    elapsed,
+                    0.0,
+                    OFFSCREEN_SHIELD_REGEN_RATE,
+                    elapsed,
+                );
+            }
+            for u in &mut data.garrison_units {
+                if u.hp <= 0.0 {
+                    continue;
+                }
+                let max_shield = fleet_unit_stats(u.kind).shield;
+                u.shield = calculate_out_of_combat_regen(
+                    u.shield,
+                    max_shield,
+                    elapsed,
+                    0.0,
+                    OFFSCREEN_SHIELD_REGEN_RATE,
+                    elapsed,
+                );
+            }
+            for u in &mut data.sweep_units {
+                if u.hp <= 0.0 {
+                    continue;
+                }
+                let max_shield = fleet_unit_stats(u.kind).shield;
+                u.shield = calculate_out_of_combat_regen(
+                    u.shield,
+                    max_shield,
+                    elapsed,
+                    0.0,
+                    OFFSCREEN_SHIELD_REGEN_RATE,
+                    elapsed,
+                );
+            }
+        }
+
+        if data.structures.is_empty() {
             continue;
         }
 
@@ -1197,6 +1991,8 @@ pub fn background_sector_production_system(
                             kind: fkind,
                             forge_recipe: st.forge_recipe,
                             shipyard_recipe: st.shipyard_recipe,
+                            paused: st.paused,
+                            output_mode: st.output_mode,
                             pos: to_bevy_vec2(st.position),
                             elapsed,
                         });
@@ -1208,6 +2004,11 @@ pub fn background_sector_production_system(
     }
 
     for pf in pending_factories {
+        if pf.paused
+            || (pf.kind == FactoryKind::FleetShipyard && reserve_state.shipyards_globally_paused)
+        {
+            continue;
+        }
         let stats = factory_stats(pf.kind);
         let (ore_cost, cycle_secs) = match pf.kind {
             FactoryKind::ScrapSmelter | FactoryKind::MunitionsForge => {
@@ -1232,7 +2033,7 @@ pub fn background_sector_production_system(
             .or_insert(0.0);
         *progress += pf.elapsed / cycle_secs.max(0.1);
 
-        let mut completed_cycles = 0u32;
+        let mut local_garrison_added = 0u32;
         while *progress >= 1.0 {
             if progression.ore < ore_cost {
                 *progress = progress.min(0.99);
@@ -1244,15 +2045,20 @@ pub fn background_sector_production_system(
                 *progress = progress.min(0.99);
                 break;
             }
-            if pf.kind == FactoryKind::FleetShipyard
-                && current_garrison + (completed_cycles as usize) >= MAX_SECTOR_FLEET_UNITS
-            {
-                *progress = progress.min(0.99);
-                break;
+            if pf.kind == FactoryKind::FleetShipyard {
+                if total_empire_ships >= global_supply_cap {
+                    *progress = progress.min(0.99);
+                    break;
+                }
+                if pf.output_mode == ShipyardOutputMode::LocalGarrison
+                    && current_garrison + (local_garrison_added as usize) >= MAX_SECTOR_FLEET_UNITS
+                {
+                    *progress = progress.min(0.99);
+                    break;
+                }
             }
             *progress -= 1.0;
             progression.ore -= ore_cost;
-            completed_cycles += 1;
 
             let summary = match pf.kind {
                 FactoryKind::ScrapSmelter => {
@@ -1267,7 +2073,18 @@ pub fn background_sector_production_system(
                     apply_forge_recipe_output(&mut ammo, pf.forge_recipe)
                 }
                 FactoryKind::FleetShipyard => {
-                    format!("GARRISON: {}", pf.shipyard_recipe.short_label())
+                    let unit_kind = pf.shipyard_recipe.fleet_unit_kind();
+                    total_empire_ships += 1;
+                    match pf.output_mode {
+                        ShipyardOutputMode::Reserve => {
+                            reserve_state.pool.add(unit_kind, 1);
+                            format!("RESERVE: {}", pf.shipyard_recipe.short_label())
+                        }
+                        ShipyardOutputMode::LocalGarrison => {
+                            local_garrison_added += 1;
+                            format!("GARRISON: {}", pf.shipyard_recipe.short_label())
+                        }
+                    }
                 }
             };
             factory_msgs.write(FactoryCycleCompletedMessage {
@@ -1278,11 +2095,11 @@ pub fn background_sector_production_system(
             });
         }
 
-        if pf.kind == FactoryKind::FleetShipyard && completed_cycles > 0 {
+        if pf.kind == FactoryKind::FleetShipyard && local_garrison_added > 0 {
             let unit_kind = pf.shipyard_recipe.fleet_unit_kind();
             let ustats = fleet_unit_stats(unit_kind);
             let entry = registry.sectors.entry(pf.sector_id).or_default();
-            for _ in 0..completed_cycles {
+            for _ in 0..local_garrison_added {
                 if entry.garrison_units.len() >= MAX_SECTOR_FLEET_UNITS {
                     break;
                 }
@@ -1647,6 +2464,7 @@ pub fn refresh_empire_overview_system(
     active_sector: Res<ActiveSector>,
     registry: Res<SectorRegistry>,
     transit_registry: Res<FleetTransitRegistry>,
+    reserve_state: Res<EmpireReserveState>,
     mut raid_state: ResMut<SectorRaidState>,
     mut cache: ResMut<EmpireOverviewCache>,
     mut alert_msgs: MessageWriter<EmpireAlertMessage>,
@@ -1696,26 +2514,41 @@ pub fn refresh_empire_overview_system(
         })
         .collect();
     let live_hub_ids: Vec<u64> = live_hubs.iter().map(|(id, ..)| *id).collect();
-    let live_turrets: Vec<(Vec2, f32, f32)> = turrets_q
+    let live_turrets: Vec<(TurretKind, Vec2, f32, f32)> = turrets_q
         .iter()
         .filter(|(t, _, hp)| t.structure_id > 0 && !is_destroyed(hp.current))
-        .map(|(t, p, hp)| (p.0, hp.current.max(0.0), turret_stats(t.kind).hp.max(1.0)))
+        .map(|(t, p, hp)| {
+            (
+                t.kind,
+                p.0,
+                hp.current.max(0.0),
+                turret_stats(t.kind).hp.max(1.0),
+            )
+        })
         .collect();
-    let live_factories: Vec<(u64, FactoryKind, ForgeRecipe, ShipyardRecipe, f32, f32)> =
-        factories_q
-            .iter()
-            .filter(|(_, _, hp)| !is_destroyed(hp.current))
-            .map(|(f, _, hp)| {
-                (
-                    f.parent_hub_id,
-                    f.kind,
-                    f.forge_recipe,
-                    f.shipyard_recipe,
-                    hp.current.max(0.0),
-                    factory_stats(f.kind).hp.max(1.0),
-                )
-            })
-            .collect();
+    let live_factories: Vec<(
+        u64,
+        FactoryKind,
+        ForgeRecipe,
+        ShipyardRecipe,
+        bool,
+        f32,
+        f32,
+    )> = factories_q
+        .iter()
+        .filter(|(_, _, hp)| !is_destroyed(hp.current))
+        .map(|(f, _, hp)| {
+            (
+                f.parent_hub_id,
+                f.kind,
+                f.forge_recipe,
+                f.shipyard_recipe,
+                f.paused,
+                hp.current.max(0.0),
+                factory_stats(f.kind).hp.max(1.0),
+            )
+        })
+        .collect();
 
     total_turrets += live_turrets.len();
 
@@ -1746,19 +2579,27 @@ pub fn refresh_empire_overview_system(
         econ_hubs.push(EconomyHubInput { tier, best_grade });
 
         let mut lowest_ratio = (hp / max_hp).clamp(0.0, 1.0);
+        let (mut repair_credits, mut repair_scrap) =
+            structure_repair_cost(StructureKind::MiningHub, hp, max_hp);
         let mut turret_count = 0usize;
-        for &(tpos, thp, tmax) in &live_turrets {
+        for &(tkind, tpos, thp, tmax) in &live_turrets {
             if tpos.distance(hub_pos) <= MINING_HUB_TURRET_PERIMETER_RADIUS {
                 turret_count += 1;
                 lowest_ratio = lowest_ratio.min((thp / tmax).clamp(0.0, 1.0));
+                let (c, s) = structure_repair_cost(StructureKind::Turret(tkind), thp, tmax);
+                repair_credits = repair_credits.saturating_add(c);
+                repair_scrap = repair_scrap.saturating_add(s);
             }
         }
 
         let mut factory_count = 0usize;
-        for &(parent_id, _, _, _, fhp, fmax) in &live_factories {
+        for &(parent_id, fkind, _, _, _, fhp, fmax) in &live_factories {
             if parent_id == hub_id || (parent_id == 0 && live_hubs.len() == 1) {
                 factory_count += 1;
                 lowest_ratio = lowest_ratio.min((fhp / fmax).clamp(0.0, 1.0));
+                let (c, s) = structure_repair_cost(StructureKind::Factory(fkind), fhp, fmax);
+                repair_credits = repair_credits.saturating_add(c);
+                repair_scrap = repair_scrap.saturating_add(s);
             }
         }
 
@@ -1792,20 +2633,25 @@ pub fn refresh_empire_overview_system(
             defense_rating,
             under_attack,
             active_raiders,
+            repair_credits,
+            repair_scrap,
         });
     }
 
-    for &(parent_id, kind, forge_recipe, shipyard_recipe, _, _) in &live_factories {
-        let has_power = if parent_id > 0 {
+    for &(parent_id, kind, forge_recipe, shipyard_recipe, paused, _, _) in &live_factories {
+        let powered = if parent_id > 0 {
             live_hub_ids.contains(&parent_id)
         } else {
             !live_hub_ids.is_empty()
         };
+        let is_running = powered
+            && !paused
+            && !(kind == FactoryKind::FleetShipyard && reserve_state.shipyards_globally_paused);
         econ_factories.push(EconomyFactoryInput {
             kind,
             forge_recipe,
             shipyard_recipe,
-            has_power,
+            has_power: is_running,
         });
     }
 
@@ -1822,14 +2668,14 @@ pub fn refresh_empire_overview_system(
             .map(|s| s.structure_id)
             .collect();
 
-        let sec_turrets: Vec<(Position, f32, f32)> = data
+        let sec_turrets: Vec<(TurretKind, Position, f32, f32)> = data
             .structures
             .iter()
             .filter_map(|s| {
                 if let StructureKind::Turret(tk) = s.kind
                     && s.hp > 0.0
                 {
-                    Some((s.position, s.hp, turret_stats(tk).hp.max(1.0)))
+                    Some((tk, s.position, s.hp, turret_stats(tk).hp.max(1.0)))
                 } else {
                     None
                 }
@@ -1848,6 +2694,11 @@ pub fn refresh_empire_overview_system(
                 FleetUnitKind::VanguardInterceptor => entry.0 += 1,
                 FleetUnitKind::AegisSupportDrone => entry.1 += 1,
                 FleetUnitKind::SiegeFrigate => entry.2 += 1,
+            }
+        }
+        for u in &data.sweep_units {
+            if u.hp > 0.0 {
+                total_fleet_ships += 1;
             }
         }
 
@@ -1871,14 +2722,20 @@ pub fn refresh_empire_overview_system(
                     let max_hp = tier_stats.max_hp.max(1.0);
                     let max_sh = tier_stats.max_shield.max(1.0);
                     let mut lowest_ratio = (st.hp / max_hp).clamp(0.0, 1.0);
+                    let (mut repair_credits, mut repair_scrap) =
+                        structure_repair_cost(StructureKind::MiningHub, st.hp, max_hp);
 
                     let mut turret_count = 0usize;
-                    for &(tpos, thp, tmax) in &sec_turrets {
+                    for &(tkind, tpos, thp, tmax) in &sec_turrets {
                         if domain::math::distance(tpos, st.position)
                             <= MINING_HUB_TURRET_PERIMETER_RADIUS
                         {
                             turret_count += 1;
                             lowest_ratio = lowest_ratio.min((thp / tmax).clamp(0.0, 1.0));
+                            let (c, s) =
+                                structure_repair_cost(StructureKind::Turret(tkind), thp, tmax);
+                            repair_credits = repair_credits.saturating_add(c);
+                            repair_scrap = repair_scrap.saturating_add(s);
                         }
                     }
 
@@ -1892,6 +2749,10 @@ pub fn refresh_empire_overview_system(
                             factory_count += 1;
                             let fmax = factory_stats(fk).hp.max(1.0);
                             lowest_ratio = lowest_ratio.min((fst.hp / fmax).clamp(0.0, 1.0));
+                            let (c, s) =
+                                structure_repair_cost(StructureKind::Factory(fk), fst.hp, fmax);
+                            repair_credits = repair_credits.saturating_add(c);
+                            repair_scrap = repair_scrap.saturating_add(s);
                         }
                     }
 
@@ -1933,19 +2794,25 @@ pub fn refresh_empire_overview_system(
                         defense_rating,
                         under_attack,
                         active_raiders,
+                        repair_credits,
+                        repair_scrap,
                     });
                 }
                 StructureKind::Factory(fkind) => {
-                    let has_power = if st.parent_hub_id > 0 {
+                    let powered = if st.parent_hub_id > 0 {
                         sec_hub_ids.contains(&st.parent_hub_id)
                     } else {
                         !sec_hub_ids.is_empty()
                     };
+                    let is_running = powered
+                        && !st.paused
+                        && !(fkind == FactoryKind::FleetShipyard
+                            && reserve_state.shipyards_globally_paused);
                     econ_factories.push(EconomyFactoryInput {
                         kind: fkind,
                         forge_recipe: st.forge_recipe,
                         shipyard_recipe: st.shipyard_recipe,
-                        has_power,
+                        has_power: is_running,
                     });
                 }
                 StructureKind::Turret(_) => {}
@@ -1963,6 +2830,9 @@ pub fn refresh_empire_overview_system(
         total_turrets,
         total_fleet_ships,
         ships_in_transit,
+        reserve_state.pool,
+        0,
+        reserve_state.shipyards_globally_paused,
     );
 
     if economy.has_ore_bottleneck && raid_state.bottleneck_alert_cooldown <= 0.0 {
@@ -1979,8 +2849,53 @@ pub fn refresh_empire_overview_system(
         });
     }
 
+    // 3. Build SectorSweepSnapshots for all 3 open sectors
+    let mut sweep_snapshots: Vec<SectorSweepSnapshot> = Vec::with_capacity(3);
+    for sec in [
+        SectorId::FrontierBay,
+        SectorId::AmberBelt,
+        SectorId::CrimsonRift,
+    ] {
+        let order = registry
+            .sectors
+            .get(&sec)
+            .map_or_else(Default::default, |d| d.sweep_order);
+        let (mut live_v, mut live_a, mut live_f) = (0u32, 0u32, 0u32);
+        if sec == active {
+            for (unit, hp) in &fleet_q {
+                if !is_destroyed(hp.current)
+                    && matches!(unit.assignment, FleetAssignment::SectorSweep { .. })
+                {
+                    match unit.kind {
+                        FleetUnitKind::VanguardInterceptor => live_v += 1,
+                        FleetUnitKind::AegisSupportDrone => live_a += 1,
+                        FleetUnitKind::SiegeFrigate => live_f += 1,
+                    }
+                }
+            }
+        } else if let Some(data) = registry.sectors.get(&sec) {
+            for u in &data.sweep_units {
+                if u.hp > 0.0 {
+                    match u.kind {
+                        FleetUnitKind::VanguardInterceptor => live_v += 1,
+                        FleetUnitKind::AegisSupportDrone => live_a += 1,
+                        FleetUnitKind::SiegeFrigate => live_f += 1,
+                    }
+                }
+            }
+        }
+        sweep_snapshots.push(SectorSweepSnapshot {
+            sector: sec,
+            order,
+            live_vanguards: live_v,
+            live_aegis: live_a,
+            live_frigates: live_f,
+        });
+    }
+
     cache.outposts = outposts;
     cache.economy = economy;
+    cache.sweep_snapshots = sweep_snapshots;
 }
 
 /// Despawns destroyed [`MiningHub`] and [`OutpostFactory`] entities in `SimSet::Combat`, removes

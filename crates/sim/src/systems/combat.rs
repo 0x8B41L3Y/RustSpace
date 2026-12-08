@@ -15,16 +15,18 @@ use domain::loot::{LootKind, roll_enemy_cargo_drop};
 use domain::math::distance;
 use domain::models::{AlienType, Faction, LaserAmmoType};
 use domain::movement::clamp_to_world_bounds;
+use domain::repair::calculate_out_of_combat_regen;
 use domain::sector::{SectorId, sector_definition};
 use domain::status_effects::{
     ChainLightningCandidate, apply_ammo_status_effect, find_chain_lightning_targets,
 };
 
 use crate::components::{
-    Alien, AlliedShieldTether, AmbientShip, AsteroidNode, BaseSafeZone, CarrierSpawner, Combatant,
-    DashState, DefenseTurret, FleetOrder, FleetUnit, Health, HomingRocket, JumpGate,
-    LaserProjectile, LastHitTime, LootPickup, MiningBot, MiningHub, MiteOwner, OutpostFactory,
-    Player, Position2D, ProximityMine, Shield, SniperTelegraph, StatusEffects, WarpCore,
+    Alien, AlliedShieldTether, AmbientShip, AsteroidNode, BaseSafeZone, CarrierSpawner,
+    CombatDamageTimer, Combatant, DashState, DefenseTurret, FleetOrder, FleetUnit, Health,
+    HomingRocket, JumpGate, LaserProjectile, LastHitTime, LootPickup, MiningBot, MiningHub,
+    MiteOwner, OutpostFactory, Player, Position2D, ProximityMine, Shield, SniperTelegraph,
+    StatusEffects, WarpCore,
 };
 use crate::messages::{
     AlienDestroyedMessage, AlienHitMessage, ChainLightningMessage, PlayerDestroyedMessage,
@@ -55,6 +57,7 @@ pub type CombatantHitQuery<'w, 's> = Query<
         Option<&'static DashState>,
         Option<&'static Alien>,
         Option<&'static Player>,
+        Option<&'static mut CombatDamageTimer>,
     ),
     (
         Without<LaserProjectile>,
@@ -91,7 +94,7 @@ pub(super) fn apply_combat_hit(
     msgs: &mut CombatHitMessages,
 ) {
     let (target_pos, target_faction, is_player, alien_id_opt, had_shield) = {
-        let Ok((_, combatant, pos, health, shield, _, _, dash, alien, player)) =
+        let Ok((_, combatant, pos, health, shield, _, _, dash, alien, player, _)) =
             combatants_q.get(target_entity)
         else {
             return;
@@ -128,8 +131,7 @@ pub(super) fn apply_combat_hit(
             if cand_entity == target_entity {
                 continue;
             }
-            if let Ok((_, cand_c, cand_pos, cand_hp, _, _, _, _, _, _)) =
-                combatants_q.get(cand_entity)
+            if let Ok((_, cand_c, cand_pos, cand_hp, ..)) = combatants_q.get(cand_entity)
                 && cand_c.is_targetable
                 && !is_destroyed(cand_hp.current)
                 && attacker_faction.is_hostile_to(cand_c.faction)
@@ -160,7 +162,7 @@ pub(super) fn apply_combat_hit(
     let mut owner_new_shield: Option<(Entity, f32, Vec2, f32)> = None;
 
     let (shield_damage, hp_damage) = {
-        let Ok((_, _, _, mut health, mut shield, mut status, mut last_hit, _, _, _)) =
+        let Ok((_, _, _, mut health, mut shield, mut status, mut last_hit, _, _, _, mut dmg_timer)) =
             combatants_q.get_mut(target_entity)
         else {
             return;
@@ -190,6 +192,11 @@ pub(super) fn apply_combat_hit(
 
         if let Some(ref mut last) = last_hit {
             last.0 = now_secs;
+        }
+        if (result.0 > 0.0 || result.1 > 0.0)
+            && let Some(ref mut timer) = dmg_timer
+        {
+            timer.secs_since_damage = 0.0;
         }
         if let Some(ref mut st) = status {
             apply_ammo_status_effect(&mut st.active, ammo_type);
@@ -262,8 +269,19 @@ pub(super) fn apply_combat_hit(
             .map(|(e, _)| e);
 
         if let Some(thorns_target) = nearest
-            && let Ok((te, _, tpos, mut thp, mut tsh, _, mut tlast, _, talien, tplayer)) =
-                combatants_q.get_mut(thorns_target)
+            && let Ok((
+                te,
+                _,
+                tpos,
+                mut thp,
+                mut tsh,
+                _,
+                mut tlast,
+                _,
+                talien,
+                tplayer,
+                mut tdmg_timer,
+            )) = combatants_q.get_mut(thorns_target)
         {
             let thorns_dmg = damage * player_thorns_ratio;
             let tdmg = distribute_damage(thorns_dmg, tsh.current, thp.current, SHIELD_DAMAGE_RATIO);
@@ -271,6 +289,11 @@ pub(super) fn apply_combat_hit(
             thp.current = tdmg.remaining_hp;
             if let Some(ref mut last) = tlast {
                 last.0 = now_secs;
+            }
+            if (tdmg.shield_damage > 0.0 || tdmg.hp_damage > 0.0)
+                && let Some(ref mut timer) = tdmg_timer
+            {
+                timer.secs_since_damage = 0.0;
             }
 
             msgs.thorns.write(ThornsArcMessage {
@@ -323,8 +346,19 @@ pub(super) fn apply_combat_hit(
         for jump_id in jumped_ids {
             if let Some(&(jump_entity, _, jump_pos)) =
                 chain_candidates.iter().find(|&&(_, id, _)| id == jump_id)
-                && let Ok((je, _, jp, mut jhp, mut jsh, _, mut jlast, _, jalien, jplayer)) =
-                    combatants_q.get_mut(jump_entity)
+                && let Ok((
+                    je,
+                    _,
+                    jp,
+                    mut jhp,
+                    mut jsh,
+                    _,
+                    mut jlast,
+                    _,
+                    jalien,
+                    jplayer,
+                    mut jdmg_timer,
+                )) = combatants_q.get_mut(jump_entity)
                 && !is_destroyed(jhp.current)
             {
                 let dmg =
@@ -333,6 +367,11 @@ pub(super) fn apply_combat_hit(
                 jhp.current = dmg.remaining_hp;
                 if let Some(ref mut last) = jlast {
                     last.0 = now_secs;
+                }
+                if (dmg.shield_damage > 0.0 || dmg.hp_damage > 0.0)
+                    && let Some(ref mut timer) = jdmg_timer
+                {
+                    timer.secs_since_damage = 0.0;
                 }
 
                 msgs.chain.write(ChainLightningMessage {
@@ -627,5 +666,73 @@ pub fn player_death_and_respawn_system(
         fshield.current = fshield.max;
         commands.entity(entity).remove::<AlliedShieldTether>();
         slot += 1;
+    }
+}
+
+/// Regenerates shields out-of-combat (`6.0s` delay) for all `Alien`, `FleetUnit`,
+/// `MiningHub`, `OutpostFactory`, `DefenseTurret`, and `WarpCore` entities, plus
+/// out-of-combat (`8.0s` delay) hull repair for allied `FleetUnit`s in `SimSet::Repair`.
+#[allow(clippy::type_complexity)]
+pub fn entity_shield_and_fleet_repair_system(
+    time: Res<Time<Fixed>>,
+    mut entities_q: Query<
+        (
+            &mut CombatDamageTimer,
+            &mut Health,
+            &mut Shield,
+            Option<&Alien>,
+            Option<&FleetUnit>,
+            Option<&MiningHub>,
+            Option<&OutpostFactory>,
+            Option<&DefenseTurret>,
+            Option<&WarpCore>,
+        ),
+        Without<Player>,
+    >,
+) {
+    const SHIELD_REGEN_DELAY_SECS: f32 = 6.0;
+    const SHIP_SHIELD_REGEN_RATE_PER_SEC: f32 = 0.08;
+    const STRUCTURE_SHIELD_REGEN_RATE_PER_SEC: f32 = 0.06;
+    const FLEET_HULL_REPAIR_DELAY_SECS: f32 = 8.0;
+    const FLEET_HULL_REPAIR_RATE_PER_SEC: f32 = 0.05;
+
+    let dt = time.delta_secs();
+    for (mut timer, mut health, mut shield, alien, fleet_unit, hub, factory, turret, warp_core) in
+        &mut entities_q
+    {
+        if is_destroyed(health.current) {
+            continue;
+        }
+        timer.secs_since_damage += dt;
+
+        let shield_rate = if alien.is_some() || fleet_unit.is_some() {
+            SHIP_SHIELD_REGEN_RATE_PER_SEC
+        } else if hub.is_some() || factory.is_some() || turret.is_some() || warp_core.is_some() {
+            STRUCTURE_SHIELD_REGEN_RATE_PER_SEC
+        } else {
+            0.0
+        };
+
+        if shield_rate > 0.0 {
+            shield.current = calculate_out_of_combat_regen(
+                shield.current,
+                shield.max,
+                timer.secs_since_damage,
+                SHIELD_REGEN_DELAY_SECS,
+                shield_rate,
+                dt,
+            );
+        }
+
+        if fleet_unit.is_some() {
+            health.current = calculate_out_of_combat_regen(
+                health.current,
+                health.max,
+                timer.secs_since_damage,
+                FLEET_HULL_REPAIR_DELAY_SECS,
+                FLEET_HULL_REPAIR_RATE_PER_SEC,
+                dt,
+            );
+        }
     }
 }

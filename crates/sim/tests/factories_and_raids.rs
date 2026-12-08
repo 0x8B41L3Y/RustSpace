@@ -9,14 +9,16 @@ use bevy::time::TimeUpdateStrategy;
 use domain::defense::TurretKind;
 use domain::fleet::{FleetAssignment, FleetUnitKind, fleet_unit_stats};
 use domain::industry::{
-    FactoryKind, ForgeRecipe, ShipyardRecipe, StructureKind, sector_asteroid_nodes,
+    FactoryKind, ForgeRecipe, ShipyardOutputMode, ShipyardRecipe, StructureKind,
+    sector_asteroid_nodes,
 };
 use domain::sector::SectorId;
 use sim::{
     ActiveSector, AmmoStock, FleetUnit, JumpGate, LaserProjectile, OutpostFactory,
     OutpostRaidStartedMessage, PlaceOutpostStructureMessage, Player, PlayerInput, PlayerLoadout,
     PlayerProgression, Position2D, RaiderTarget, RecruitFleetUnitMessage, SIM_FIXED_HZ,
-    SectorRaidEntry, SectorRaidState, SetFactoryRecipeMessage, SimPlugin,
+    SectorRaidEntry, SectorRaidState, SetFactoryRecipeMessage, SetShipyardOutputModeMessage,
+    SimPlugin,
 };
 
 fn build_headless_sim_app(shuffle_seed: u64) -> App {
@@ -194,6 +196,10 @@ fn test_fleet_shipyard_constructs_fleet_unit_up_to_command_cap() {
         structure_id: shipyard_id,
         forge_recipe: None,
         shipyard_recipe: Some(ShipyardRecipe::VanguardInterceptor),
+    });
+    app.world_mut().write_message(SetShipyardOutputModeMessage {
+        structure_id: shipyard_id,
+        output_mode: ShipyardOutputMode::LocalGarrison,
     });
 
     // Pre-fill all but 1 CMD slot on DartMk1 so the shipyard builds 1 VanguardInterceptor to hit max CMD
