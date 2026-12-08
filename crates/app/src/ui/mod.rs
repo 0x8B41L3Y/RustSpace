@@ -1,7 +1,9 @@
 //! Dark sci-fi Bevy 0.20.1 UI overlay: Main HUD, Controls Guide, Collapsible Dev Bar,
 //! Bottom Action Bar, Live Minimap, Animated Toasts, Station Shop Modal, and Ship Hangar Modal.
 
+mod alerts;
 mod dev_bar;
+mod empire_modal;
 mod hangar;
 mod hud;
 mod minimap;
@@ -22,7 +24,7 @@ use domain::config::{MAX_UPGRADE_TIER, ammo_pack_for, item_catalog, reactor_core
 use domain::defense::{TurretKind, turret_stats};
 use domain::economy::{can_afford, can_purchase_item, can_upgrade_item};
 use domain::equipment::can_equip_item;
-use domain::fleet::{FleetUnitKind, dismiss_credit_refund, fleet_unit_stats};
+use domain::fleet::{FleetAssignment, FleetUnitKind, dismiss_credit_refund, fleet_unit_stats};
 use domain::industry::{
     ForgeRecipe, MAX_MINING_HUB_TIER, ShipyardRecipe, StructureKind, mining_hub_upgrade_cost,
     structure_sell_refund, structure_sell_refund_full, structure_stats,
@@ -32,17 +34,20 @@ use domain::progression::{
     MAX_SHIP_UPGRADE_TIER, ShipHullId, ShipUpgradeKind, ship_hull_def, ship_upgrade_cost,
     ship_upgrade_name,
 };
+use domain::sector::{SectorId, sector_definition};
 use domain::settings::{BloomPreset, DisplaySettings, FpsLimit};
 use sim::{
-    AmmoStock, DefenseCoreDestroyedMessage, DefenseWaveClearedMessage, DefenseWaveStartedMessage,
-    DevCommandMessage, DismissFleetUnitMessage, FleetOrderCommand, FleetStance, FleetUnit, Health,
+    AmmoStock, AssignFleetToGarrisonMessage, DefenseCoreDestroyedMessage,
+    DefenseWaveClearedMessage, DefenseWaveStartedMessage, DevCommandMessage,
+    DismissFleetUnitMessage, DispatchCrossSectorTransitMessage, EmpireOverviewCache,
+    FleetOrderCommand, FleetStance, FleetTransitRegistry, FleetUnit, Health,
     IssueFleetOrderMessage, MiningHub, OutpostFactory, OutpostRaidStartedMessage,
     OutpostStructureDestroyedMessage, OutpostStructurePlacedMessage, PlayerInput, PlayerLoadout,
     PlayerProgression, PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage,
-    PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, RecruitFleetUnitMessage,
-    SelectShipHullMessage, SellOutpostStructureMessage, SetFactoryRecipeMessage,
-    SetFleetStanceMessage, Shield, SimPaused, StartDefenseWaveEarlyMessage, ToggleEquipMessage,
-    UpgradeItemMessage, UpgradeMiningHubMessage,
+    PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, RecallGarrisonToWingMessage,
+    RecruitFleetUnitMessage, SelectShipHullMessage, SellOutpostStructureMessage,
+    SetFactoryRecipeMessage, SetFleetStanceMessage, Shield, SimPaused,
+    StartDefenseWaveEarlyMessage, ToggleEquipMessage, UpgradeItemMessage, UpgradeMiningHubMessage,
 };
 
 use crate::AppSet;
@@ -68,6 +73,14 @@ pub enum ActiveModal {
     Shop,
     Hangar,
     Settings,
+    Empire,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EmpireTab {
+    #[default]
+    Outposts,
+    Economy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -108,6 +121,10 @@ pub struct UiState {
     pub active_modal: ActiveModal,
     pub shop_tab: ShopTab,
     pub settings_tab: SettingsTab,
+    pub empire_tab: EmpireTab,
+    pub empire_redeploy_source: Option<(SectorId, u64)>,
+    pub empire_redeploy_dest: Option<(SectorId, u64)>,
+    pub empire_highlight_hub: Option<(SectorId, u64)>,
     pub show_controls: bool,
     pub show_dev_bar: bool,
     pub show_outpost_bar: bool,
@@ -122,6 +139,31 @@ pub(super) enum UiAction {
     OpenShop,
     OpenHangar,
     OpenSettings,
+    OpenEmpire,
+    SelectEmpireTab(EmpireTab),
+    SelectRedeploySource {
+        sector: SectorId,
+        hub_id: u64,
+    },
+    SelectRedeployDest {
+        sector: SectorId,
+        hub_id: u64,
+    },
+    DispatchTroops {
+        from_sector: SectorId,
+        from_hub_id: u64,
+        to_sector: SectorId,
+        to_hub_id: u64,
+        vanguards: u32,
+        aegis_drones: u32,
+        frigates: u32,
+    },
+    OpenEmpireForAlert {
+        sector: SectorId,
+        hub_id: Option<u64>,
+        alert_id: u64,
+    },
+    DismissAlert(u64),
     CloseModal,
     SelectShopTab(ShopTab),
     SelectAmmo(LaserAmmoType),
@@ -138,6 +180,8 @@ pub(super) enum UiAction {
     ArmOutpostPlacement(StructureKind),
     UpgradeSelectedHub,
     SellSelectedHub,
+    AssignSelectedToHub,
+    RecallHubGarrisonToWing,
     SetSelectedForgeRecipe(ForgeRecipe),
     SetSelectedShipyardRecipe(ShipyardRecipe),
     SellSelectedFactory,
@@ -191,34 +235,49 @@ impl Plugin for GameUiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<UiState>()
             .init_resource::<ToastSequence>()
+            .init_resource::<alerts::HudAlertFeed>()
             .init_resource::<hud::HudAnimationState>()
             .init_resource::<minimap::MinimapBlipPool>()
             .add_message::<UiToastMessage>()
             .add_observer(handle_ui_button_clicks)
-            .add_systems(Startup, (hud::spawn_main_hud, spawn_toast_container))
+            .add_systems(
+                Startup,
+                (
+                    hud::spawn_main_hud,
+                    spawn_toast_container,
+                    alerts::spawn_alert_stack_container,
+                ),
+            )
             .add_systems(
                 Update,
                 (
-                    handle_ui_hotkeys,
-                    sync_sim_pause,
-                    hud::update_control_mode_pill_system,
-                    hud::update_hud_telemetry_bars_system,
-                    hud::update_hud_action_bar_system,
-                    hud::update_fleet_stance_bar_system,
-                    hud::update_defense_hud_system,
-                    hud::update_outpost_hud_system,
-                    hud::update_hub_inspector_system,
-                    hud::update_factory_inspector_and_raid_banner_system,
-                    hud::update_jump_gate_prompt_system,
-                    defense_wave_toasts_system,
-                    outpost_toasts_system,
-                    minimap::update_minimap,
-                    rebuild_modal_if_dirty,
-                    handle_toast_messages_system,
-                    animate_toasts_system,
-                    animate_ui_buttons_system,
-                    play_ui_hover_sound_system,
-                    sync_ui_cursor_system,
+                    (
+                        handle_ui_hotkeys,
+                        sync_sim_pause,
+                        hud::update_control_mode_pill_system,
+                        hud::update_hud_telemetry_bars_system,
+                        hud::update_hud_action_bar_system,
+                        hud::update_fleet_stance_bar_system,
+                        hud::update_defense_hud_system,
+                        hud::update_outpost_hud_system,
+                        hud::update_hub_inspector_system,
+                        hud::update_factory_inspector_and_raid_banner_system,
+                        hud::update_jump_gate_prompt_system,
+                    )
+                        .chain(),
+                    (
+                        defense_wave_toasts_system,
+                        outpost_toasts_system,
+                        alerts::update_hud_alert_stack_system,
+                        minimap::update_minimap,
+                        rebuild_modal_if_dirty,
+                        handle_toast_messages_system,
+                        animate_toasts_system,
+                        animate_ui_buttons_system,
+                        play_ui_hover_sound_system,
+                        sync_ui_cursor_system,
+                    )
+                        .chain(),
                 )
                     .chain()
                     .after(sim::systems::process_economy_and_loadout_system)
@@ -300,6 +359,15 @@ fn handle_ui_hotkeys(
         ui_state.modal_dirty = true;
     }
 
+    if keys.just_pressed(KeyCode::KeyM) || keys.just_pressed(KeyCode::F2) {
+        ui_state.active_modal = if ui_state.active_modal == ActiveModal::Empire {
+            ActiveModal::None
+        } else {
+            ActiveModal::Empire
+        };
+        ui_state.modal_dirty = true;
+    }
+
     if keys.just_pressed(KeyCode::Backquote) {
         ui_state.show_dev_bar = !ui_state.show_dev_bar;
     }
@@ -332,6 +400,9 @@ struct UiActionMessages<'w> {
     dismiss_fleet: MessageWriter<'w, DismissFleetUnitMessage>,
     set_fleet_stance: MessageWriter<'w, SetFleetStanceMessage>,
     issue_fleet_order: MessageWriter<'w, IssueFleetOrderMessage>,
+    assign_garrison: MessageWriter<'w, AssignFleetToGarrisonMessage>,
+    recall_garrison: MessageWriter<'w, RecallGarrisonToWingMessage>,
+    dispatch_transit: MessageWriter<'w, DispatchCrossSectorTransitMessage>,
     start_defense_wave: MessageWriter<'w, StartDefenseWaveEarlyMessage>,
     upgrade_hub: MessageWriter<'w, UpgradeMiningHubMessage>,
     sell_outpost: MessageWriter<'w, SellOutpostStructureMessage>,
@@ -376,6 +447,7 @@ fn handle_ui_button_clicks(
     mut click: On<PointerClick>,
     mut commands: Commands,
     mut ui_state: ResMut<UiState>,
+    mut alert_feed: ResMut<alerts::HudAlertFeed>,
     mut control_mode: ResMut<ControlMode>,
     mut fleet_selection: ResMut<FleetSelection>,
     mut live_cam: ResMut<LiveCameraState>,
@@ -437,6 +509,90 @@ fn handle_ui_button_clicks(
             };
             save_state.reset_confirm_armed = false;
             ui_state.modal_dirty = true;
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::OpenEmpire => {
+            ui_state.active_modal = if ui_state.active_modal == ActiveModal::Empire {
+                ActiveModal::None
+            } else {
+                ActiveModal::Empire
+            };
+            ui_state.modal_dirty = true;
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::SelectEmpireTab(tab) => {
+            ui_state.empire_tab = *tab;
+            ui_state.modal_dirty = true;
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::SelectRedeploySource { sector, hub_id } => {
+            let key = (*sector, *hub_id);
+            if ui_state.empire_redeploy_source == Some(key) {
+                ui_state.empire_redeploy_source = None;
+            } else {
+                ui_state.empire_redeploy_source = Some(key);
+                if ui_state.empire_redeploy_dest == Some(key) {
+                    ui_state.empire_redeploy_dest = None;
+                }
+            }
+            ui_state.modal_dirty = true;
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::SelectRedeployDest { sector, hub_id } => {
+            ui_state.empire_redeploy_dest = Some((*sector, *hub_id));
+            ui_state.modal_dirty = true;
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::DispatchTroops {
+            from_sector,
+            from_hub_id,
+            to_sector,
+            to_hub_id,
+            vanguards,
+            aegis_drones,
+            frigates,
+        } => {
+            let total = *vanguards + *aegis_drones + *frigates;
+            if total == 0 {
+                msgs.toasts.write(UiToastMessage {
+                    kind: ToastKind::Warning,
+                    text: "No garrison ships available to dispatch".to_string(),
+                });
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            } else {
+                msgs.dispatch_transit
+                    .write(DispatchCrossSectorTransitMessage {
+                        from_sector: *from_sector,
+                        from_hub_id: Some(*from_hub_id),
+                        to_sector: *to_sector,
+                        to_hub_id: *to_hub_id,
+                        vanguards: *vanguards,
+                        aegis_drones: *aegis_drones,
+                        frigates: *frigates,
+                    });
+                let dest_name = sector_definition(*to_sector).name;
+                msgs.toasts.write(UiToastMessage {
+                    kind: ToastKind::Info,
+                    text: format!("Dispatched reinforcements → {dest_name} Hub #{to_hub_id}"),
+                });
+                ui_state.modal_dirty = true;
+                (FLASH_CYAN, Some(UiSoundEvent::Success))
+            }
+        }
+        UiAction::OpenEmpireForAlert {
+            sector,
+            hub_id,
+            alert_id,
+        } => {
+            ui_state.active_modal = ActiveModal::Empire;
+            ui_state.empire_tab = EmpireTab::Outposts;
+            ui_state.empire_highlight_hub = hub_id.map(|id| (*sector, id));
+            ui_state.modal_dirty = true;
+            alert_feed.dismiss(*alert_id);
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::DismissAlert(alert_id) => {
+            alert_feed.dismiss(*alert_id);
             (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::CloseModal => {
@@ -797,6 +953,59 @@ fn handle_ui_button_clicks(
                 (FLASH_RED, Some(UiSoundEvent::Error))
             }
         }
+        UiAction::AssignSelectedToHub => {
+            if let Some(hub_id) = fleet_selection.selected_hub_id
+                && !fleet_selection.selected_unit_ids.is_empty()
+            {
+                let count = fleet_selection.selected_unit_ids.len();
+                msgs.assign_garrison.write(AssignFleetToGarrisonMessage {
+                    unit_ids: fleet_selection.selected_unit_ids.clone(),
+                    hub_id,
+                });
+                let noun = if count == 1 { "ship" } else { "ships" };
+                msgs.toasts.write(UiToastMessage {
+                    kind: ToastKind::Info,
+                    text: format!("Assigned {count} {noun} to Mining Hub Garrison"),
+                });
+                (FLASH_CYAN, Some(UiSoundEvent::Success))
+            } else {
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            }
+        }
+        UiAction::RecallHubGarrisonToWing => {
+            if let Some(hub_id) = fleet_selection.selected_hub_id {
+                let garrison_ids: Vec<u64> = queries
+                    .fleet
+                    .iter()
+                    .filter(|(u, hp)| {
+                        !is_destroyed(hp.current)
+                            && matches!(
+                                u.assignment,
+                                FleetAssignment::Garrison { hub_id: hid, .. } if hid == hub_id
+                            )
+                    })
+                    .map(|(u, _)| u.id)
+                    .collect();
+                if garrison_ids.is_empty() {
+                    msgs.toasts.write(UiToastMessage {
+                        kind: ToastKind::Warning,
+                        text: "No Garrison Ships Stationed at Hub".to_string(),
+                    });
+                    (FLASH_RED, Some(UiSoundEvent::Error))
+                } else {
+                    msgs.recall_garrison.write(RecallGarrisonToWingMessage {
+                        unit_ids: garrison_ids,
+                    });
+                    msgs.toasts.write(UiToastMessage {
+                        kind: ToastKind::Info,
+                        text: "Recalled Garrison Ships to Flagship Wing".to_string(),
+                    });
+                    (FLASH_CYAN, Some(UiSoundEvent::Success))
+                }
+            } else {
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            }
+        }
         UiAction::SetSelectedForgeRecipe(recipe) => {
             if let Some(fac_id) = fleet_selection.selected_factory_id {
                 msgs.set_factory_recipe.write(SetFactoryRecipeMessage {
@@ -1055,6 +1264,7 @@ fn handle_ui_button_clicks(
                 DevCommandMessage::SpawnJuggernautNearPlayer => "Juggernaut Spawned",
                 DevCommandMessage::SpawnTestFleetWing => "Test Fleet Wing Deployed",
                 DevCommandMessage::GrantIndustryResources => "+2,000 Ore Granted",
+                DevCommandMessage::SpawnGarrisonArmy => "Garrison Army (+24) Deployed",
             };
             msgs.toasts.write(UiToastMessage {
                 kind: ToastKind::Success,
@@ -1103,6 +1313,8 @@ fn rebuild_modal_if_dirty(
     progression: Res<PlayerProgression>,
     loadout: Res<PlayerLoadout>,
     ammo: Res<AmmoStock>,
+    empire_cache: Res<EmpireOverviewCache>,
+    transit_registry: Res<FleetTransitRegistry>,
     fleet_q: Query<(&FleetUnit, &Health, &Shield)>,
     mut last_fleet_count: Local<usize>,
     existing_modal_q: Query<Entity, With<ModalRoot>>,
@@ -1132,6 +1344,8 @@ fn rebuild_modal_if_dirty(
         || ammo.is_changed()
         || fleet_changed))
         || (ui_state.active_modal == ActiveModal::Settings && settings.is_changed())
+        || (ui_state.active_modal == ActiveModal::Empire
+            && (empire_cache.is_changed() || transit_registry.is_changed()))
     {
         ui_state.modal_dirty = true;
     }
@@ -1166,6 +1380,14 @@ fn rebuild_modal_if_dirty(
                 ui_state.settings_tab,
                 &settings.0,
                 &save_state,
+            );
+        }
+        ActiveModal::Empire => {
+            empire_modal::spawn_empire_modal(
+                &mut commands,
+                &ui_state,
+                &empire_cache,
+                &transit_registry,
             );
         }
     }

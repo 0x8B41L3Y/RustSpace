@@ -2,6 +2,7 @@
 
 use bevy::prelude::*;
 use domain::defense::TurretKind;
+use domain::empire::AlertSeverity;
 use domain::fleet::FleetUnitKind;
 use domain::industry::{FactoryKind, ForgeRecipe, ShipyardRecipe, StructureKind};
 use domain::loot::{LootKind, LootReward};
@@ -151,6 +152,7 @@ pub enum DevCommandMessage {
     SpawnJuggernautNearPlayer,
     SpawnTestFleetWing,
     GrantIndustryResources,
+    SpawnGarrisonArmy,
 }
 
 /// Emitted whenever the player warps through a Jump Gate or respawns back to Frontier Bay.
@@ -371,4 +373,47 @@ pub struct OutpostRaidStartedMessage {
     pub sector: SectorId,
     pub target_pos: Vec2,
     pub raider_count: usize,
+}
+
+/// Request to assign selected [`crate::FleetUnit`]s to a persistent Mining Hub garrison in the active sector.
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub struct AssignFleetToGarrisonMessage {
+    pub unit_ids: Vec<u64>,
+    pub hub_id: u64,
+}
+
+/// Request to recall garrisoned [`crate::FleetUnit`]s back into the Flagship Wing (up to hull command capacity).
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub struct RecallGarrisonToWingMessage {
+    pub unit_ids: Vec<u64>,
+}
+
+/// Request to dispatch troops from a sector/hub to another sector/hub with a transit timer.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DispatchCrossSectorTransitMessage {
+    pub from_sector: SectorId,
+    pub from_hub_id: Option<u64>,
+    pub to_sector: SectorId,
+    pub to_hub_id: u64,
+    pub vanguards: u32,
+    pub aegis_drones: u32,
+    pub frigates: u32,
+}
+
+/// Emitted whenever a cross-sector or intra-sector troop transit squad arrives at its destination.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransitSquadArrivedMessage {
+    pub to_sector: SectorId,
+    pub hub_id: Option<u64>,
+    pub unit_count: usize,
+}
+
+/// Strategic empire-wide alert surfaced in the clickable HUD Alert Stack and procedural klaxon audio.
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub struct EmpireAlertMessage {
+    pub severity: AlertSeverity,
+    pub sector: SectorId,
+    pub hub_id: Option<u64>,
+    pub title: String,
+    pub detail: String,
 }

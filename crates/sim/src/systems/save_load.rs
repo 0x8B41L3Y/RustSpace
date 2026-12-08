@@ -5,7 +5,10 @@ use bevy::prelude::*;
 use domain::combat::is_destroyed;
 use domain::config::{PLAYER_SPAWN_POSITION, reactor_core_catalog};
 use domain::equipment::trim_loadout_for_hull;
-use domain::fleet::{calculate_escort_slot_position, fleet_unit_stats, hull_command_capacity};
+use domain::fleet::{
+    FleetAssignment, TransitSquad, calculate_escort_slot_position, fleet_unit_stats,
+    hull_command_capacity,
+};
 use domain::industry::{SavedSectorRaidState, SavedSectorState};
 use domain::movement::clamp_to_world_bounds;
 use domain::progression::ShipHullId;
@@ -22,9 +25,9 @@ use crate::messages::{
     LoadSaveDataMessage, ResetProgressMessage, SectorChangedMessage, ShipHullChangedMessage,
 };
 use crate::resources::{
-    ActiveSector, AmmoStock, DefenseWaveState, FleetCommandState, NextAlienId,
-    PendingAlienRespawns, PendingBonusBoxRespawns, PlayerInput, PlayerLoadout, PlayerProgression,
-    SectorRaidState, SectorRegistry, SimRng, WorldConfig,
+    ActiveSector, AmmoStock, DefenseWaveState, EmpireOverviewCache, FleetCommandState,
+    FleetTransitRegistry, NextAlienId, PendingAlienRespawns, PendingBonusBoxRespawns, PlayerInput,
+    PlayerLoadout, PlayerProgression, SectorRaidState, SectorRegistry, SimRng, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -47,6 +50,7 @@ pub fn extract_save_data(
     highest_defense_wave: u32,
     sector_outposts: Vec<SavedSectorState>,
     raid_states: Vec<SavedSectorRaidState>,
+    transit_squads: Vec<TransitSquad>,
 ) -> SaveData {
     SaveData {
         sector: active_sector.current,
@@ -75,6 +79,7 @@ pub fn extract_save_data(
         ore: progression.ore,
         sector_outposts,
         raid_states,
+        transit_squads,
     }
 }
 
@@ -86,11 +91,17 @@ pub fn extract_save_data_from_world(world: &mut World) -> Option<SaveData> {
         let (pos, hp, sh) = q.iter(world).next()?;
         (pos.0, *hp, *sh)
     };
-    let fleet_units: Vec<SavedFleetUnit> = {
+    let live_fleet: Vec<(FleetUnit, Health, Shield)> = {
         let mut q = world.query::<(&FleetUnit, &Health, &Shield)>();
-        let mut items: Vec<(usize, u64, SavedFleetUnit)> = q
-            .iter(world)
+        q.iter(world)
             .filter(|(_, hp, _)| !is_destroyed(hp.current))
+            .map(|(u, hp, sh)| (*u, *hp, *sh))
+            .collect()
+    };
+    let fleet_units: Vec<SavedFleetUnit> = {
+        let mut items: Vec<(usize, u64, SavedFleetUnit)> = live_fleet
+            .iter()
+            .filter(|(u, _, _)| u.assignment == FleetAssignment::FlagshipWing)
             .map(|(u, hp, sh)| {
                 (
                     u.slot_index,
@@ -131,14 +142,17 @@ pub fn extract_save_data_from_world(world: &mut World) -> Option<SaveData> {
     let defense_state = world.resource::<DefenseWaveState>();
     let sector_registry = world.resource::<SectorRegistry>();
     let raid_state = world.resource::<SectorRaidState>();
+    let transit_registry = world.resource::<FleetTransitRegistry>();
     let sector_outposts = collect_sector_outposts_for_save(
         active_sector.current,
         sector_registry,
         live_hubs.iter().map(|(h, p, hp, sh)| (h, p, hp, sh)),
         live_turrets.iter().map(|(t, p, hp, sh)| (t, p, hp, sh)),
         live_factories.iter().map(|(f, p, hp, sh)| (f, p, hp, sh)),
+        live_fleet.iter().map(|(u, hp, sh)| (u, hp, sh)),
     );
     let raid_states = raid_state.to_saved_raid_states();
+    let transit_squads = transit_registry.squads.clone();
     Some(extract_save_data(
         active_sector,
         player_pos,
@@ -151,6 +165,7 @@ pub fn extract_save_data_from_world(world: &mut World) -> Option<SaveData> {
         defense_state.highest_wave_cleared,
         sector_outposts,
         raid_states,
+        transit_squads,
     ))
 }
 
@@ -172,6 +187,8 @@ pub struct SectorWorldResources<'w> {
     box_respawns: ResMut<'w, PendingBonusBoxRespawns>,
     sector_registry: ResMut<'w, SectorRegistry>,
     raid_state: ResMut<'w, SectorRaidState>,
+    transit_registry: ResMut<'w, FleetTransitRegistry>,
+    empire_cache: ResMut<'w, EmpireOverviewCache>,
 }
 
 type PlayerRestoreQuery<'w, 's> = Query<
@@ -247,6 +264,8 @@ pub fn save_load_system(
         sector_res.box_respawns.timers.clear();
         *sector_res.sector_registry = SectorRegistry::default();
         *sector_res.raid_state = SectorRaidState::default();
+        *sector_res.transit_registry = FleetTransitRegistry::default();
+        *sector_res.empire_cache = EmpireOverviewCache::default();
 
         let prev_sector = sector_res.active_sector.current;
         sector_res.active_sector.current = SectorId::FrontierBay;
@@ -258,6 +277,7 @@ pub fn save_load_system(
             &mut sector_res.rng,
             &mut sector_res.next_alien_id,
             &sector_res.sector_registry,
+            &mut fleet_state,
         );
 
         let spawn_pos = to_bevy_vec2(PLAYER_SPAWN_POSITION);
@@ -367,6 +387,14 @@ pub fn save_load_system(
     sector_res
         .raid_state
         .load_from_saved_states(data.raid_states);
+    sector_res
+        .transit_registry
+        .load_from_saved(data.transit_squads);
+    *sector_res.empire_cache = EmpireOverviewCache::default();
+
+    // Reset fleet command state before populate_sector_entities so restored garrisons
+    // and FlagshipWing units allocate distinct monotonic unit IDs.
+    *fleet_state = FleetCommandState::default();
 
     let prev_sector = sector_res.active_sector.current;
     sector_res.active_sector.current = data.sector;
@@ -378,6 +406,7 @@ pub fn save_load_system(
         &mut sector_res.rng,
         &mut sector_res.next_alien_id,
         &sector_res.sector_registry,
+        &mut fleet_state,
     );
 
     // 5. Place player at clamped position with clamped HP/Shield
@@ -413,8 +442,7 @@ pub fn save_load_system(
         *ability_cd = AbilityCooldowns::default();
     }
 
-    // 6. Respawn saved Personal Fleet units around arrival_pos (enforcing hull command capacity)
-    *fleet_state = FleetCommandState::default();
+    // 6. Respawn saved FlagshipWing Personal Fleet units around arrival_pos (enforcing hull command capacity)
     *defense_state = DefenseWaveState {
         highest_wave_cleared: data.highest_defense_wave,
         ..Default::default()
@@ -443,6 +471,7 @@ pub fn save_load_system(
             0.0,
             slot,
             FleetOrder::EscortFlagship,
+            FleetAssignment::FlagshipWing,
             Some(saved.hp),
             Some(saved.shield),
         );

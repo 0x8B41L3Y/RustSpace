@@ -19,6 +19,7 @@ use sim::{
     StatusEffects, WarpCore,
 };
 
+use crate::input::FleetSelection;
 use crate::meshes;
 use crate::vfx::{ExpandingRingVfx, HitFlash, ParticleVfx, alien_class_hdr_color};
 
@@ -712,9 +713,11 @@ pub fn spawn_npc_nameplates(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_npc_nameplates(
     mut commands: Commands,
+    fleet_selection: Res<FleetSelection>,
+    camera_q: Query<&Projection, With<Camera2d>>,
     alien_q: Query<(&Alien, &Position2D, &StatusEffects), Without<NpcNameplate>>,
     ambient_q: Query<&Position2D, (With<AmbientShip>, Without<NpcNameplate>)>,
-    fleet_q: Query<&Position2D, (With<FleetUnit>, Without<NpcNameplate>)>,
+    fleet_q: Query<(&FleetUnit, &Position2D), Without<NpcNameplate>>,
     hub_q: Query<&Position2D, (With<MiningHub>, Without<NpcNameplate>)>,
     factory_q: Query<&Position2D, (With<OutpostFactory>, Without<NpcNameplate>)>,
     asteroid_q: Query<&Position2D, (With<AsteroidNode>, Without<NpcNameplate>)>,
@@ -724,10 +727,21 @@ pub fn sync_npc_nameplates(
         &mut NameplateCache,
         &mut Transform,
         &mut Text2d,
+        &mut Visibility,
     )>,
 ) {
-    for (plate_entity, plate, mut cache, mut transform, mut text) in &mut plates_q {
+    let cam_scale = camera_q.single().map_or(1.0, |proj| match proj {
+        Projection::Orthographic(ortho) => ortho.scale,
+        _ => 1.0,
+    });
+    let total_fleet = fleet_q.iter().count();
+    let hide_mass_fleet_plates = total_fleet > 24 || cam_scale > 1.8;
+
+    for (plate_entity, plate, mut cache, mut transform, mut text, mut vis) in &mut plates_q {
         if let Ok((alien, pos, status)) = alien_q.get(plate.target) {
+            if *vis != Visibility::Inherited {
+                *vis = Visibility::Inherited;
+            }
             transform.translation.x = pos.0.x;
             transform.translation.y = pos.0.y - plate.y_offset;
             transform.rotation = Quat::IDENTITY;
@@ -753,22 +767,45 @@ pub fn sync_npc_nameplates(
                 };
             }
         } else if let Ok(pos) = ambient_q.get(plate.target) {
+            if *vis != Visibility::Inherited {
+                *vis = Visibility::Inherited;
+            }
             transform.translation.x = pos.0.x;
             transform.translation.y = pos.0.y - plate.y_offset;
             transform.rotation = Quat::IDENTITY;
-        } else if let Ok(pos) = fleet_q.get(plate.target) {
-            transform.translation.x = pos.0.x;
-            transform.translation.y = pos.0.y - plate.y_offset;
-            transform.rotation = Quat::IDENTITY;
+        } else if let Ok((unit, pos)) = fleet_q.get(plate.target) {
+            let is_selected = fleet_selection.selected_unit_ids.contains(&unit.id);
+            let desired_vis = if hide_mass_fleet_plates && !is_selected {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            };
+            if *vis != desired_vis {
+                *vis = desired_vis;
+            }
+            if desired_vis != Visibility::Hidden {
+                transform.translation.x = pos.0.x;
+                transform.translation.y = pos.0.y - plate.y_offset;
+                transform.rotation = Quat::IDENTITY;
+            }
         } else if let Ok(pos) = hub_q.get(plate.target) {
+            if *vis != Visibility::Inherited {
+                *vis = Visibility::Inherited;
+            }
             transform.translation.x = pos.0.x;
             transform.translation.y = pos.0.y - plate.y_offset;
             transform.rotation = Quat::IDENTITY;
         } else if let Ok(pos) = factory_q.get(plate.target) {
+            if *vis != Visibility::Inherited {
+                *vis = Visibility::Inherited;
+            }
             transform.translation.x = pos.0.x;
             transform.translation.y = pos.0.y - plate.y_offset;
             transform.rotation = Quat::IDENTITY;
         } else if let Ok(pos) = asteroid_q.get(plate.target) {
+            if *vis != Visibility::Inherited {
+                *vis = Visibility::Inherited;
+            }
             transform.translation.x = pos.0.x;
             transform.translation.y = pos.0.y - plate.y_offset;
             transform.rotation = Quat::IDENTITY;

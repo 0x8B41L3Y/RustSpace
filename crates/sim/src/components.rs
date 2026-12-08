@@ -2,7 +2,7 @@
 
 use bevy::prelude::*;
 use domain::defense::TurretKind;
-use domain::fleet::FleetUnitKind;
+use domain::fleet::{FleetAssignment, FleetUnitKind};
 use domain::industry::{AsteroidGrade, FactoryKind, ForgeRecipe, ShipyardRecipe};
 use domain::loot::{LootKind, LootReward};
 use domain::models::{AlienBehavior, AlienType, Faction, LaserAmmoType};
@@ -305,6 +305,8 @@ pub struct FleetUnit {
     #[reflect(ignore)]
     pub order: FleetOrder,
     pub slot_index: usize,
+    #[reflect(ignore)]
+    pub assignment: FleetAssignment,
 }
 
 /// Active shield-regeneration tether attached to an allied `AegisSupportDrone`.

@@ -9,7 +9,7 @@ use domain::combat::is_destroyed;
 use domain::config::laser_ammo_stats;
 use domain::defense::{ALL_TURRET_KINDS, TurretKind, turret_stats};
 use domain::economy::format_credits_short;
-use domain::fleet::fleet_unit_stats;
+use domain::fleet::{FleetAssignment, FleetUnitKind, fleet_unit_stats};
 use domain::industry::{
     ALL_FORGE_RECIPES, ALL_SHIPYARD_RECIPES, FactoryKind, ForgeRecipe, MAX_MINING_HUB_TIER,
     MINING_HUB_TETHER_RADIUS, ShipyardRecipe, StructureKind, best_asteroid_grade_near,
@@ -179,6 +179,15 @@ pub(super) struct HubInspectorTitleText;
 pub(super) struct HubInspectorStatsText;
 
 #[derive(Component)]
+pub(super) struct HubInspectorGarrisonText;
+
+#[derive(Component)]
+pub(super) struct HubInspectorAssignButton;
+
+#[derive(Component)]
+pub(super) struct HubInspectorRecallButton;
+
+#[derive(Component)]
 pub(super) struct HubInspectorUpgradeButton;
 
 #[derive(Component)]
@@ -322,7 +331,7 @@ pub(super) fn spawn_main_hud(mut commands: Commands, config: Res<WorldConfig>) {
             .with_children(|p| {
                 p.spawn((
                     Text::new(
-                        "WASD / Arrows: Move (Pilot) / Pan Camera (Tactical)\nTab: Toggle Pilot / Tactical Command View\nC / Home: Center Camera on Flagship (Tactical)\nLMB: Primary Fire (Pilot) | LMB Drag: Select Fleet (Tactical)\nRMB: Rockets (Pilot) | Move / Focus Fire (Tactical)\nA+LMB: Attack-Move | S/H: Hold | G: Escort (Tactical)\nCtrl+1-4: Bind Control Groups | 1-4: Recall (2x: Center)\nZ / X / V: Fleet Stances (Escort / Engage / Hold)\nSpace / F: Rockets | Shift: Dash | E: EMP | J: Jump Gate\n1-5: Switch Elemental Ammo (Pilot) | Scroll: Live Zoom\nI: Ship Hangar | B: Station Shop | O / F10: Settings | `: Dev",
+                        "WASD / Arrows: Move (Pilot) / Pan Camera (Tactical)\nTab: Toggle Pilot / Tactical Command View\nC / Home: Center Camera on Flagship (Tactical)\nLMB: Primary Fire (Pilot) | LMB Drag: Select Fleet (Tactical)\nRMB: Rockets (Pilot) | Move / Focus / Garrison Hub (Tactical)\nA+LMB: Attack-Move | S/H: Hold | G: Escort (Tactical)\nCtrl+1-4: Bind Control Groups | 1-4: Recall (2x: Center)\nZ / X / V: Fleet Stances (Escort / Engage / Hold)\nSpace / F: Rockets | Shift: Dash | E: EMP | J: Jump Gate\n1-5: Switch Elemental Ammo (Pilot) | Scroll: Live Zoom\nM / F2: Empire Command Dashboard | I: Hangar | B: Shop | O / F10: Settings | `: Dev",
                     ),
                     TextFont {
                         font_size: FontSize::Px(11.5),
@@ -978,6 +987,76 @@ pub(super) fn spawn_main_hud(mut commands: Commands, config: Res<WorldConfig>) {
                 },
                 TextColor(Color::srgb(0.84, 0.94, 1.0)),
             ));
+            card.spawn((
+                HubInspectorGarrisonText,
+                Text::new("Garrison: 0 ships (0V / 0A / 0F)"),
+                TextFont {
+                    font_size: FontSize::Px(11.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.45, 0.96, 1.0)),
+            ));
+
+            let assign_style = UiButtonStyle::primary();
+            card.spawn((
+                HubInspectorAssignButton,
+                UiButton,
+                Hovered::default(),
+                UiAction::AssignSelectedToHub,
+                assign_style,
+                UiTransform::IDENTITY,
+                Node {
+                    padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                    justify_content: JustifyContent::Center,
+                    display: Display::None,
+                    ..default()
+                },
+                BackgroundColor(assign_style.normal_bg),
+                BorderColor::all(assign_style.normal_border),
+            ))
+            .with_children(|btn| {
+                btn.spawn((
+                    Pickable::IGNORE,
+                    Text::new("ASSIGN SELECTED HERE"),
+                    TextFont {
+                        font_size: FontSize::Px(10.5),
+                        ..default()
+                    },
+                    TextColor(Color::srgb(0.45, 0.96, 1.0)),
+                ));
+            });
+
+            let recall_style = UiButtonStyle::subtle();
+            card.spawn((
+                HubInspectorRecallButton,
+                UiButton,
+                Hovered::default(),
+                UiAction::RecallHubGarrisonToWing,
+                recall_style,
+                UiTransform::IDENTITY,
+                Node {
+                    padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                },
+                BackgroundColor(recall_style.normal_bg),
+                BorderColor::all(recall_style.normal_border),
+            ))
+            .with_children(|btn| {
+                btn.spawn((
+                    Pickable::IGNORE,
+                    Text::new("RECALL TO WING"),
+                    TextFont {
+                        font_size: FontSize::Px(10.5),
+                        ..default()
+                    },
+                    TextColor(Color::srgb(0.84, 0.96, 1.0)),
+                ));
+            });
 
             let upg_style = UiButtonStyle::amber();
             card.spawn((
@@ -2227,13 +2306,19 @@ pub(super) fn update_hub_inspector_system(
     fleet_selection: Res<FleetSelection>,
     hubs_q: Query<(&MiningHub, &Health, &Shield)>,
     bots_q: Query<(&MiningBot, &Health), Without<MiningHub>>,
-    mut card_q: Query<&mut Node, With<HubInspectorCard>>,
+    fleet_q: Query<(&FleetUnit, &Health), (Without<MiningHub>, Without<MiningBot>)>,
+    mut card_q: Query<&mut Node, (With<HubInspectorCard>, Without<HubInspectorAssignButton>)>,
     mut text_q: ParamSet<(
         Query<&mut Text, With<HubInspectorTitleText>>,
         Query<&mut Text, With<HubInspectorStatsText>>,
+        Query<&mut Text, With<HubInspectorGarrisonText>>,
         Query<&mut Text, With<HubInspectorUpgradeText>>,
     )>,
-    mut upg_btn_q: Query<&mut UiButtonStyle, With<HubInspectorUpgradeButton>>,
+    mut btn_q: ParamSet<(
+        Query<&mut UiButtonStyle, With<HubInspectorUpgradeButton>>,
+        Query<(&mut UiButtonStyle, &mut Node), With<HubInspectorAssignButton>>,
+        Query<&mut UiButtonStyle, With<HubInspectorRecallButton>>,
+    )>,
 ) {
     let selected_hub = if *control_mode == ControlMode::TacticalCommand {
         fleet_selection.selected_hub_id.and_then(|id| {
@@ -2262,6 +2347,26 @@ pub(super) fn update_hub_inspector_system(
         .filter(|(b, bhp)| b.hub_structure_id == hub.structure_id && !is_destroyed(bhp.current))
         .count();
 
+    let mut gar_v = 0u32;
+    let mut gar_a = 0u32;
+    let mut gar_f = 0u32;
+    for (unit, uhp) in &fleet_q {
+        if is_destroyed(uhp.current) {
+            continue;
+        }
+        if matches!(
+            unit.assignment,
+            FleetAssignment::Garrison { hub_id, .. } if hub_id == hub.structure_id
+        ) {
+            match unit.kind {
+                FleetUnitKind::VanguardInterceptor => gar_v += 1,
+                FleetUnitKind::AegisSupportDrone => gar_a += 1,
+                FleetUnitKind::SiegeFrigate => gar_f += 1,
+            }
+        }
+    }
+    let gar_total = gar_v + gar_a + gar_f;
+
     if let Ok(mut title) = text_q.p0().single_mut() {
         let next = format!("MINING HUB (TIER {} / {})", hub.tier, MAX_MINING_HUB_TIER);
         if title.0 != next {
@@ -2275,6 +2380,13 @@ pub(super) fn update_hub_inspector_system(
         );
         if stats.0 != next {
             stats.0 = next;
+        }
+    }
+    if let Ok(mut gtext) = text_q.p2().single_mut() {
+        let noun = if gar_total == 1 { "ship" } else { "ships" };
+        let next = format!("Garrison: {gar_total} {noun} ({gar_v}V / {gar_a}A / {gar_f}F)");
+        if gtext.0 != next {
+            gtext.0 = next;
         }
     }
 
@@ -2298,14 +2410,34 @@ pub(super) fn update_hub_inspector_system(
         ("MAX TIER".to_string(), false)
     };
 
-    if let Ok(mut utext) = text_q.p2().single_mut()
+    if let Ok(mut utext) = text_q.p3().single_mut()
         && utext.0 != upg_label
     {
         utext.0 = upg_label;
     }
-    if let Ok(mut style) = upg_btn_q.single_mut() {
+    if let Ok(mut style) = btn_q.p0().single_mut() {
         *style = if can_upgrade {
             UiButtonStyle::amber()
+        } else {
+            UiButtonStyle::disabled()
+        };
+    }
+    if let Ok((mut style, mut node)) = btn_q.p1().single_mut() {
+        let has_selected = !fleet_selection.selected_unit_ids.is_empty();
+        node.display = if has_selected {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        *style = if has_selected {
+            UiButtonStyle::primary()
+        } else {
+            UiButtonStyle::disabled()
+        };
+    }
+    if let Ok(mut style) = btn_q.p2().single_mut() {
+        *style = if gar_total > 0 {
+            UiButtonStyle::subtle()
         } else {
             UiButtonStyle::disabled()
         };

@@ -1,26 +1,38 @@
 //! Personal Fleet recruitment, dismissal, stance management, boid-flocking AI,
 //! allied shield-tether support, and destruction handling.
 
+use std::collections::HashMap;
+use std::f32::consts::TAU;
+
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use domain::combat::is_destroyed;
+use domain::empire::AlertSeverity;
 use domain::fleet::{
-    FleetUnitKind, calculate_boid_separation, calculate_escort_slot_position,
-    calculate_fleet_move_velocity, calculate_grid_formation_offsets, dismiss_credit_refund,
+    FleetAssignment, FleetUnitKind, MAX_BOID_NEIGHBORS, MAX_SECTOR_FLEET_UNITS, SavedGarrisonUnit,
+    TransitSquad, calculate_boid_separation, calculate_escort_slot_position,
+    calculate_fleet_move_velocity, calculate_garrison_patrol_position,
+    calculate_grid_formation_offsets, calculate_transit_duration, dismiss_credit_refund,
     fleet_unit_stats, hull_command_capacity,
 };
 use domain::models::{Faction, LaserAmmoType, Position};
 use domain::movement::clamp_to_world_bounds;
+use domain::save::SavedFleetUnit;
+use domain::sector::sector_definition;
 
 use crate::components::{
     AimState, AlliedShieldTether, Combatant, FireCooldown, FleetOrder, FleetStance, FleetUnit,
-    Health, LaserProjectile, Player, Position2D, Shield,
+    Health, LaserProjectile, MiningHub, Player, Position2D, Shield,
 };
 use crate::messages::{
-    DismissFleetUnitMessage, FleetOrderCommand, FleetOrderIssuedMessage, FleetUnitDestroyedMessage,
-    IssueFleetOrderMessage, RecruitFleetUnitMessage, SetFleetStanceMessage,
+    AssignFleetToGarrisonMessage, DismissFleetUnitMessage, DispatchCrossSectorTransitMessage,
+    EmpireAlertMessage, FleetOrderCommand, FleetOrderIssuedMessage, FleetUnitDestroyedMessage,
+    IssueFleetOrderMessage, RecallGarrisonToWingMessage, RecruitFleetUnitMessage,
+    SetFleetStanceMessage, TransitSquadArrivedMessage,
 };
 use crate::resources::{
-    FleetCommandState, PlayerLoadout, PlayerProgression, SpatialIndex, WorldConfig,
+    ActiveSector, FleetCommandState, FleetTransitRegistry, PlayerLoadout, PlayerProgression,
+    SectorRegistry, SpatialIndex, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -28,6 +40,7 @@ pub const FLEET_SEPARATION_RADIUS: f32 = 65.0;
 pub const FLEET_FORMATION_SPACING: f32 = 72.0;
 pub const FLEET_ENGAGE_SCAN_RANGE: f32 = 500.0;
 pub const FLEET_ARRIVAL_RADIUS: f32 = 18.0;
+pub const GARRISON_INTERCEPT_RADIUS: f32 = 560.0;
 
 /// Spawns a single allied [`FleetUnit`] entity with unified `Faction::Player` [`Combatant`] components.
 #[allow(clippy::too_many_arguments)]
@@ -39,6 +52,7 @@ pub(super) fn spawn_fleet_unit(
     heading: f32,
     slot_index: usize,
     order: FleetOrder,
+    assignment: FleetAssignment,
     hp_override: Option<f32>,
     shield_override: Option<f32>,
 ) -> Entity {
@@ -57,6 +71,7 @@ pub(super) fn spawn_fleet_unit(
                 heading,
                 order,
                 slot_index,
+                assignment,
             },
             Combatant {
                 faction: Faction::Player,
@@ -87,77 +102,139 @@ pub const fn default_order_for_stance(stance: FleetStance, pos: Vec2) -> FleetOr
     }
 }
 
+#[derive(SystemParam)]
+pub struct FleetCommandMessages<'w, 's> {
+    recruit: MessageReader<'w, 's, RecruitFleetUnitMessage>,
+    dismiss: MessageReader<'w, 's, DismissFleetUnitMessage>,
+    stance: MessageReader<'w, 's, SetFleetStanceMessage>,
+    order: MessageReader<'w, 's, IssueFleetOrderMessage>,
+    assign_garrison: MessageReader<'w, 's, AssignFleetToGarrisonMessage>,
+    recall_garrison: MessageReader<'w, 's, RecallGarrisonToWingMessage>,
+    dispatch_transit: MessageReader<'w, 's, DispatchCrossSectorTransitMessage>,
+    order_issued: MessageWriter<'w, FleetOrderIssuedMessage>,
+}
+
 /// Processes [`RecruitFleetUnitMessage`], [`DismissFleetUnitMessage`], [`SetFleetStanceMessage`],
-/// and [`IssueFleetOrderMessage`].
+/// [`IssueFleetOrderMessage`], [`AssignFleetToGarrisonMessage`], [`RecallGarrisonToWingMessage`],
+/// and [`DispatchCrossSectorTransitMessage`].
 /// Runs in `Update` even while [`crate::SimPaused`] is `true` so Shop/Hangar & RTS clicks react immediately.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn process_fleet_commands_system(
     mut commands: Commands,
+    active_sector: Res<ActiveSector>,
     config: Res<WorldConfig>,
     loadout: Res<PlayerLoadout>,
     mut progression: ResMut<PlayerProgression>,
     mut fleet_state: ResMut<FleetCommandState>,
-    mut recruit_msgs: MessageReader<RecruitFleetUnitMessage>,
-    mut dismiss_msgs: MessageReader<DismissFleetUnitMessage>,
-    mut stance_msgs: MessageReader<SetFleetStanceMessage>,
-    mut order_msgs: MessageReader<IssueFleetOrderMessage>,
-    mut order_issued_msgs: MessageWriter<FleetOrderIssuedMessage>,
+    mut sector_registry: ResMut<SectorRegistry>,
+    mut transit_registry: ResMut<FleetTransitRegistry>,
+    mut msgs: FleetCommandMessages,
     player_q: Query<(&Position2D, &AimState), With<Player>>,
     target_pos_q: Query<&Position2D, (Without<Player>, Without<FleetUnit>)>,
-    mut fleet_q: Query<(Entity, &mut FleetUnit, &Position2D, &Health), Without<Player>>,
+    mut fleet_q: Query<(Entity, &mut FleetUnit, &Position2D, &Health, &Shield), Without<Player>>,
 ) {
-    // 1. Handle Stance changes
+    // 1. Handle Stance changes (FlagshipWing only — never drags base garrisons off their posts)
     let mut latest_stance: Option<FleetStance> = None;
-    for msg in stance_msgs.read() {
+    for msg in msgs.stance.read() {
         latest_stance = Some(msg.stance);
     }
     if let Some(stance) = latest_stance {
         fleet_state.default_stance = stance;
-        for (_, mut unit, pos, hp) in &mut fleet_q {
-            if !is_destroyed(hp.current) {
+        for (_, mut unit, pos, hp, _) in &mut fleet_q {
+            if !is_destroyed(hp.current) && unit.assignment == FleetAssignment::FlagshipWing {
                 unit.order = default_order_for_stance(stance, pos.0);
             }
         }
     }
 
     // 2. Handle Dismissals (50% Credit refund)
-    let mut dismissed_ids: Vec<u64> = Vec::new();
-    for msg in dismiss_msgs.read() {
-        if dismissed_ids.contains(&msg.unit_id) {
+    let mut removed_ids: Vec<u64> = Vec::new();
+    for msg in msgs.dismiss.read() {
+        if removed_ids.contains(&msg.unit_id) {
             continue;
         }
-        if let Some((entity, unit, _, _)) = fleet_q
+        if let Some((entity, unit, _, _, _)) = fleet_q
             .iter()
-            .find(|(_, u, _, hp)| u.id == msg.unit_id && !is_destroyed(hp.current))
+            .find(|(_, u, _, hp, _)| u.id == msg.unit_id && !is_destroyed(hp.current))
         {
             let refund = dismiss_credit_refund(unit.kind);
             progression.credits = progression.credits.saturating_add(refund);
             commands.entity(entity).despawn();
-            dismissed_ids.push(msg.unit_id);
+            removed_ids.push(msg.unit_id);
         }
     }
 
-    // Compute current living command usage & unit count (excluding just-dismissed units)
-    let mut used_cmd: u32 = 0;
-    let mut active_count: usize = 0;
-    for (_, unit, _, hp) in &fleet_q {
-        if is_destroyed(hp.current) || dismissed_ids.contains(&unit.id) {
+    // 2b. Assign selected units to a Mining Hub Garrison (frees Flagship Wing command capacity)
+    for msg in msgs.assign_garrison.read() {
+        if msg.unit_ids.is_empty() {
             continue;
         }
-        used_cmd = used_cmd.saturating_add(fleet_unit_stats(unit.kind).command_cost);
-        active_count += 1;
+        for (_, mut unit, _, hp, _) in &mut fleet_q {
+            if !is_destroyed(hp.current)
+                && !removed_ids.contains(&unit.id)
+                && msg.unit_ids.contains(&unit.id)
+            {
+                unit.assignment = FleetAssignment::Garrison {
+                    sector: active_sector.current,
+                    hub_id: msg.hub_id,
+                };
+                unit.order = FleetOrder::EscortFlagship;
+            }
+        }
     }
 
-    // 3. Handle Recruitments
+    // Compute current living FlagshipWing command usage & total sector fleet count
+    let mut used_wing_cmd: u32 = 0;
+    let mut wing_count: usize = 0;
+    let mut total_sector_count: usize = 0;
+    for (_, unit, _, hp, _) in &fleet_q {
+        if is_destroyed(hp.current) || removed_ids.contains(&unit.id) {
+            continue;
+        }
+        total_sector_count += 1;
+        if unit.assignment == FleetAssignment::FlagshipWing {
+            used_wing_cmd = used_wing_cmd.saturating_add(fleet_unit_stats(unit.kind).command_cost);
+            wing_count += 1;
+        }
+    }
+
     let max_cmd = hull_command_capacity(loadout.active_hull);
+
+    // 2c. Recall garrisoned units back to FlagshipWing (up to hull_command_capacity)
+    for msg in msgs.recall_garrison.read() {
+        if msg.unit_ids.is_empty() {
+            continue;
+        }
+        for (_, mut unit, pos, hp, _) in &mut fleet_q {
+            if is_destroyed(hp.current)
+                || removed_ids.contains(&unit.id)
+                || unit.assignment == FleetAssignment::FlagshipWing
+                || !msg.unit_ids.contains(&unit.id)
+            {
+                continue;
+            }
+            let cost = fleet_unit_stats(unit.kind).command_cost;
+            if used_wing_cmd.saturating_add(cost) > max_cmd {
+                continue;
+            }
+            unit.assignment = FleetAssignment::FlagshipWing;
+            unit.order = default_order_for_stance(fleet_state.default_stance, pos.0);
+            used_wing_cmd = used_wing_cmd.saturating_add(cost);
+            wing_count += 1;
+        }
+    }
+
+    // 3. Handle Recruitments into FlagshipWing
     let (flagship_pos, flagship_angle) = player_q
         .single()
         .map_or((Vec2::ZERO, 0.0), |(p, aim)| (p.0, aim.angle));
     let bounds = config.world_bounds();
 
-    for msg in recruit_msgs.read() {
+    for msg in msgs.recruit.read() {
         let stats = fleet_unit_stats(msg.kind);
-        if used_cmd.saturating_add(stats.command_cost) > max_cmd {
+        if total_sector_count >= MAX_SECTOR_FLEET_UNITS
+            || used_wing_cmd.saturating_add(stats.command_cost) > max_cmd
+        {
             continue;
         }
         if progression.credits < stats.credit_cost || progression.scrap < stats.scrap_cost {
@@ -167,15 +244,16 @@ pub fn process_fleet_commands_system(
         progression.credits -= stats.credit_cost;
         progression.scrap -= stats.scrap_cost;
 
-        let slot_index = active_count;
-        active_count += 1;
-        used_cmd = used_cmd.saturating_add(stats.command_cost);
+        let slot_index = wing_count;
+        wing_count += 1;
+        total_sector_count += 1;
+        used_wing_cmd = used_wing_cmd.saturating_add(stats.command_cost);
 
         let raw_slot = calculate_escort_slot_position(
             from_bevy_vec2(flagship_pos),
             flagship_angle,
             slot_index,
-            active_count,
+            wing_count,
         );
         let spawn_pos = to_bevy_vec2(clamp_to_world_bounds(raw_slot, bounds));
         let order = default_order_for_stance(fleet_state.default_stance, spawn_pos);
@@ -188,21 +266,124 @@ pub fn process_fleet_commands_system(
             flagship_angle,
             slot_index,
             order,
+            FleetAssignment::FlagshipWing,
             None,
             None,
         );
     }
 
+    // 3b. Handle Cross-Sector Troop Transit Dispatches
+    for msg in msgs.dispatch_transit.read() {
+        let mut need_v = msg.vanguards;
+        let mut need_a = msg.aegis_drones;
+        let mut need_f = msg.frigates;
+        if need_v == 0 && need_a == 0 && need_f == 0 {
+            continue;
+        }
+
+        let mut pulled: Vec<SavedFleetUnit> = Vec::new();
+
+        if msg.from_sector == active_sector.current {
+            // Pull from live entities in active sector (matching from_hub_id if specified, else prefer Garrison)
+            let mut candidates: Vec<(Entity, u64, FleetUnitKind, f32, f32, bool)> = fleet_q
+                .iter()
+                .filter(|(_, u, _, hp, _)| {
+                    if is_destroyed(hp.current) || removed_ids.contains(&u.id) {
+                        return false;
+                    }
+                    match msg.from_hub_id {
+                        Some(hid) => matches!(
+                            u.assignment,
+                            FleetAssignment::Garrison { hub_id, .. } if hub_id == hid
+                        ),
+                        None => true,
+                    }
+                })
+                .map(|(e, u, _, hp, sh)| {
+                    let is_garrison = matches!(u.assignment, FleetAssignment::Garrison { .. });
+                    (
+                        e,
+                        u.id,
+                        u.kind,
+                        hp.current.max(1.0),
+                        sh.current.max(0.0),
+                        is_garrison,
+                    )
+                })
+                .collect();
+            // Prefer garrison units over flagship wing units when from_hub_id is None
+            candidates.sort_by_key(|(_, id, _, _, _, is_gar)| (!*is_gar, *id));
+
+            for (entity, unit_id, kind, hp, sh, _) in candidates {
+                let slot = match kind {
+                    FleetUnitKind::VanguardInterceptor => &mut need_v,
+                    FleetUnitKind::AegisSupportDrone => &mut need_a,
+                    FleetUnitKind::SiegeFrigate => &mut need_f,
+                };
+                if *slot > 0 {
+                    *slot -= 1;
+                    pulled.push(SavedFleetUnit {
+                        kind,
+                        hp,
+                        shield: sh,
+                    });
+                    commands.entity(entity).despawn();
+                    removed_ids.push(unit_id);
+                }
+            }
+        } else if let Some(sector_data) = sector_registry.sectors.get_mut(&msg.from_sector) {
+            let mut kept: Vec<SavedGarrisonUnit> =
+                Vec::with_capacity(sector_data.garrison_units.len());
+            for unit in sector_data.garrison_units.drain(..) {
+                let hub_matches = msg.from_hub_id.is_none_or(|hid| unit.hub_id == hid);
+                let slot = match unit.kind {
+                    FleetUnitKind::VanguardInterceptor => &mut need_v,
+                    FleetUnitKind::AegisSupportDrone => &mut need_a,
+                    FleetUnitKind::SiegeFrigate => &mut need_f,
+                };
+                if hub_matches && *slot > 0 {
+                    *slot -= 1;
+                    pulled.push(SavedFleetUnit {
+                        kind: unit.kind,
+                        hp: unit.hp,
+                        shield: unit.shield,
+                    });
+                } else {
+                    kept.push(unit);
+                }
+            }
+            sector_data.garrison_units = kept;
+        }
+
+        if !pulled.is_empty() {
+            let duration = calculate_transit_duration(msg.from_sector, msg.to_sector);
+            let id = transit_registry.allocate_transit_id();
+            transit_registry.squads.push(TransitSquad {
+                id,
+                from_sector: msg.from_sector,
+                to_sector: msg.to_sector,
+                target_hub_id: Some(msg.to_hub_id),
+                units: pulled,
+                remaining_secs: duration,
+                total_secs: duration,
+            });
+        }
+    }
+
     // 4. Handle Tactical RTS Orders (MoveTo, AttackMove, FocusTarget, HoldPosition, EscortFlagship)
-    for msg in order_msgs.read() {
+    for msg in msgs.order.read() {
         let mut matched: Vec<(Entity, usize, u64, Vec2)> = fleet_q
             .iter()
-            .filter(|(_, u, _, hp)| {
+            .filter(|(_, u, _, hp, _)| {
                 !is_destroyed(hp.current)
-                    && !dismissed_ids.contains(&u.id)
-                    && (msg.unit_ids.is_empty() || msg.unit_ids.contains(&u.id))
+                    && !removed_ids.contains(&u.id)
+                    && if msg.unit_ids.is_empty() {
+                        u.assignment == FleetAssignment::FlagshipWing
+                    } else {
+                        msg.unit_ids.contains(&u.id)
+                    }
             })
-            .map(|(e, u, pos, _)| (e, u.slot_index, u.id, pos.0))
+            .map(|(e, u, pos, _, _)| (e, u.slot_index, u.id, pos.0))
             .collect();
 
         if matched.is_empty() {
@@ -216,7 +397,7 @@ pub fn process_fleet_commands_system(
         let (marker_pos, is_attack) = match msg.order_kind {
             FleetOrderCommand::MoveTo(dest) => {
                 for ((entity, _, _, _), offset) in matched.iter().zip(offsets.iter()) {
-                    if let Ok((_, mut unit, _, _)) = fleet_q.get_mut(*entity) {
+                    if let Ok((_, mut unit, _, _, _)) = fleet_q.get_mut(*entity) {
                         let slot_dest = to_bevy_vec2(clamp_to_world_bounds(
                             Position::new(dest.x + offset.x, dest.y + offset.y),
                             bounds,
@@ -228,7 +409,7 @@ pub fn process_fleet_commands_system(
             }
             FleetOrderCommand::AttackMove(dest) => {
                 for ((entity, _, _, _), offset) in matched.iter().zip(offsets.iter()) {
-                    if let Ok((_, mut unit, _, _)) = fleet_q.get_mut(*entity) {
+                    if let Ok((_, mut unit, _, _, _)) = fleet_q.get_mut(*entity) {
                         let slot_dest = to_bevy_vec2(clamp_to_world_bounds(
                             Position::new(dest.x + offset.x, dest.y + offset.y),
                             bounds,
@@ -240,7 +421,7 @@ pub fn process_fleet_commands_system(
             }
             FleetOrderCommand::FocusTarget(target_entity) => {
                 for (entity, _, _, _) in &matched {
-                    if let Ok((_, mut unit, _, _)) = fleet_q.get_mut(*entity) {
+                    if let Ok((_, mut unit, _, _, _)) = fleet_q.get_mut(*entity) {
                         unit.order = FleetOrder::FocusTarget(target_entity);
                     }
                 }
@@ -253,7 +434,7 @@ pub fn process_fleet_commands_system(
                 let mut centroid = Vec2::ZERO;
                 for (entity, _, _, pos) in &matched {
                     centroid += *pos;
-                    if let Ok((_, mut unit, _, _)) = fleet_q.get_mut(*entity) {
+                    if let Ok((_, mut unit, _, _, _)) = fleet_q.get_mut(*entity) {
                         unit.order = FleetOrder::HoldPosition(*pos);
                     }
                 }
@@ -261,7 +442,7 @@ pub fn process_fleet_commands_system(
             }
             FleetOrderCommand::EscortFlagship => {
                 for (entity, _, _, _) in &matched {
-                    if let Ok((_, mut unit, _, _)) = fleet_q.get_mut(*entity) {
+                    if let Ok((_, mut unit, _, _, _)) = fleet_q.get_mut(*entity) {
                         unit.order = FleetOrder::EscortFlagship;
                     }
                 }
@@ -269,7 +450,7 @@ pub fn process_fleet_commands_system(
             }
         };
 
-        order_issued_msgs.write(FleetOrderIssuedMessage {
+        msgs.order_issued.write(FleetOrderIssuedMessage {
             target_pos: marker_pos,
             is_attack,
             unit_count,
@@ -279,17 +460,20 @@ pub fn process_fleet_commands_system(
 
 struct FleetAiSnapshot {
     entity: Entity,
+    id: u64,
     kind: FleetUnitKind,
     pos: Vec2,
     heading: f32,
     order: FleetOrder,
+    assignment: FleetAssignment,
     slot_index: usize,
     fire_cd: f32,
     had_tether: bool,
 }
 
-/// Boid-flocking, order execution, weapon firing, and Aegis shield-tether AI for all [`FleetUnit`]s.
-/// Reuses [`SpatialIndex`] for `O(1)` local neighbor & hostile queries.
+/// Boid-flocking, order execution, garrison patrol/intercept, weapon firing, and Aegis shield-tether AI
+/// for all [`FleetUnit`]s. Reuses [`SpatialIndex`] for `O(1)` local neighbor & hostile queries with
+/// neighbor checks strictly bounded to [`MAX_BOID_NEIGHBORS`].
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn fleet_ai_system(
     mut commands: Commands,
@@ -307,9 +491,11 @@ pub fn fleet_ai_system(
         Option<&mut FleetUnit>,
         Option<&mut FireCooldown>,
         Option<&AlliedShieldTether>,
+        Option<&MiningHub>,
     )>,
 ) {
     let dt = time.delta_secs();
+    let elapsed = time.elapsed_secs();
     let frame_scale = dt * 60.0;
     let bounds = config.world_bounds();
 
@@ -318,20 +504,32 @@ pub fn fleet_ai_system(
         .find_map(|(_, _, pos, _, _, aim, ..)| aim.map(|a| (pos.0, a.angle)))
         .unwrap_or((Vec2::ZERO, 0.0));
 
-    // Snapshot all living fleet units and normalize slot indices cleanly
+    // Map live MiningHub positions for garrison patrol & intercept
+    let mut live_hubs: HashMap<u64, Vec2> = HashMap::new();
+    for (_, _, pos, hp, _, _, _, _, _, hub) in &combatants_q {
+        if let Some(h) = hub
+            && !is_destroyed(hp.current)
+        {
+            live_hubs.insert(h.structure_id, pos.0);
+        }
+    }
+
+    // Snapshot all living fleet units and normalize wing slot indices cleanly
     let mut snapshots: Vec<FleetAiSnapshot> = combatants_q
         .iter()
-        .filter_map(|(entity, _, pos, hp, _, _, unit, cd, tether)| {
+        .filter_map(|(entity, _, pos, hp, _, _, unit, cd, tether, _)| {
             let u = unit?;
             if is_destroyed(hp.current) {
                 return None;
             }
             Some(FleetAiSnapshot {
                 entity,
+                id: u.id,
                 kind: u.kind,
                 pos: pos.0,
                 heading: u.heading,
                 order: u.order,
+                assignment: u.assignment,
                 slot_index: u.slot_index,
                 fire_cd: cd.map_or(0.0, |c| c.0),
                 had_tether: tether.is_some(),
@@ -344,16 +542,26 @@ pub fn fleet_ai_system(
     }
 
     snapshots.sort_by_key(|s| (s.slot_index, s.entity.to_bits()));
-    let total_units = snapshots.len();
+    let total_wing_units = snapshots
+        .iter()
+        .filter(|s| s.assignment == FleetAssignment::FlagshipWing)
+        .count()
+        .max(1);
+    let mut wing_slot = 0usize;
     for (idx, snap) in snapshots.iter_mut().enumerate() {
-        snap.slot_index = idx;
+        if snap.assignment == FleetAssignment::FlagshipWing {
+            snap.slot_index = wing_slot;
+            wing_slot += 1;
+        } else {
+            snap.slot_index = idx;
+        }
     }
 
     let mut nearby: Vec<Entity> = Vec::with_capacity(32);
-    let mut neighbor_positions: Vec<Position> = Vec::with_capacity(16);
+    let mut neighbor_positions: Vec<Position> = Vec::with_capacity(MAX_BOID_NEIGHBORS);
 
     let mut movement_updates: Vec<(Entity, Vec2, f32, FleetOrder, usize, f32)> =
-        Vec::with_capacity(total_units);
+        Vec::with_capacity(snapshots.len());
     let mut projectiles_to_spawn: Vec<(Vec2, LaserProjectile)> = Vec::new();
     let mut heal_ops: Vec<(Entity, f32)> = Vec::new();
     let mut tether_updates: Vec<(Entity, Option<(Entity, Vec2)>)> = Vec::new();
@@ -364,7 +572,7 @@ pub fn fleet_ai_system(
         let mut next_order = snap.order;
         let mut next_cd = (snap.fire_cd - dt).max(0.0);
 
-        // 1. Gather nearby allied positions via SpatialIndex for boid separation
+        // 1. Gather up to MAX_BOID_NEIGHBORS nearby allied positions via SpatialIndex
         spatial_index.query_radius(snap.pos, FLEET_SEPARATION_RADIUS, &mut nearby);
         neighbor_positions.clear();
         for &cand in &nearby {
@@ -377,6 +585,9 @@ pub fn fleet_ai_system(
                 && cand_c.faction == Faction::Player
             {
                 neighbor_positions.push(from_bevy_vec2(cand_pos.0));
+                if neighbor_positions.len() >= MAX_BOID_NEIGHBORS {
+                    break;
+                }
             }
         }
         let separation = calculate_boid_separation(
@@ -406,87 +617,156 @@ pub fn fleet_ai_system(
             }
         }
 
-        // 3. Determine movement goal & active combat target from FleetOrder
+        // 3. Determine movement goal & active combat target from FleetAssignment + FleetOrder
         let escort_slot = to_bevy_vec2(calculate_escort_slot_position(
             from_bevy_vec2(flagship_pos),
             flagship_angle,
             snap.slot_index,
-            total_units,
+            total_wing_units,
         ));
 
         let mut combat_target: Option<(Entity, Vec2, f32)> = None;
-        let goal_pos: Vec2 = match snap.order {
-            FleetOrder::EscortFlagship => {
-                if let Some((h_ent, h_pos, h_dist)) = nearest_hostile {
-                    if h_dist <= stats.range {
-                        combat_target = Some((h_ent, h_pos, h_dist));
-                    }
-                    if fleet_state.default_stance == FleetStance::Engage
-                        && h_dist <= FLEET_ENGAGE_SCAN_RANGE
-                    {
-                        let approach_dir = (snap.pos - h_pos).normalize_or_zero();
-                        h_pos + approach_dir * (stats.range * 0.78)
-                    } else {
-                        escort_slot
-                    }
-                } else {
-                    escort_slot
-                }
-            }
-            FleetOrder::MoveTo(dest) => {
-                if snap.pos.distance(dest) <= FLEET_ARRIVAL_RADIUS {
-                    next_order = FleetOrder::HoldPosition(dest);
-                }
-                dest
-            }
-            FleetOrder::AttackMove(dest) => {
-                if let Some((h_ent, h_pos, h_dist)) = nearest_hostile {
-                    if h_dist <= stats.range {
-                        combat_target = Some((h_ent, h_pos, h_dist));
-                    }
-                    if h_dist <= FLEET_ENGAGE_SCAN_RANGE {
-                        let approach_dir = (snap.pos - h_pos).normalize_or_zero();
-                        h_pos + approach_dir * (stats.range * 0.82)
-                    } else {
-                        dest
-                    }
-                } else {
-                    if snap.pos.distance(dest) <= FLEET_ARRIVAL_RADIUS {
-                        next_order = FleetOrder::HoldPosition(dest);
-                    }
-                    dest
-                }
-            }
-            FleetOrder::FocusTarget(target_entity) => {
-                let live_target = combatants_q
-                    .get(target_entity)
-                    .ok()
-                    .filter(|(_, c, _, hp, ..)| {
-                        c.is_targetable
-                            && !is_destroyed(hp.current)
-                            && Faction::Player.is_hostile_to(c.faction)
-                    })
-                    .map(|(_, _, p, ..)| p.0);
+        let has_explicit_override = matches!(
+            snap.order,
+            FleetOrder::MoveTo(_) | FleetOrder::AttackMove(_) | FleetOrder::FocusTarget(_)
+        );
 
-                if let Some(t_pos) = live_target {
-                    let dist = snap.pos.distance(t_pos);
-                    if dist <= stats.range {
-                        combat_target = Some((target_entity, t_pos, dist));
+        let goal_pos: Vec2 = if let FleetAssignment::Garrison { hub_id, .. } = snap.assignment
+            && !has_explicit_override
+        {
+            if let Some(&hub_pos) = live_hubs.get(&hub_id) {
+                // Orbit parent MiningHub (radius 180..280px) & auto-intercept hostiles within 560px of hub
+                let orbit_radius = 180.0 + ((snap.id % 5) as f32) * 25.0;
+                let orbit_angle = elapsed * 0.35 + (snap.id as f32) * 1.15;
+                let patrol_pos = to_bevy_vec2(calculate_garrison_patrol_position(
+                    from_bevy_vec2(hub_pos),
+                    orbit_angle,
+                    orbit_radius,
+                ));
+
+                // Check for hostiles within GARRISON_INTERCEPT_RADIUS (560px) of the parent hub
+                let mut hub_threat: Option<(Entity, Vec2, f32)> = None;
+                if !is_support {
+                    if let Some((h_ent, h_pos, h_dist)) = nearest_hostile
+                        && h_pos.distance(hub_pos) <= GARRISON_INTERCEPT_RADIUS
+                    {
+                        hub_threat = Some((h_ent, h_pos, h_dist));
+                    } else {
+                        spatial_index.query_radius(hub_pos, GARRISON_INTERCEPT_RADIUS, &mut nearby);
+                        for &cand in &nearby {
+                            if let Ok((_, cand_c, cand_pos, cand_hp, ..)) = combatants_q.get(cand)
+                                && cand_c.is_targetable
+                                && !is_destroyed(cand_hp.current)
+                                && Faction::Player.is_hostile_to(cand_c.faction)
+                                && cand_pos.0.distance(hub_pos) <= GARRISON_INTERCEPT_RADIUS
+                            {
+                                let dist = snap.pos.distance(cand_pos.0);
+                                if hub_threat.is_none_or(|(_, _, best_d)| dist < best_d) {
+                                    hub_threat = Some((cand, cand_pos.0, dist));
+                                }
+                            }
+                        }
                     }
-                    let approach_dir = (snap.pos - t_pos).normalize_or_zero();
-                    t_pos + approach_dir * (stats.range * 0.82)
-                } else {
-                    next_order = default_order_for_stance(fleet_state.default_stance, snap.pos);
-                    escort_slot
                 }
-            }
-            FleetOrder::HoldPosition(anchor) => {
+
+                if let Some((h_ent, h_pos, h_dist)) = hub_threat {
+                    if h_dist <= stats.range {
+                        combat_target = Some((h_ent, h_pos, h_dist));
+                    }
+                    let approach_dir = (snap.pos - h_pos).normalize_or_zero();
+                    h_pos + approach_dir * (stats.range * 0.78)
+                } else {
+                    patrol_pos
+                }
+            } else {
+                // Parent hub destroyed: hold position around last patrol point & defend in weapon range
                 if let Some((h_ent, h_pos, h_dist)) = nearest_hostile
                     && h_dist <= stats.range
                 {
                     combat_target = Some((h_ent, h_pos, h_dist));
                 }
-                anchor
+                match snap.order {
+                    FleetOrder::HoldPosition(anchor) => anchor,
+                    _ => snap.pos,
+                }
+            }
+        } else {
+            match snap.order {
+                FleetOrder::EscortFlagship => {
+                    if let Some((h_ent, h_pos, h_dist)) = nearest_hostile {
+                        if h_dist <= stats.range {
+                            combat_target = Some((h_ent, h_pos, h_dist));
+                        }
+                        if fleet_state.default_stance == FleetStance::Engage
+                            && h_dist <= FLEET_ENGAGE_SCAN_RANGE
+                        {
+                            let approach_dir = (snap.pos - h_pos).normalize_or_zero();
+                            h_pos + approach_dir * (stats.range * 0.78)
+                        } else {
+                            escort_slot
+                        }
+                    } else {
+                        escort_slot
+                    }
+                }
+                FleetOrder::MoveTo(dest) => {
+                    if snap.pos.distance(dest) <= FLEET_ARRIVAL_RADIUS {
+                        next_order = FleetOrder::HoldPosition(dest);
+                    }
+                    dest
+                }
+                FleetOrder::AttackMove(dest) => {
+                    if let Some((h_ent, h_pos, h_dist)) = nearest_hostile {
+                        if h_dist <= stats.range {
+                            combat_target = Some((h_ent, h_pos, h_dist));
+                        }
+                        if h_dist <= FLEET_ENGAGE_SCAN_RANGE {
+                            let approach_dir = (snap.pos - h_pos).normalize_or_zero();
+                            h_pos + approach_dir * (stats.range * 0.82)
+                        } else {
+                            dest
+                        }
+                    } else {
+                        if snap.pos.distance(dest) <= FLEET_ARRIVAL_RADIUS {
+                            next_order = FleetOrder::HoldPosition(dest);
+                        }
+                        dest
+                    }
+                }
+                FleetOrder::FocusTarget(target_entity) => {
+                    let live_target = combatants_q
+                        .get(target_entity)
+                        .ok()
+                        .filter(|(_, c, _, hp, ..)| {
+                            c.is_targetable
+                                && !is_destroyed(hp.current)
+                                && Faction::Player.is_hostile_to(c.faction)
+                        })
+                        .map(|(_, _, p, ..)| p.0);
+
+                    if let Some(t_pos) = live_target {
+                        let dist = snap.pos.distance(t_pos);
+                        if dist <= stats.range {
+                            combat_target = Some((target_entity, t_pos, dist));
+                        }
+                        let approach_dir = (snap.pos - t_pos).normalize_or_zero();
+                        t_pos + approach_dir * (stats.range * 0.82)
+                    } else if matches!(snap.assignment, FleetAssignment::Garrison { .. }) {
+                        next_order = FleetOrder::EscortFlagship;
+                        snap.pos
+                    } else {
+                        next_order = default_order_for_stance(fleet_state.default_stance, snap.pos);
+                        escort_slot
+                    }
+                }
+                FleetOrder::HoldPosition(anchor) => {
+                    if let Some((h_ent, h_pos, h_dist)) = nearest_hostile
+                        && h_dist <= stats.range
+                    {
+                        combat_target = Some((h_ent, h_pos, h_dist));
+                    }
+                    anchor
+                }
             }
         };
 
@@ -593,7 +873,7 @@ pub fn fleet_ai_system(
 
     // Apply movement, heading, order, slot_index, and fire cooldown updates
     for (entity, next_pos, next_heading, next_order, slot_index, next_cd) in movement_updates {
-        if let Ok((_, _, mut pos, _, _, _, Some(mut unit), mut cd, _)) =
+        if let Ok((_, _, mut pos, _, _, _, Some(mut unit), mut cd, _, _)) =
             combatants_q.get_mut(entity)
         {
             pos.0 = next_pos;
@@ -635,6 +915,127 @@ pub fn fleet_ai_system(
             Transform::from_xyz(muzzle.x, muzzle.y, 8.0)
                 .with_rotation(Quat::from_rotation_z(proj.angle)),
         ));
+    }
+}
+
+/// Ticks all active cross-sector troop transit squads in `SimSet::Ai`, deploying arrived units
+/// into the active sector or destination sector's persisted garrison and emitting [`TransitSquadArrivedMessage`].
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn fleet_transit_system(
+    mut commands: Commands,
+    time: Res<Time<Fixed>>,
+    active_sector: Res<ActiveSector>,
+    mut fleet_state: ResMut<FleetCommandState>,
+    mut sector_registry: ResMut<SectorRegistry>,
+    mut transit_registry: ResMut<FleetTransitRegistry>,
+    mut arrived_msgs: MessageWriter<TransitSquadArrivedMessage>,
+    mut alert_msgs: MessageWriter<EmpireAlertMessage>,
+    fleet_q: Query<&Health, With<FleetUnit>>,
+    hubs_q: Query<(&MiningHub, &Position2D, &Health), Without<FleetUnit>>,
+) {
+    if transit_registry.squads.is_empty() {
+        return;
+    }
+
+    let dt = time.delta_secs();
+    let mut arrived: Vec<TransitSquad> = Vec::new();
+    let mut remaining: Vec<TransitSquad> = Vec::with_capacity(transit_registry.squads.len());
+
+    for mut squad in transit_registry.squads.drain(..) {
+        squad.remaining_secs -= dt;
+        if squad.remaining_secs <= 0.0 {
+            arrived.push(squad);
+        } else {
+            remaining.push(squad);
+        }
+    }
+    transit_registry.squads = remaining;
+
+    if arrived.is_empty() {
+        return;
+    }
+
+    let mut active_fleet_count = fleet_q
+        .iter()
+        .filter(|hp| !is_destroyed(hp.current))
+        .count();
+
+    for squad in arrived {
+        let target_hub_id = squad.target_hub_id.unwrap_or(0);
+        let mut deployed_count = 0usize;
+
+        if squad.to_sector == active_sector.current {
+            let bounds = sector_definition(squad.to_sector).world_bounds;
+            let anchor = hubs_q
+                .iter()
+                .find(|(h, _, hp)| h.structure_id == target_hub_id && !is_destroyed(hp.current))
+                .map(|(_, p, _)| p.0)
+                .unwrap_or_else(|| {
+                    Vec2::new(
+                        (bounds.min_x + bounds.max_x) * 0.5,
+                        (bounds.min_y + bounds.max_y) * 0.5,
+                    )
+                });
+            let unit_total = squad.units.len().max(1);
+            for (idx, u) in squad.units.into_iter().enumerate() {
+                if active_fleet_count >= MAX_SECTOR_FLEET_UNITS {
+                    break;
+                }
+                let angle = (idx as f32 / unit_total as f32) * TAU;
+                let radius = 190.0 + ((idx % 4) as f32) * 24.0;
+                let raw_pos =
+                    calculate_garrison_patrol_position(from_bevy_vec2(anchor), angle, radius);
+                let clamped = to_bevy_vec2(clamp_to_world_bounds(raw_pos, bounds));
+                spawn_fleet_unit(
+                    &mut commands,
+                    &mut fleet_state,
+                    u.kind,
+                    clamped,
+                    angle,
+                    active_fleet_count,
+                    FleetOrder::EscortFlagship,
+                    FleetAssignment::Garrison {
+                        sector: squad.to_sector,
+                        hub_id: target_hub_id,
+                    },
+                    Some(u.hp),
+                    Some(u.shield),
+                );
+                active_fleet_count += 1;
+                deployed_count += 1;
+            }
+        } else {
+            let entry = sector_registry.sectors.entry(squad.to_sector).or_default();
+            for u in squad.units {
+                if entry.garrison_units.len() >= MAX_SECTOR_FLEET_UNITS {
+                    break;
+                }
+                entry.garrison_units.push(SavedGarrisonUnit {
+                    kind: u.kind,
+                    hp: u.hp,
+                    shield: u.shield,
+                    hub_id: target_hub_id,
+                });
+                deployed_count += 1;
+            }
+        }
+
+        if deployed_count > 0 {
+            arrived_msgs.write(TransitSquadArrivedMessage {
+                to_sector: squad.to_sector,
+                hub_id: squad.target_hub_id,
+                unit_count: deployed_count,
+            });
+            let def = sector_definition(squad.to_sector);
+            let noun = if deployed_count == 1 { "ship" } else { "ships" };
+            alert_msgs.write(EmpireAlertMessage {
+                severity: AlertSeverity::Logistics,
+                sector: squad.to_sector,
+                hub_id: squad.target_hub_id,
+                title: "REINFORCEMENTS ARRIVED".to_string(),
+                detail: format!("{deployed_count} {noun} arrived in {}", def.name),
+            });
+        }
     }
 }
 

@@ -29,9 +29,9 @@ use crate::messages::{
     SectorChangedMessage, SellTurretMessage, StartDefenseWaveEarlyMessage,
 };
 use crate::resources::{
-    ActiveSector, AmmoStock, DefensePhase, DefenseWaveState, NextAlienId, PendingAlienRespawns,
-    PendingBonusBoxRespawns, PlayerLoadout, PlayerProgression, SectorRegistry, SimRng,
-    SpatialIndex, WorldConfig,
+    ActiveSector, AmmoStock, DefensePhase, DefenseWaveState, FleetCommandState, NextAlienId,
+    PendingAlienRespawns, PendingBonusBoxRespawns, PlayerLoadout, PlayerProgression,
+    SectorRegistry, SimRng, SpatialIndex, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -485,6 +485,7 @@ pub struct DefenseDirectorResources<'w> {
     ammo: ResMut<'w, AmmoStock>,
     defense_state: ResMut<'w, DefenseWaveState>,
     sector_registry: Res<'w, SectorRegistry>,
+    fleet_state: ResMut<'w, FleetCommandState>,
 }
 
 #[derive(SystemParam)]
@@ -594,6 +595,7 @@ pub fn defense_wave_director_system(
             &mut res.rng,
             &mut res.next_alien_id,
             &res.sector_registry,
+            &mut res.fleet_state,
         );
 
         let respawn_pos = to_bevy_vec2(BASE_SAFE_ZONE.center());

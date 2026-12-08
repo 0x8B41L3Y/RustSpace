@@ -7,19 +7,21 @@ use bevy::ecs::schedule::{LogLevel, ScheduleBuildSettings, SingleThreadedExecuto
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use domain::config::PLAYER_SPAWN_POSITION;
-use domain::fleet::FleetUnitKind;
+use domain::fleet::{FleetAssignment, FleetUnitKind};
 use domain::industry::{FactoryKind, ForgeRecipe, StructureKind, sector_asteroid_nodes};
 use domain::progression::{ShipHullId, ShipUpgradeKind};
 use domain::save::{decode_and_validate_save, encode_save};
 use domain::sector::SectorId;
 use sim::{
-    ActiveSector, AmmoStock, DefenseWaveState, FleetUnit, Health, JumpGate, LoadSaveDataMessage,
-    MiningHub, OutpostFactory, PlaceOutpostStructureMessage, Player, PlayerInput, PlayerLoadout,
-    PlayerProgression, Position2D, PurchaseItemMessage, PurchaseReactorMessage,
-    PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, RecruitFleetUnitMessage,
-    ResetProgressMessage, SIM_FIXED_HZ, SectorChangedMessage, SectorRaidEntry, SectorRaidState,
-    SectorRegistry, SetFactoryRecipeMessage, Shield, ShipHullChangedMessage, SimPlugin,
-    UpgradeMiningHubMessage, extract_save_data_from_world, to_bevy_vec2,
+    ActiveSector, AmmoStock, AssignFleetToGarrisonMessage, DefenseWaveState,
+    DispatchCrossSectorTransitMessage, FleetTransitRegistry, FleetUnit, Health, JumpGate,
+    LoadSaveDataMessage, MiningHub, OutpostFactory, PlaceOutpostStructureMessage, Player,
+    PlayerInput, PlayerLoadout, PlayerProgression, Position2D, PurchaseItemMessage,
+    PurchaseReactorMessage, PurchaseShipHullMessage, PurchaseSystemUpgradeMessage,
+    RecruitFleetUnitMessage, ResetProgressMessage, SIM_FIXED_HZ, SectorChangedMessage,
+    SectorRaidEntry, SectorRaidState, SectorRegistry, SetFactoryRecipeMessage, Shield,
+    ShipHullChangedMessage, SimPlugin, UpgradeMiningHubMessage, extract_save_data_from_world,
+    to_bevy_vec2,
 };
 
 fn build_headless_sim_app(shuffle_seed: u64) -> App {
@@ -87,12 +89,18 @@ fn save_encode_decode_reset_and_restore_full_state() {
     });
     step_ticks(&mut app, 2);
 
-    // Recruit 2 fleet units (Vanguard + Aegis Drone) to verify fleet persistence
+    // Recruit 3 fleet units (2 Vanguards + 1 Aegis Drone), assign 1 Vanguard to AmberBelt hub garrison later
     app.world_mut().write_message(RecruitFleetUnitMessage {
         kind: FleetUnitKind::VanguardInterceptor,
     });
     app.world_mut().write_message(RecruitFleetUnitMessage {
         kind: FleetUnitKind::AegisSupportDrone,
+    });
+    app.world_mut().write_message(RecruitFleetUnitMessage {
+        kind: FleetUnitKind::VanguardInterceptor,
+    });
+    app.world_mut().write_message(RecruitFleetUnitMessage {
+        kind: FleetUnitKind::VanguardInterceptor,
     });
     step_ticks(&mut app, 2);
 
@@ -177,6 +185,33 @@ fn save_encode_decode_reset_and_restore_full_state() {
                 raid_count: 2,
             },
         );
+
+    // Assign 1 Vanguard to AmberBelt MiningHub garrison and dispatch 1 Vanguard in transit to FrontierBay
+    let vanguard_ids: Vec<u64> = {
+        let mut fq = app.world_mut().query::<&FleetUnit>();
+        fq.iter(app.world())
+            .filter(|u| u.kind == FleetUnitKind::VanguardInterceptor)
+            .map(|u| u.id)
+            .collect()
+    };
+    assert!(vanguard_ids.len() >= 3);
+    app.world_mut().write_message(AssignFleetToGarrisonMessage {
+        unit_ids: vec![vanguard_ids[1], vanguard_ids[2]],
+        hub_id,
+    });
+    step_ticks(&mut app, 2);
+
+    // Dispatch 1 garrisoned Vanguard in transit from AmberBelt to FrontierBay
+    app.world_mut()
+        .write_message(DispatchCrossSectorTransitMessage {
+            from_sector: SectorId::AmberBelt,
+            from_hub_id: Some(hub_id),
+            to_sector: SectorId::FrontierBay,
+            to_hub_id: 0,
+            vanguards: 1,
+            aegis_drones: 0,
+            frigates: 0,
+        });
     step_ticks(&mut app, 2);
 
     // 4. Extract SaveData, encode -> decode -> validate
@@ -191,8 +226,15 @@ fn save_encode_decode_reset_and_restore_full_state() {
     assert_eq!(validated.sector_outposts.len(), 1);
     assert_eq!(validated.sector_outposts[0].structures.len(), 2);
     assert_eq!(validated.sector_outposts[0].structures[0].tier, 2);
+    assert_eq!(validated.sector_outposts[0].garrison_units.len(), 1);
+    assert_eq!(
+        validated.sector_outposts[0].garrison_units[0].hub_id,
+        hub_id
+    );
     assert_eq!(validated.raid_states.len(), 1);
     assert_eq!(validated.raid_states[0].raid_count, 2);
+    assert_eq!(validated.transit_squads.len(), 1);
+    assert_eq!(validated.transit_squads[0].to_sector, SectorId::FrontierBay);
 
     // 5. Emit ResetProgressMessage and verify clean reset to FrontierBay DartMk1
     app.world_mut().write_message(ResetProgressMessage);
@@ -211,6 +253,12 @@ fn save_encode_decode_reset_and_restore_full_state() {
         assert_eq!(prog.aliens_defeated, 0);
     }
     assert!(app.world().resource::<SectorRegistry>().sectors.is_empty());
+    assert!(
+        app.world()
+            .resource::<FleetTransitRegistry>()
+            .squads
+            .is_empty()
+    );
     {
         let loadout = app.world().resource::<PlayerLoadout>();
         assert_eq!(loadout.active_hull, ShipHullId::DartMk1);
@@ -313,10 +361,34 @@ fn save_encode_decode_reset_and_restore_full_state() {
     }
     {
         let mut fq = app.world_mut().query::<&FleetUnit>();
-        let restored_kinds: Vec<FleetUnitKind> = fq.iter(app.world()).map(|u| u.kind).collect();
-        assert_eq!(restored_kinds.len(), 2);
-        assert!(restored_kinds.contains(&FleetUnitKind::VanguardInterceptor));
-        assert!(restored_kinds.contains(&FleetUnitKind::AegisSupportDrone));
+        let wing_kinds: Vec<FleetUnitKind> = fq
+            .iter(app.world())
+            .filter(|u| u.assignment == FleetAssignment::FlagshipWing)
+            .map(|u| u.kind)
+            .collect();
+        let garrison_units: Vec<(FleetUnitKind, FleetAssignment)> = fq
+            .iter(app.world())
+            .filter(|u| matches!(u.assignment, FleetAssignment::Garrison { .. }))
+            .map(|u| (u.kind, u.assignment))
+            .collect();
+        assert_eq!(wing_kinds.len(), 2);
+        assert!(wing_kinds.contains(&FleetUnitKind::VanguardInterceptor));
+        assert!(wing_kinds.contains(&FleetUnitKind::AegisSupportDrone));
+        assert_eq!(garrison_units.len(), 1);
+        assert_eq!(garrison_units[0].0, FleetUnitKind::VanguardInterceptor);
+        assert_eq!(
+            garrison_units[0].1,
+            FleetAssignment::Garrison {
+                sector: SectorId::AmberBelt,
+                hub_id,
+            }
+        );
+    }
+    {
+        let transit = app.world().resource::<FleetTransitRegistry>();
+        assert_eq!(transit.squads.len(), 1);
+        assert_eq!(transit.squads[0].to_sector, SectorId::FrontierBay);
+        assert_eq!(transit.squads[0].units.len(), 1);
     }
     assert_eq!(
         app.world()

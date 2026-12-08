@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{MAX_UPGRADE_TIER, item_catalog, reactor_core_catalog};
 use crate::equipment::{calculate_equipment_bonuses, trim_loadout_for_hull};
-use crate::fleet::{FleetUnitKind, fleet_unit_stats, hull_command_capacity};
+use crate::fleet::{
+    FleetUnitKind, MAX_SECTOR_FLEET_UNITS, SavedGarrisonUnit, TransitSquad,
+    calculate_transit_duration, fleet_unit_stats, hull_command_capacity,
+};
 use crate::industry::{
     MAX_MINING_HUB_TIER, SavedSectorRaidState, SavedSectorState, StructureKind,
     mining_hub_tier_stats, sector_is_contested_for_raids, sector_supports_outposts,
@@ -86,6 +89,8 @@ pub struct SaveData {
     pub sector_outposts: Vec<SavedSectorState>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub raid_states: Vec<SavedSectorRaidState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transit_squads: Vec<TransitSquad>,
 }
 
 /// Strict validation error returned when decoding or verifying a save file fails.
@@ -222,9 +227,21 @@ pub fn validate_and_normalize_save_data(
             check_non_negative_finite(structure.hp, "sector_outposts.hp")?;
             check_non_negative_finite(structure.shield, "sector_outposts.shield")?;
         }
+        for unit in &sector_state.garrison_units {
+            check_non_negative_finite(unit.hp, "sector_outposts.garrison_units.hp")?;
+            check_non_negative_finite(unit.shield, "sector_outposts.garrison_units.shield")?;
+        }
     }
     for raid in &data.raid_states {
         check_non_negative_finite(raid.threat, "raid_states.threat")?;
+    }
+    for squad in &data.transit_squads {
+        check_non_negative_finite(squad.remaining_secs, "transit_squads.remaining_secs")?;
+        check_non_negative_finite(squad.total_secs, "transit_squads.total_secs")?;
+        for unit in &squad.units {
+            check_non_negative_finite(unit.hp, "transit_squads.units.hp")?;
+            check_non_negative_finite(unit.shield, "transit_squads.units.shield")?;
+        }
     }
 
     // 2. Validate catalog item IDs, item tiers, and item stats
@@ -401,8 +418,24 @@ pub fn validate_and_normalize_save_data(
             seen_structure_ids.push(st.structure_id);
             valid_structures.push(st);
         }
-        if !valid_structures.is_empty() {
+        let mut valid_garrison: Vec<SavedGarrisonUnit> = Vec::with_capacity(
+            sector_state
+                .garrison_units
+                .len()
+                .min(MAX_SECTOR_FLEET_UNITS),
+        );
+        for mut unit in sector_state.garrison_units {
+            if unit.hp <= 0.0 || valid_garrison.len() >= MAX_SECTOR_FLEET_UNITS {
+                continue;
+            }
+            let stats = fleet_unit_stats(unit.kind);
+            unit.hp = unit.hp.min(stats.hp);
+            unit.shield = unit.shield.min(stats.shield);
+            valid_garrison.push(unit);
+        }
+        if !valid_structures.is_empty() || !valid_garrison.is_empty() {
             sector_state.structures = valid_structures;
+            sector_state.garrison_units = valid_garrison;
             normalized_outposts.push(sector_state);
         }
     }
@@ -422,6 +455,36 @@ pub fn validate_and_normalize_save_data(
         normalized_raids.push(raid);
     }
     data.raid_states = normalized_raids;
+
+    // 11. Normalize cross-sector troop transit squads
+    let mut seen_transit_ids: Vec<u64> = Vec::new();
+    let mut normalized_transit: Vec<TransitSquad> = Vec::with_capacity(data.transit_squads.len());
+    for mut squad in data.transit_squads {
+        if squad.id == 0 || seen_transit_ids.contains(&squad.id) {
+            continue;
+        }
+        let mut valid_units = Vec::with_capacity(squad.units.len().min(MAX_SECTOR_FLEET_UNITS));
+        for mut unit in squad.units {
+            if unit.hp <= 0.0 || valid_units.len() >= MAX_SECTOR_FLEET_UNITS {
+                continue;
+            }
+            let stats = fleet_unit_stats(unit.kind);
+            unit.hp = unit.hp.min(stats.hp);
+            unit.shield = unit.shield.min(stats.shield);
+            valid_units.push(unit);
+        }
+        if valid_units.is_empty() {
+            continue;
+        }
+        if squad.total_secs <= 0.0 {
+            squad.total_secs = calculate_transit_duration(squad.from_sector, squad.to_sector);
+        }
+        squad.remaining_secs = squad.remaining_secs.clamp(0.0, squad.total_secs);
+        squad.units = valid_units;
+        seen_transit_ids.push(squad.id);
+        normalized_transit.push(squad);
+    }
+    data.transit_squads = normalized_transit;
 
     Ok(data)
 }
@@ -492,11 +555,30 @@ mod tests {
                     shipyard_recipe: crate::industry::ShipyardRecipe::default(),
                 }],
                 last_sim_elapsed_secs: 42.5,
+                garrison_units: vec![SavedGarrisonUnit {
+                    kind: FleetUnitKind::SiegeFrigate,
+                    hp: 8_500.0,
+                    shield: 6_500.0,
+                    hub_id: 1,
+                }],
             }],
             raid_states: vec![SavedSectorRaidState {
                 sector: SectorId::AmberBelt,
                 threat: 45.0,
                 raid_count: 1,
+            }],
+            transit_squads: vec![TransitSquad {
+                id: 1,
+                from_sector: SectorId::FrontierBay,
+                to_sector: SectorId::AmberBelt,
+                target_hub_id: Some(1),
+                units: vec![SavedFleetUnit {
+                    kind: FleetUnitKind::VanguardInterceptor,
+                    hp: 3_200.0,
+                    shield: 2_400.0,
+                }],
+                remaining_secs: 4.5,
+                total_secs: 8.0,
             }],
         }
     }
@@ -692,6 +774,7 @@ mod tests {
             ore: 0,
             sector_outposts: vec![],
             raid_states: vec![],
+            transit_squads: vec![],
         };
 
         let encoded = encode_save(&data, 123).unwrap();

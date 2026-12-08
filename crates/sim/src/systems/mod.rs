@@ -20,12 +20,14 @@ pub use defense::{
     process_defense_commands_system,
 };
 pub use economy::process_economy_and_loadout_system;
-pub use fleet::{fleet_ai_system, fleet_destruction_system, process_fleet_commands_system};
+pub use fleet::{
+    fleet_ai_system, fleet_destruction_system, fleet_transit_system, process_fleet_commands_system,
+};
 pub use industry::{
     background_sector_production_system, collect_sector_outposts_for_save,
     mining_bot_destruction_system, mining_hub_and_bots_system, outpost_destruction_system,
-    outpost_factory_production_system, process_outpost_commands_system, sector_base_raid_system,
-    tick_sector_registry_clock_system,
+    outpost_factory_production_system, process_outpost_commands_system,
+    refresh_empire_overview_system, sector_base_raid_system, tick_sector_registry_clock_system,
 };
 pub use npc_roles::{
     aegis_weaver_support_system, ambient_ships_system, hive_carrier_spawn_system,
@@ -55,8 +57,8 @@ use crate::components::{
     MiningBot, Player, Position2D, Shield, StatusEffects,
 };
 use crate::resources::{
-    ActiveSector, NextAlienId, PlayerLoadout, SectorRegistry, SimPaused, SimRng, SimTickCounter,
-    SpatialIndex, WorldConfig,
+    ActiveSector, FleetCommandState, NextAlienId, PlayerLoadout, SectorRegistry, SimPaused, SimRng,
+    SimTickCounter, SpatialIndex, WorldConfig,
 };
 use crate::to_bevy_vec2;
 
@@ -100,6 +102,7 @@ pub fn rebuild_spatial_index_system(
 }
 
 /// Spawns the Player ship and populates the initial sector (`FrontierBay`) at `Startup`.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_initial_world(
     mut commands: Commands,
     active_sector: Res<ActiveSector>,
@@ -108,6 +111,7 @@ pub fn spawn_initial_world(
     mut rng: ResMut<SimRng>,
     mut next_alien_id: ResMut<NextAlienId>,
     sector_registry: Res<SectorRegistry>,
+    mut fleet_state: ResMut<FleetCommandState>,
 ) {
     let spawn_pos = to_bevy_vec2(PLAYER_SPAWN_POSITION);
     commands.spawn((
@@ -145,6 +149,7 @@ pub fn spawn_initial_world(
         &mut rng,
         &mut next_alien_id,
         &sector_registry,
+        &mut fleet_state,
     );
 }
 

@@ -8,15 +8,17 @@ use std::f32::consts::TAU;
 use bevy::audio::{AudioPlayer, AudioSource, PlaybackSettings, Volume};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use domain::empire::AlertSeverity;
 use domain::models::{AlienType, WeaponArchetype};
 use domain::settings::AudioSettings;
 use sim::{
     AlienDestroyedMessage, ChainLightningMessage, DefenseCoreDestroyedMessage, DefenseTurret,
-    DefenseWaveClearedMessage, DefenseWaveStartedMessage, EmpBurstMessage, FleetOrderIssuedMessage,
-    FleetUnitDestroyedMessage, HomingRocket, LootCollectedMessage, MineDetonatedMessage,
-    MortarExplodedMessage, OutpostRaidStartedMessage, PlayerDashMessage, PlayerDestroyedMessage,
-    PlayerHitMessage, PlayerInput, PlayerLoadout, PlayerShotMessage, RailgunFiredMessage,
-    RocketExplodedMessage, SectorChangedMessage, ShieldDrainMessage, ThornsArcMessage,
+    DefenseWaveClearedMessage, DefenseWaveStartedMessage, EmpBurstMessage, EmpireAlertMessage,
+    FleetOrderIssuedMessage, FleetUnitDestroyedMessage, HomingRocket, LootCollectedMessage,
+    MineDetonatedMessage, MortarExplodedMessage, OutpostRaidStartedMessage, PlayerDashMessage,
+    PlayerDestroyedMessage, PlayerHitMessage, PlayerInput, PlayerLoadout, PlayerShotMessage,
+    RailgunFiredMessage, RocketExplodedMessage, SectorChangedMessage, ShieldDrainMessage,
+    ThornsArcMessage, TransitSquadArrivedMessage,
 };
 
 use crate::AppSet;
@@ -86,10 +88,11 @@ pub enum SoundId {
     UiClick = 16,
     UiSuccess = 17,
     UiError = 18,
+    RaidKlaxon = 19,
 }
 
 impl SoundId {
-    const COUNT: usize = 19;
+    const COUNT: usize = 20;
 
     #[must_use]
     const fn category(self) -> AudioCategory {
@@ -104,7 +107,7 @@ impl SoundId {
             | Self::ElectricZap
             | Self::ShieldDrain => AudioCategory::Abilities,
             Self::LootPickup | Self::JumpWarp => AudioCategory::LootAndWarp,
-            Self::PlayerHit | Self::PlayerRespawn => AudioCategory::DamageAlerts,
+            Self::PlayerHit | Self::PlayerRespawn | Self::RaidKlaxon => AudioCategory::DamageAlerts,
             Self::UiHover | Self::UiClick | Self::UiSuccess | Self::UiError => AudioCategory::Ui,
         }
     }
@@ -120,6 +123,7 @@ impl SoundId {
             Self::LootPickup => 0.05,
             Self::UiHover => 0.045,
             Self::UiClick | Self::UiSuccess | Self::UiError => 0.05,
+            Self::RaidKlaxon => 0.25,
         }
     }
 
@@ -146,6 +150,7 @@ impl SoundId {
             Self::UiClick => 0.48,
             Self::UiSuccess => 0.56,
             Self::UiError => 0.54,
+            Self::RaidKlaxon => 0.78,
         }
     }
 }
@@ -182,6 +187,7 @@ pub struct SynthAudioAssets {
     pub ui_click: Handle<AudioSource>,
     pub ui_success: Handle<AudioSource>,
     pub ui_error: Handle<AudioSource>,
+    pub raid_klaxon: Handle<AudioSource>,
 }
 
 impl SynthAudioAssets {
@@ -207,6 +213,7 @@ impl SynthAudioAssets {
             SoundId::UiClick => self.ui_click.clone(),
             SoundId::UiSuccess => self.ui_success.clone(),
             SoundId::UiError => self.ui_error.clone(),
+            SoundId::RaidKlaxon => self.raid_klaxon.clone(),
         }
     }
 }
@@ -225,32 +232,55 @@ impl Default for AudioCooldowns {
     }
 }
 
-/// Plays an urgent dual-tone synth alert when an alien raid targets a contested-sector outpost.
+/// Plays procedural synth sirens and chimes for base raids and [`EmpireAlertMessage`]s.
 fn play_raid_alert_audio_system(
     mut commands: Commands,
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     settings: Res<AppSettings>,
     assets: Res<SynthAudioAssets>,
     mut cooldowns: ResMut<AudioCooldowns>,
     mut raid_msgs: MessageReader<OutpostRaidStartedMessage>,
+    mut alert_msgs: MessageReader<EmpireAlertMessage>,
 ) {
-    if raid_msgs.read().next().is_some() {
-        let now = time.elapsed_secs();
+    let now = time.elapsed_secs();
+    let mut play_klaxon = raid_msgs.read().next().is_some();
+    let mut play_warning = false;
+    let mut play_logistics = false;
+
+    for alert in alert_msgs.read() {
+        match alert.severity {
+            AlertSeverity::Critical => play_klaxon = true,
+            AlertSeverity::Warning => play_warning = true,
+            AlertSeverity::Logistics => play_logistics = true,
+        }
+    }
+
+    if play_klaxon {
         try_play_sound(
             &mut commands,
             &settings.audio,
             &assets,
             &mut cooldowns,
             now,
-            SoundId::PlayerRespawn,
+            SoundId::RaidKlaxon,
         );
+    } else if play_warning {
         try_play_sound(
             &mut commands,
             &settings.audio,
             &assets,
             &mut cooldowns,
             now,
-            SoundId::EmpBlast,
+            SoundId::UiError,
+        );
+    } else if play_logistics {
+        try_play_sound(
+            &mut commands,
+            &settings.audio,
+            &assets,
+            &mut cooldowns,
+            now,
+            SoundId::UiSuccess,
         );
     }
 }
@@ -301,6 +331,7 @@ fn init_synth_audio_assets(mut commands: Commands, mut audio_assets: ResMut<Asse
         ui_click: add_wav(&mut audio_assets, synth_ui_click()),
         ui_success: add_wav(&mut audio_assets, synth_ui_success()),
         ui_error: add_wav(&mut audio_assets, synth_ui_error()),
+        raid_klaxon: add_wav(&mut audio_assets, synth_raid_klaxon()),
     };
 
     commands.insert_resource(assets);
@@ -328,6 +359,7 @@ struct CombatAudioMessages<'w, 's> {
     sector: MessageReader<'w, 's, SectorChangedMessage>,
     player_hit: MessageReader<'w, 's, PlayerHitMessage>,
     player_destroyed: MessageReader<'w, 's, PlayerDestroyedMessage>,
+    transit_arrived: MessageReader<'w, 's, TransitSquadArrivedMessage>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -471,7 +503,10 @@ fn play_combat_and_world_audio_system(
             SoundId::UiClick,
         );
     }
-    if !added_turrets.is_empty() || msgs.wave_cleared.read().next().is_some() {
+    if !added_turrets.is_empty()
+        || msgs.wave_cleared.read().next().is_some()
+        || msgs.transit_arrived.read().next().is_some()
+    {
         try_play_sound(
             &mut commands,
             audio,
@@ -1212,6 +1247,39 @@ fn synth_ui_error() -> Vec<f32> {
     out
 }
 
+/// `raid_klaxon`: Urgent 2-pulse sci-fi command klaxon (`420ms`, dual-harmonic sweep) for critical outpost alerts.
+fn synth_raid_klaxon() -> Vec<f32> {
+    let n = sample_count_ms(420);
+    let dur = n as f32 / SAMPLE_RATE_F;
+    let mut out = Vec::with_capacity(n);
+    let mut phase = 0.0_f32;
+
+    for i in 0..n {
+        let t = i as f32 / SAMPLE_RATE_F;
+        let (active, local_t, pulse_dur) = if t < 0.165 {
+            (true, t, 0.165)
+        } else if (0.210..0.395).contains(&t) {
+            (true, t - 0.210, 0.185)
+        } else {
+            (false, 0.0, 0.1)
+        };
+
+        if !active {
+            out.push(0.0);
+            continue;
+        }
+
+        let u = (local_t / pulse_dur).clamp(0.0, 1.0);
+        let freq = 660.0 - 210.0 * u;
+        phase += TAU * freq / SAMPLE_RATE_F;
+        let carrier =
+            phase.sin() * 0.55 + saw_wave(phase * 0.5) * 0.30 + (phase * 1.5).sin() * 0.15;
+        let env = env_attack_exp(local_t, pulse_dur.min(dur), 0.006, 6.5);
+        out.push((carrier * env * 0.85).clamp(-1.0, 1.0));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1239,6 +1307,7 @@ mod tests {
             ("ui_click", synth_ui_click()),
             ("ui_success", synth_ui_success()),
             ("ui_error", synth_ui_error()),
+            ("raid_klaxon", synth_raid_klaxon()),
         ];
 
         for (name, samples) in clips {

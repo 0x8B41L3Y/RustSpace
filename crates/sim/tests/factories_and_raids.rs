@@ -7,7 +7,7 @@ use bevy::ecs::schedule::{LogLevel, ScheduleBuildSettings, SingleThreadedExecuto
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use domain::defense::TurretKind;
-use domain::fleet::{FleetUnitKind, fleet_unit_stats};
+use domain::fleet::{FleetAssignment, FleetUnitKind, fleet_unit_stats};
 use domain::industry::{
     FactoryKind, ForgeRecipe, ShipyardRecipe, StructureKind, sector_asteroid_nodes,
 };
@@ -207,26 +207,33 @@ fn test_fleet_shipyard_constructs_fleet_unit_up_to_command_cap() {
     }
     step_ticks(&mut app, 2);
 
-    // Step 1_140 fixed ticks (19.0s) -> completes 18.0s VanguardInterceptor cycle, filling Command Capacity
+    // Step 1_140 fixed ticks (19.0s) -> completes 18.0s VanguardInterceptor cycle into hub Garrison
     step_ticks(&mut app, 1_140);
 
     {
         let mut fq = app.world_mut().query::<&FleetUnit>();
+        let units: Vec<&FleetUnit> = fq.iter(app.world()).collect();
         assert_eq!(
-            fq.iter(app.world()).count(),
+            units.len(),
             (pre_count + 1) as usize,
-            "FleetShipyard must construct 1 VanguardInterceptor to reach full Command Capacity"
+            "FleetShipyard must construct 1 VanguardInterceptor into the hub garrison"
+        );
+        assert!(
+            units
+                .iter()
+                .any(|u| matches!(u.assignment, FleetAssignment::Garrison { .. })),
+            "Shipyard-built unit must be assigned to Garrison"
         );
     }
 
-    // Step another 180 ticks -> shipyard must stay paused at 0 progress because Command Capacity is full
+    // Step another 180 ticks -> shipyard continues building into Garrison beyond flagship Command Capacity
     step_ticks(&mut app, 180);
     {
         let mut fq = app.world_mut().query::<&OutpostFactory>();
         let shipyard = fq.single(app.world()).unwrap();
         assert!(
-            shipyard.cycle_progress < 0.01,
-            "FleetShipyard must pause when hull Command Capacity is full (got {})",
+            shipyard.cycle_progress > 0.05,
+            "FleetShipyard must continue constructing garrison ships when Ore is available (got {})",
             shipyard.cycle_progress
         );
     }

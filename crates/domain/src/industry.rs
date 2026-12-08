@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::defense::{TURRET_MIN_SPACING, TURRET_SELL_REFUND_RATIO, TurretKind, turret_stats};
-use crate::fleet::FleetUnitKind;
+use crate::fleet::{FleetUnitKind, SavedGarrisonUnit};
 use crate::math::distance;
 use crate::models::{AlienType, AmmoPackKind, Position};
 use crate::sector::{SectorId, sector_definition};
@@ -967,13 +967,15 @@ pub struct SavedSectorStructure {
     pub shipyard_recipe: ShipyardRecipe,
 }
 
-/// Persistent snapshot of all player-built structures in a single open sector.
+/// Persistent snapshot of all player-built structures and stationed garrison units in a single open sector.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedSectorState {
     pub sector: SectorId,
     pub structures: Vec<SavedSectorStructure>,
     #[serde(default)]
     pub last_sim_elapsed_secs: f32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub garrison_units: Vec<SavedGarrisonUnit>,
 }
 
 #[cfg(test)]

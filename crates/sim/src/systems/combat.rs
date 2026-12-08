@@ -10,7 +10,7 @@ use domain::config::{
     CHAIN_LIGHTNING_RADIUS, KILL_REWARD_HP_GAIN, KILL_REWARD_SHIELD_GAIN, SHIELD_DAMAGE_RATIO,
     THORNS_RETALIATION_RANGE, alien_stats, laser_ammo_stats,
 };
-use domain::fleet::calculate_escort_slot_position;
+use domain::fleet::{FleetAssignment, calculate_escort_slot_position};
 use domain::loot::{LootKind, roll_enemy_cargo_drop};
 use domain::math::distance;
 use domain::models::{AlienType, Faction, LaserAmmoType};
@@ -31,8 +31,9 @@ use crate::messages::{
     PlayerHitMessage, SectorChangedMessage, ShieldDrainMessage, ThornsArcMessage,
 };
 use crate::resources::{
-    ActiveSector, DefensePhase, DefenseWaveState, NextAlienId, PendingAlienRespawns,
-    PendingBonusBoxRespawns, PlayerProgression, SectorRegistry, SimRng, SpatialIndex, WorldConfig,
+    ActiveSector, DefensePhase, DefenseWaveState, FleetCommandState, NextAlienId,
+    PendingAlienRespawns, PendingBonusBoxRespawns, PlayerProgression, SectorRegistry, SimRng,
+    SpatialIndex, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -456,6 +457,7 @@ pub struct PlayerRespawnResources<'w> {
     box_respawns: ResMut<'w, PendingBonusBoxRespawns>,
     defense_state: ResMut<'w, DefenseWaveState>,
     sector_registry: ResMut<'w, SectorRegistry>,
+    fleet_state: ResMut<'w, FleetCommandState>,
 }
 
 /// Handles player destruction: emits `PlayerDestroyedMessage`, respawns at Frontier Bay's
@@ -554,9 +556,15 @@ pub fn player_death_and_respawn_system(
             hubs_q.iter(),
             turrets_q.iter(),
             factories_q.iter(),
+            fleet_q.iter().map(|(_, u, _, _, sh, hp)| (u, hp, sh)),
         );
         for entity in &old_sector_entities {
             commands.entity(entity).despawn();
+        }
+        for (entity, unit, _, _, _, _) in &fleet_q {
+            if matches!(unit.assignment, FleetAssignment::Garrison { .. }) {
+                commands.entity(entity).despawn();
+            }
         }
         res.alien_respawns.timers.clear();
         res.box_respawns.timers.clear();
@@ -572,6 +580,7 @@ pub fn player_death_and_respawn_system(
             &mut res.rng,
             &mut res.next_alien_id,
             &res.sector_registry,
+            &mut res.fleet_state,
         );
 
         let respawn_pos = to_bevy_vec2(BASE_SAFE_ZONE.center());
@@ -593,22 +602,24 @@ pub fn player_death_and_respawn_system(
     *dash = DashState::default();
     last_hit.0 = -100.0;
 
-    // Warp surviving fleet units back to Frontier Bay Base Safe Zone and restore shields
+    // Warp surviving FlagshipWing units back to Frontier Bay Base Safe Zone and restore shields
     let respawn_center = player_pos.0;
     let bounds = res.config.world_bounds();
-    let total_fleet = fleet_q
+    let total_wing = fleet_q
         .iter()
-        .filter(|(_, _, _, _, _, hp)| !is_destroyed(hp.current))
+        .filter(|(_, u, _, _, _, hp)| {
+            !is_destroyed(hp.current) && u.assignment == FleetAssignment::FlagshipWing
+        })
         .count();
     let mut slot = 0usize;
     for (entity, mut unit, mut fpos, mut ftf, mut fshield, fhp) in &mut fleet_q {
-        if is_destroyed(fhp.current) {
+        if is_destroyed(fhp.current) || unit.assignment != FleetAssignment::FlagshipWing {
             continue;
         }
         unit.slot_index = slot;
         unit.order = FleetOrder::EscortFlagship;
         let raw_slot =
-            calculate_escort_slot_position(from_bevy_vec2(respawn_center), 0.0, slot, total_fleet);
+            calculate_escort_slot_position(from_bevy_vec2(respawn_center), 0.0, slot, total_wing);
         let clamped = to_bevy_vec2(clamp_to_world_bounds(raw_slot, bounds));
         fpos.0 = clamped;
         ftf.translation.x = clamped.x;

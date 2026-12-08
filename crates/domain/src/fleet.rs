@@ -9,6 +9,46 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::{Position, Rect, Vec2D, Velocity};
 use crate::progression::ShipHullId;
+use crate::save::SavedFleetUnit;
+use crate::sector::SectorId;
+
+/// Performance safety ceiling for total fleet units per sector (Flagship Wing + Garrisons).
+pub const MAX_SECTOR_FLEET_UNITS: usize = 200;
+
+/// Maximum number of local neighbors evaluated per unit in boid separation to guarantee `O(N)`.
+pub const MAX_BOID_NEIGHBORS: usize = 10;
+
+/// Assignment role of a fleet unit: personal flagship escort wing or persistent sector garrison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FleetAssignment {
+    #[default]
+    FlagshipWing,
+    Garrison {
+        sector: SectorId,
+        hub_id: u64,
+    },
+}
+
+/// Persistent snapshot of a single garrisoned fleet unit stationed in an open sector.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SavedGarrisonUnit {
+    pub kind: FleetUnitKind,
+    pub hp: f32,
+    pub shield: f32,
+    pub hub_id: u64,
+}
+
+/// In-flight troop squad redeploying between sectors or hubs with a deterministic transit timer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransitSquad {
+    pub id: u64,
+    pub from_sector: SectorId,
+    pub to_sector: SectorId,
+    pub target_hub_id: Option<u64>,
+    pub units: Vec<SavedFleetUnit>,
+    pub remaining_secs: f32,
+    pub total_secs: f32,
+}
 
 /// Recruitable Personal Fleet ship classes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -137,7 +177,11 @@ pub fn calculate_boid_separation(
     let mut accum_x = 0.0_f32;
     let mut accum_y = 0.0_f32;
 
-    for (idx, &neighbor) in neighbor_positions.iter().enumerate() {
+    for (idx, &neighbor) in neighbor_positions
+        .iter()
+        .take(MAX_BOID_NEIGHBORS)
+        .enumerate()
+    {
         let dx = unit_pos.x - neighbor.x;
         let dy = unit_pos.y - neighbor.y;
         let dist_sq = dx * dx + dy * dy;
@@ -297,6 +341,59 @@ pub fn rect_from_drag_points(start: Position, end: Position) -> Rect {
     let max_x = start.x.max(end.x);
     let max_y = start.y.max(end.y);
     Rect::new(min_x, min_y, max_x - min_x, max_y - min_y)
+}
+
+/// Computes cross-sector or intra-sector troop transit duration in seconds.
+///
+/// - Same-sector hub relocation: `5.0s`
+/// - Adjacent connected sectors (1 jump hop): `8.0s`
+/// - Multi-hop trips (2+ jumps): `14.0s`
+#[must_use]
+pub const fn calculate_transit_duration(from: SectorId, to: SectorId) -> f32 {
+    if matches!(
+        (from, to),
+        (SectorId::FrontierBay, SectorId::FrontierBay)
+            | (SectorId::AmberBelt, SectorId::AmberBelt)
+            | (SectorId::CrimsonRift, SectorId::CrimsonRift)
+            | (SectorId::DefenseGate, SectorId::DefenseGate)
+    ) {
+        return 5.0;
+    }
+
+    let is_adjacent = matches!(
+        (from, to),
+        (SectorId::FrontierBay, SectorId::AmberBelt)
+            | (SectorId::AmberBelt, SectorId::FrontierBay)
+            | (SectorId::FrontierBay, SectorId::DefenseGate)
+            | (SectorId::DefenseGate, SectorId::FrontierBay)
+            | (SectorId::AmberBelt, SectorId::CrimsonRift)
+            | (SectorId::CrimsonRift, SectorId::AmberBelt)
+    );
+
+    if is_adjacent { 8.0 } else { 14.0 }
+}
+
+/// Computes a garrison patrol orbit point around `hub_pos` at `orbit_angle` (radians) and `orbit_radius`.
+#[must_use]
+pub fn calculate_garrison_patrol_position(
+    hub_pos: Position,
+    orbit_angle: f32,
+    orbit_radius: f32,
+) -> Position {
+    let safe_radius = if orbit_radius.is_finite() && orbit_radius > 0.0 {
+        orbit_radius
+    } else {
+        0.0
+    };
+    let safe_angle = if orbit_angle.is_finite() {
+        orbit_angle
+    } else {
+        0.0
+    };
+    Position::new(
+        hub_pos.x + safe_angle.cos() * safe_radius,
+        hub_pos.y + safe_angle.sin() * safe_radius,
+    )
 }
 
 #[cfg(test)]
@@ -475,5 +572,57 @@ mod tests {
             assert!(r.contains(Position::new(225.0, 325.0)));
             assert!(!r.contains(Position::new(50.0, 325.0)));
         }
+    }
+
+    #[test]
+    fn transit_duration_scales_by_sector_hop_distance() {
+        assert_eq!(
+            calculate_transit_duration(SectorId::FrontierBay, SectorId::FrontierBay),
+            5.0
+        );
+        assert_eq!(
+            calculate_transit_duration(SectorId::AmberBelt, SectorId::AmberBelt),
+            5.0
+        );
+        assert_eq!(
+            calculate_transit_duration(SectorId::FrontierBay, SectorId::AmberBelt),
+            8.0
+        );
+        assert_eq!(
+            calculate_transit_duration(SectorId::AmberBelt, SectorId::CrimsonRift),
+            8.0
+        );
+        assert_eq!(
+            calculate_transit_duration(SectorId::FrontierBay, SectorId::CrimsonRift),
+            14.0
+        );
+        assert_eq!(
+            calculate_transit_duration(SectorId::CrimsonRift, SectorId::FrontierBay),
+            14.0
+        );
+    }
+
+    #[test]
+    fn garrison_patrol_position_orbits_hub_at_exact_radius() {
+        let hub = Position::new(1_000.0, 2_000.0);
+        let east = calculate_garrison_patrol_position(hub, 0.0, 220.0);
+        assert!((east.x - 1_220.0).abs() < 1e-3);
+        assert!((east.y - 2_000.0).abs() < 1e-3);
+
+        let north = calculate_garrison_patrol_position(hub, PI * 0.5, 220.0);
+        assert!((north.x - 1_000.0).abs() < 1e-3);
+        assert!((north.y - 2_220.0).abs() < 1e-3);
+        assert!((distance(hub, north) - 220.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn boid_separation_caps_neighbors_to_max_boid_neighbors() {
+        let unit = Position::new(100.0, 100.0);
+        // First MAX_BOID_NEIGHBORS neighbors are far away (ignored); a close neighbor after the cap
+        // must not affect the result because iteration is strictly bounded by MAX_BOID_NEIGHBORS.
+        let mut neighbors = vec![Position::new(500.0, 500.0); MAX_BOID_NEIGHBORS];
+        neighbors.push(Position::new(110.0, 100.0));
+        let sep = calculate_boid_separation(unit, &neighbors, 65.0);
+        assert_eq!(sep, Vec2D::ZERO);
     }
 }

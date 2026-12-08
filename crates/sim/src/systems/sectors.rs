@@ -3,7 +3,8 @@
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use domain::fleet::calculate_escort_slot_position;
+use domain::fleet::{FleetAssignment, calculate_escort_slot_position};
+use domain::industry::{StructureKind, calculate_raid_plan};
 use domain::loot::{LootKind, calculate_tractor_pull_step, roll_bonus_box_reward};
 use domain::models::AlienType;
 use domain::movement::clamp_to_world_bounds;
@@ -13,14 +14,14 @@ use domain::spawn::{generate_random_position, is_advanced_alien, validate_spawn_
 use crate::components::{
     AimState, Alien, AlliedShieldTether, AmbientShip, AsteroidNode, BaseSafeZone, DashState,
     DefenseTurret, FleetOrder, FleetUnit, Health, HomingRocket, JumpGate, LaserProjectile,
-    LootPickup, MiningBot, MiningHub, OutpostFactory, Player, Position2D, ProximityMine, Shield,
-    WarpCore,
+    LootPickup, MiningBot, MiningHub, OutpostFactory, Player, Position2D, ProximityMine,
+    RaiderTarget, Shield, WarpCore,
 };
 use crate::messages::{LootCollectedMessage, SectorChangedMessage};
 use crate::resources::{
-    ActiveSector, AmmoStock, DefensePhase, DefenseWaveState, NextAlienId, PendingAlienRespawns,
-    PendingBonusBoxRespawns, PlayerInput, PlayerLoadout, PlayerProgression, SectorRegistry, SimRng,
-    WorldConfig,
+    ActiveSector, AmmoStock, DefensePhase, DefenseWaveState, FleetCommandState, NextAlienId,
+    PendingAlienRespawns, PendingBonusBoxRespawns, PlayerInput, PlayerLoadout, PlayerProgression,
+    SectorRaidState, SectorRegistry, SimRng, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -48,6 +49,7 @@ pub(super) fn populate_sector_entities(
     rng: &mut SimRng,
     next_alien_id: &mut NextAlienId,
     registry: &SectorRegistry,
+    fleet_state: &mut FleetCommandState,
 ) {
     let def = sector_definition(sector_id);
     config.width = def.world_bounds.max_x;
@@ -114,7 +116,7 @@ pub(super) fn populate_sector_entities(
     }
 
     spawn_sector_asteroids(commands, sector_id);
-    restore_sector_outposts(commands, sector_id, registry);
+    restore_sector_outposts(commands, sector_id, registry, fleet_state);
 }
 
 /// Spawns a single collectible `BonusBox` outside any active safe zone.
@@ -163,6 +165,8 @@ pub struct JumpGateResources<'w> {
     box_respawns: ResMut<'w, PendingBonusBoxRespawns>,
     defense_state: ResMut<'w, DefenseWaveState>,
     sector_registry: ResMut<'w, SectorRegistry>,
+    raid_state: ResMut<'w, SectorRaidState>,
+    fleet_state: ResMut<'w, FleetCommandState>,
 }
 
 /// Activates a Jump Gate when `PlayerInput.jump_gate_pressed` is set and the player
@@ -176,7 +180,14 @@ pub fn jump_gate_system(
     mut player_q: Query<(&mut Position2D, &mut DashState, &AimState), With<Player>>,
     gates_q: Query<(&Position2D, &JumpGate), (Without<Player>, Without<FleetUnit>)>,
     mut fleet_q: Query<
-        (Entity, &mut FleetUnit, &mut Position2D, &mut Transform),
+        (
+            Entity,
+            &mut FleetUnit,
+            &mut Position2D,
+            &mut Transform,
+            &Health,
+            &Shield,
+        ),
         (Without<Player>, Without<JumpGate>),
     >,
     hubs_q: Query<
@@ -255,10 +266,17 @@ pub fn jump_gate_system(
         hubs_q.iter(),
         turrets_q.iter(),
         factories_q.iter(),
+        fleet_q.iter().map(|(_, u, _, _, hp, sh)| (u, hp, sh)),
     );
 
     for entity in &old_entities_q {
         commands.entity(entity).despawn();
+    }
+    // Despawn garrisoned units belonging to the departed sector (already snapshotted above)
+    for (entity, unit, _, _, _, _) in &fleet_q {
+        if matches!(unit.assignment, FleetAssignment::Garrison { .. }) {
+            commands.entity(entity).despawn();
+        }
     }
 
     res.alien_respawns.timers.clear();
@@ -281,20 +299,99 @@ pub fn jump_gate_system(
         &mut res.rng,
         &mut res.next_alien_id,
         &res.sector_registry,
+        &mut res.fleet_state,
     );
 
-    // Reposition all living Personal Fleet units into escort formation around arrival_pos
-    let total_fleet = fleet_q.iter().count();
+    // Seamless Live Join: if destination had an active off-screen raid, promote remaining raiders into live Aliens
+    if let Some(raid_idx) = res
+        .raid_state
+        .offscreen_raids
+        .iter()
+        .position(|r| r.sector == destination)
+    {
+        let raid = res.raid_state.offscreen_raids.remove(raid_idx);
+        let bounds = res.config.world_bounds();
+        let target_pos = res
+            .sector_registry
+            .sectors
+            .get(&destination)
+            .and_then(|d| {
+                d.structures
+                    .iter()
+                    .find(|s| {
+                        s.kind == StructureKind::MiningHub && s.structure_id == raid.target_hub_id
+                    })
+                    .map(|s| to_bevy_vec2(s.position))
+            })
+            .unwrap_or(arrival_pos);
+
+        let raid_level = res
+            .raid_state
+            .sectors
+            .get(&destination)
+            .map_or(1, |e| e.raid_count.max(1));
+        let plan = calculate_raid_plan(destination, 3, raid_level);
+        let spawn_count = raid.remaining_raiders.max(1);
+
+        let edge_candidates = [
+            Vec2::new(bounds.min_x + 140.0, target_pos.y),
+            Vec2::new(bounds.max_x - 140.0, target_pos.y),
+            Vec2::new(target_pos.x, bounds.min_y + 140.0),
+            Vec2::new(target_pos.x, bounds.max_y - 140.0),
+        ];
+        let spawn_anchor = edge_candidates
+            .into_iter()
+            .min_by(|a, b| {
+                a.distance_squared(target_pos)
+                    .total_cmp(&b.distance_squared(target_pos))
+            })
+            .unwrap_or(Vec2::new(140.0, target_pos.y));
+
+        for idx in 0..spawn_count {
+            let alien_type = if plan.enemies.is_empty() {
+                AlienType::Skirmisher
+            } else {
+                plan.enemies[idx % plan.enemies.len()]
+            };
+            let jitter = Vec2::new(
+                (res.rng.next_f32() - 0.5) * 220.0,
+                (res.rng.next_f32() - 0.5) * 220.0,
+            );
+            let spawn_pos = to_bevy_vec2(clamp_to_world_bounds(
+                from_bevy_vec2(spawn_anchor + jitter),
+                bounds,
+            ));
+            let entity = spawn_alien_entity(
+                &mut commands,
+                alien_type,
+                spawn_pos,
+                &mut res.next_alien_id,
+                &mut res.rng,
+            );
+            commands.entity(entity).insert(RaiderTarget(target_pos));
+        }
+        res.raid_state.active_raid_sector = Some(destination);
+    }
+
+    // Reposition only FlagshipWing units into escort formation around arrival_pos
+    let total_wing = fleet_q
+        .iter()
+        .filter(|(_, u, _, _, _, _)| u.assignment == FleetAssignment::FlagshipWing)
+        .count();
     let new_bounds = res.config.world_bounds();
-    for (idx, (entity, mut unit, mut fpos, mut ftf)) in fleet_q.iter_mut().enumerate() {
-        unit.slot_index = idx;
+    let mut slot = 0usize;
+    for (entity, mut unit, mut fpos, mut ftf, _, _) in &mut fleet_q {
+        if unit.assignment != FleetAssignment::FlagshipWing {
+            continue;
+        }
+        unit.slot_index = slot;
         unit.order = FleetOrder::EscortFlagship;
         unit.heading = aim.angle;
         let raw_slot = calculate_escort_slot_position(
             from_bevy_vec2(arrival_pos),
             aim.angle,
-            idx,
-            total_fleet,
+            slot,
+            total_wing,
         );
         let clamped = to_bevy_vec2(clamp_to_world_bounds(raw_slot, new_bounds));
         fpos.0 = clamped;
@@ -302,6 +399,7 @@ pub fn jump_gate_system(
         ftf.translation.y = clamped.y;
         ftf.rotation = Quat::from_rotation_z(aim.angle);
         commands.entity(entity).remove::<AlliedShieldTether>();
+        slot += 1;
     }
 
     sector_msgs.write(SectorChangedMessage {

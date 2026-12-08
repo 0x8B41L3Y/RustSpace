@@ -5,7 +5,9 @@ use bevy::prelude::*;
 use bevy::text::FontSize;
 use domain::config::laser_ammo_stats;
 use domain::sector::sector_definition;
-use sim::{LootCollectedMessage, PlayerDestroyedMessage, SectorChangedMessage};
+use sim::{
+    LootCollectedMessage, PlayerDestroyedMessage, SectorChangedMessage, TransitSquadArrivedMessage,
+};
 
 use super::theme::{FLASH_AMBER, FLASH_CYAN, FLASH_GREEN, FLASH_RED, PANEL_BG};
 
@@ -83,6 +85,7 @@ pub(super) fn handle_toast_messages_system(
     mut destroyed_msgs: MessageReader<PlayerDestroyedMessage>,
     mut sector_msgs: MessageReader<SectorChangedMessage>,
     mut loot_msgs: MessageReader<LootCollectedMessage>,
+    mut transit_msgs: MessageReader<TransitSquadArrivedMessage>,
     container_q: Query<Entity, With<ToastContainer>>,
     existing_q: Query<(Entity, &ToastItem)>,
 ) {
@@ -129,6 +132,18 @@ pub(super) fn handle_toast_messages_system(
         if !parts.is_empty() {
             incoming.push((ToastKind::Success, parts.join("  ")));
         }
+    }
+
+    for msg in transit_msgs.read() {
+        let def = sector_definition(msg.to_sector);
+        let noun = if msg.unit_count == 1 { "ship" } else { "ships" };
+        incoming.push((
+            ToastKind::Info,
+            format!(
+                "Reinforcements Arrived in {}: {} {}",
+                def.name, msg.unit_count, noun
+            ),
+        ));
     }
 
     if incoming.is_empty() {

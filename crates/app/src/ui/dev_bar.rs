@@ -33,6 +33,33 @@ pub(super) fn spawn_dev_bar(commands: &mut Commands) {
                 ..default()
             })
             .with_children(|row| {
+                let empire_style = UiButtonStyle::primary();
+                row.spawn((
+                    UiButton,
+                    Hovered::default(),
+                    UiAction::OpenEmpire,
+                    empire_style,
+                    UiTransform::IDENTITY,
+                    Node {
+                        padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(4.0)),
+                        ..default()
+                    },
+                    BackgroundColor(empire_style.normal_bg),
+                    BorderColor::all(empire_style.normal_border),
+                ))
+                .with_children(|btn| {
+                    btn.spawn((
+                        Text::new("[EMPIRE • M]"),
+                        TextFont {
+                            font_size: FontSize::Px(12.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(0.45, 0.96, 1.0)),
+                    ));
+                });
+
                 let settings_style = UiButtonStyle::primary();
                 row.spawn((
                     UiButton,
@@ -131,6 +158,11 @@ pub(super) fn spawn_dev_bar(commands: &mut Commands) {
                     bar,
                     "+2,000 Ore",
                     UiAction::Dev(DevCommandMessage::GrantIndustryResources),
+                );
+                spawn_small_button(
+                    bar,
+                    "Spawn Garrison Army (+24)",
+                    UiAction::Dev(DevCommandMessage::SpawnGarrisonArmy),
                 );
             });
         });

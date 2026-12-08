@@ -14,8 +14,9 @@ use domain::config::{
     ROCKET_TURN_RATE_RAD_PER_SEC, SHOOTING_RANGE, WORLD_BOUNDS, default_ammo_capacity,
     default_ammo_quantity,
 };
+use domain::empire::{EconomyTelemetry, OutpostSnapshot};
 use domain::equipment::{calculate_equipment_bonuses, can_equip_item};
-use domain::fleet::hull_command_capacity;
+use domain::fleet::{SavedGarrisonUnit, TransitSquad, hull_command_capacity};
 use domain::industry::{SavedSectorRaidState, SavedSectorState, SavedSectorStructure};
 use domain::models::{
     AlienType, AmmoPackKind, CalculatedStats, InventoryItem, LaserAmmoType, Position, Rect,
@@ -639,11 +640,12 @@ pub struct DefenseWaveState {
     pub highest_wave_cleared: u32,
 }
 
-/// Persistent per-sector outpost structures and last simulated timestamp.
+/// Persistent per-sector outpost structures, stationed garrison units, and last simulated timestamp.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct PersistentSectorData {
     pub structures: Vec<SavedSectorStructure>,
     pub last_sim_elapsed_secs: f32,
+    pub garrison_units: Vec<SavedGarrisonUnit>,
 }
 
 /// Persistent registry of player-built structures across all open sectors (`FrontierBay`, `AmberBelt`, `CrimsonRift`).
@@ -680,7 +682,7 @@ impl SectorRegistry {
         let mut states: Vec<SavedSectorState> = self
             .sectors
             .iter()
-            .filter(|(_, data)| !data.structures.is_empty())
+            .filter(|(_, data)| !data.structures.is_empty() || !data.garrison_units.is_empty())
             .map(|(&sector, data)| {
                 let mut structures = data.structures.clone();
                 structures.sort_by_key(|s| s.structure_id);
@@ -688,6 +690,7 @@ impl SectorRegistry {
                     sector,
                     structures,
                     last_sim_elapsed_secs: data.last_sim_elapsed_secs,
+                    garrison_units: data.garrison_units.clone(),
                 }
             })
             .collect();
@@ -711,12 +714,35 @@ impl SectorRegistry {
                 PersistentSectorData {
                     structures: state.structures,
                     last_sim_elapsed_secs: state.last_sim_elapsed_secs,
+                    garrison_units: state.garrison_units,
                 },
             );
         }
         self.next_structure_id = max_id;
         self.sim_elapsed_secs = max_elapsed;
         self.offscreen_factory_progress.clear();
+    }
+}
+
+/// Active cross-sector and intra-sector troop transit squads with monotonic ID allocation.
+#[derive(Resource, Debug, Default, Clone, Reflect)]
+#[reflect(Resource)]
+pub struct FleetTransitRegistry {
+    #[reflect(ignore)]
+    pub squads: Vec<TransitSquad>,
+    pub next_transit_id: u64,
+}
+
+impl FleetTransitRegistry {
+    pub fn allocate_transit_id(&mut self) -> u64 {
+        self.next_transit_id = self.next_transit_id.saturating_add(1).max(1);
+        self.next_transit_id
+    }
+
+    pub fn load_from_saved(&mut self, squads: Vec<TransitSquad>) {
+        let max_id = squads.iter().map(|s| s.id).max().unwrap_or(0);
+        self.squads = squads;
+        self.next_transit_id = max_id;
     }
 }
 
@@ -727,6 +753,18 @@ pub struct SectorRaidEntry {
     pub raid_count: u32,
 }
 
+/// Active off-screen alien raid currently skirmishing against a persisted outpost.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActiveOffscreenRaid {
+    pub sector: SectorId,
+    pub target_hub_id: u64,
+    pub raider_power: f32,
+    pub initial_raider_power: f32,
+    pub remaining_raiders: usize,
+    pub alert_cooldown: f32,
+    pub low_hp_alerted: bool,
+}
+
 /// Runtime & persistent threat-driven base-raid tracker across contested sectors.
 #[derive(Resource, Debug, Default, Clone, Reflect)]
 #[reflect(Resource)]
@@ -735,6 +773,10 @@ pub struct SectorRaidState {
     pub sectors: HashMap<SectorId, SectorRaidEntry>,
     #[reflect(ignore)]
     pub active_raid_sector: Option<SectorId>,
+    #[reflect(ignore)]
+    pub offscreen_raids: Vec<ActiveOffscreenRaid>,
+    pub offscreen_raid_step_accumulator: f32,
+    pub bottleneck_alert_cooldown: f32,
 }
 
 impl SectorRaidState {
@@ -762,6 +804,9 @@ impl SectorRaidState {
     pub fn load_from_saved_states(&mut self, states: Vec<SavedSectorRaidState>) {
         self.sectors.clear();
         self.active_raid_sector = None;
+        self.offscreen_raids.clear();
+        self.offscreen_raid_step_accumulator = 0.0;
+        self.bottleneck_alert_cooldown = 0.0;
         for st in states {
             self.sectors.insert(
                 st.sector,
@@ -772,6 +817,17 @@ impl SectorRaidState {
             );
         }
     }
+}
+
+/// Cached empire-wide strategic overview of all outposts and industrial economy rates.
+#[derive(Resource, Debug, Default, Clone, Reflect)]
+#[reflect(Resource)]
+pub struct EmpireOverviewCache {
+    #[reflect(ignore)]
+    pub outposts: Vec<OutpostSnapshot>,
+    #[reflect(ignore)]
+    pub economy: EconomyTelemetry,
+    pub refresh_timer: f32,
 }
 
 /// Counts how many simulation `FixedUpdate` ticks have elapsed.

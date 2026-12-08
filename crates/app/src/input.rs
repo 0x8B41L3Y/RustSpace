@@ -13,15 +13,17 @@ use domain::industry::{StructureKind, sector_supports_outposts};
 use domain::models::{Faction, LaserAmmoType, WeaponArchetype};
 use domain::sector::SectorId;
 use sim::{
-    ActiveSector, Combatant, FleetOrderCommand, FleetStance, FleetUnit, FleetUnitDestroyedMessage,
-    Health, IssueFleetOrderMessage, MiningHub, OutpostFactory, PlaceOutpostStructureMessage,
-    PlaceTurretMessage, Player, PlayerInput, Position2D, SetFleetStanceMessage, from_bevy_vec2,
+    ActiveSector, AssignFleetToGarrisonMessage, Combatant, FleetOrderCommand, FleetStance,
+    FleetUnit, FleetUnitDestroyedMessage, Health, IssueFleetOrderMessage, MiningHub,
+    OutpostFactory, PlaceOutpostStructureMessage, PlaceTurretMessage, Player, PlayerInput,
+    Position2D, SetFleetStanceMessage, from_bevy_vec2,
 };
 
 use crate::audio::UiSoundEvent;
 use crate::camera::LiveCameraState;
 use crate::ui::toast::{ToastKind, UiToastMessage};
 use crate::ui::{ActiveModal, UiState, ui_blocks_world_input};
+use crate::vfx::ExpandingRingVfx;
 
 const DRAG_SELECT_THRESHOLD_PX: f32 = 8.0;
 const CLICK_PICK_PADDING_PX: f32 = 14.0;
@@ -174,11 +176,9 @@ pub fn bridge_os_input(
         }
     }
 
-    // Quick-test weapon archetype hotkeys: F1–F4 (press same key again or F5 to reset to loadout)
+    // Quick-test weapon archetype hotkeys: F1, F3, F4 (F2 toggles Empire Command Dashboard; F5 resets to loadout)
     let hotkey_archetype = if keys.just_pressed(KeyCode::F1) {
         Some(WeaponArchetype::Pulse)
-    } else if keys.just_pressed(KeyCode::F2) {
-        Some(WeaponArchetype::Flak)
     } else if keys.just_pressed(KeyCode::F3) {
         Some(WeaponArchetype::Railgun)
     } else if keys.just_pressed(KeyCode::F4) {
@@ -260,8 +260,10 @@ pub struct RtsInputMessages<'w, 's> {
     fleet_destroyed: MessageReader<'w, 's, FleetUnitDestroyedMessage>,
     order_msgs: MessageWriter<'w, IssueFleetOrderMessage>,
     stance_msgs: MessageWriter<'w, SetFleetStanceMessage>,
+    assign_garrison_msgs: MessageWriter<'w, AssignFleetToGarrisonMessage>,
     place_turret_msgs: MessageWriter<'w, PlaceTurretMessage>,
     place_outpost_msgs: MessageWriter<'w, PlaceOutpostStructureMessage>,
+    toasts: MessageWriter<'w, UiToastMessage>,
     ui_sound: MessageWriter<'w, UiSoundEvent>,
 }
 
@@ -269,6 +271,7 @@ pub struct RtsInputMessages<'w, 's> {
 /// and Pilot Mode quick stance hotkeys (`Z` / `X` / `V`).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn tactical_rts_input_system(
+    mut commands: Commands,
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse_buttons: Res<ButtonInput<MouseButton>>,
@@ -658,10 +661,46 @@ pub fn tactical_rts_input_system(
         }
     }
 
-    // 4. RMB Context Click: cancel Attack-Move OR FocusTarget hostile OR MoveTo point
+    // 4. RMB Context Click: cancel Attack-Move OR Garrison onto MiningHub OR FocusTarget hostile OR MoveTo point
     if mouse_buttons.just_pressed(MouseButton::Right) {
         if selection.attack_move_armed {
             selection.attack_move_armed = false;
+            return;
+        }
+
+        // RMB-clicking a friendly MiningHub with fleet units selected assigns them to its Garrison
+        if !selection.selected_unit_ids.is_empty()
+            && let Some((hub_id, hub_pos)) = hub_q
+                .iter()
+                .filter(|(_, pos, combatant, hp)| {
+                    !is_destroyed(hp.current)
+                        && pos.0.distance(world_pos) <= combatant.hit_radius + CLICK_PICK_PADDING_PX
+                })
+                .min_by(|(_, a, _, _), (_, b, _, _)| {
+                    a.0.distance_squared(world_pos)
+                        .total_cmp(&b.0.distance_squared(world_pos))
+                })
+                .map(|(h, pos, _, _)| (h.structure_id, pos.0))
+        {
+            let count = selection.selected_unit_ids.len();
+            msgs.assign_garrison_msgs
+                .write(AssignFleetToGarrisonMessage {
+                    unit_ids: selection.selected_unit_ids.clone(),
+                    hub_id,
+                });
+            commands.spawn(ExpandingRingVfx {
+                origin: hub_pos,
+                max_radius: 120.0,
+                elapsed: 0.0,
+                duration: 0.36,
+                color: Color::srgb(0.35, 2.6, 3.4),
+            });
+            let noun = if count == 1 { "ship" } else { "ships" };
+            msgs.toasts.write(UiToastMessage {
+                kind: ToastKind::Info,
+                text: format!("Assigned {count} {noun} to Mining Hub Garrison"),
+            });
+            msgs.ui_sound.write(UiSoundEvent::Success);
             return;
         }
 

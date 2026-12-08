@@ -7,6 +7,7 @@ pub mod combat;
 pub mod config;
 pub mod defense;
 pub mod economy;
+pub mod empire;
 pub mod equipment;
 pub mod fleet;
 pub mod industry;
