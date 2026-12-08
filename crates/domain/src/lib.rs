@@ -9,6 +9,7 @@ pub mod defense;
 pub mod economy;
 pub mod equipment;
 pub mod fleet;
+pub mod industry;
 pub mod loot;
 pub mod math;
 pub mod models;

@@ -3,6 +3,7 @@
 use bevy::prelude::*;
 use domain::defense::TurretKind;
 use domain::fleet::FleetUnitKind;
+use domain::industry::{FactoryKind, ForgeRecipe, ShipyardRecipe, StructureKind};
 use domain::loot::{LootKind, LootReward};
 use domain::models::{AlienType, AmmoPackKind, LaserAmmoType};
 use domain::progression::{ShipHullId, ShipUpgradeKind};
@@ -149,6 +150,7 @@ pub enum DevCommandMessage {
     FullHeal,
     SpawnJuggernautNearPlayer,
     SpawnTestFleetWing,
+    GrantIndustryResources,
 }
 
 /// Emitted whenever the player warps through a Jump Gate or respawns back to Frontier Bay.
@@ -303,4 +305,70 @@ pub struct DefenseWaveClearedMessage {
 #[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DefenseCoreDestroyedMessage {
     pub wave_reached: u32,
+}
+
+/// Request to build an open-sector outpost structure (`MiningHub` or `Turret`) at `position`.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct PlaceOutpostStructureMessage {
+    pub kind: StructureKind,
+    pub position: Vec2,
+}
+
+/// Request to sell/dismantle an open-sector outpost structure by `structure_id` (70% refund).
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SellOutpostStructureMessage {
+    pub structure_id: u64,
+}
+
+/// Emitted when an open-sector outpost structure is successfully placed.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct OutpostStructurePlacedMessage {
+    pub kind: StructureKind,
+    pub position: Vec2,
+}
+
+/// Emitted when an open-sector outpost structure is destroyed in combat.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct OutpostStructureDestroyedMessage {
+    pub kind: StructureKind,
+    pub position: Vec2,
+}
+
+/// Request to upgrade an existing [`crate::MiningHub`] to the next tier (`1 -> 2 -> 3`).
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpgradeMiningHubMessage {
+    pub structure_id: u64,
+}
+
+/// Emitted whenever a [`crate::MiningBot`] or off-screen catch-up deposits Ore into player reserves.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct OreDepositedMessage {
+    pub hub_pos: Vec2,
+    pub amount: u32,
+    pub from_offscreen: bool,
+}
+
+/// Request to switch the active production recipe on an [`crate::OutpostFactory`].
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetFactoryRecipeMessage {
+    pub structure_id: u64,
+    pub forge_recipe: Option<ForgeRecipe>,
+    pub shipyard_recipe: Option<ShipyardRecipe>,
+}
+
+/// Emitted whenever an [`crate::OutpostFactory`] completes a production cycle.
+#[derive(Message, Debug, Clone, PartialEq)]
+pub struct FactoryCycleCompletedMessage {
+    pub kind: FactoryKind,
+    pub pos: Vec2,
+    pub summary: String,
+    pub from_offscreen: bool,
+}
+
+/// Emitted when threat reaches 100% in a contested sector and an alien raiding squad spawns.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct OutpostRaidStartedMessage {
+    pub sector: SectorId,
+    pub target_pos: Vec2,
+    pub raider_count: usize,
 }

@@ -14,9 +14,9 @@ use sim::{
     AlienDestroyedMessage, ChainLightningMessage, DefenseCoreDestroyedMessage, DefenseTurret,
     DefenseWaveClearedMessage, DefenseWaveStartedMessage, EmpBurstMessage, FleetOrderIssuedMessage,
     FleetUnitDestroyedMessage, HomingRocket, LootCollectedMessage, MineDetonatedMessage,
-    MortarExplodedMessage, PlayerDashMessage, PlayerDestroyedMessage, PlayerHitMessage,
-    PlayerInput, PlayerLoadout, PlayerShotMessage, RailgunFiredMessage, RocketExplodedMessage,
-    SectorChangedMessage, ShieldDrainMessage, ThornsArcMessage,
+    MortarExplodedMessage, OutpostRaidStartedMessage, PlayerDashMessage, PlayerDestroyedMessage,
+    PlayerHitMessage, PlayerInput, PlayerLoadout, PlayerShotMessage, RailgunFiredMessage,
+    RocketExplodedMessage, SectorChangedMessage, ShieldDrainMessage, ThornsArcMessage,
 };
 
 use crate::AppSet;
@@ -225,6 +225,36 @@ impl Default for AudioCooldowns {
     }
 }
 
+/// Plays an urgent dual-tone synth alert when an alien raid targets a contested-sector outpost.
+fn play_raid_alert_audio_system(
+    mut commands: Commands,
+    time: Res<Time>,
+    settings: Res<AppSettings>,
+    assets: Res<SynthAudioAssets>,
+    mut cooldowns: ResMut<AudioCooldowns>,
+    mut raid_msgs: MessageReader<OutpostRaidStartedMessage>,
+) {
+    if raid_msgs.read().next().is_some() {
+        let now = time.elapsed_secs();
+        try_play_sound(
+            &mut commands,
+            &settings.audio,
+            &assets,
+            &mut cooldowns,
+            now,
+            SoundId::PlayerRespawn,
+        );
+        try_play_sound(
+            &mut commands,
+            &settings.audio,
+            &assets,
+            &mut cooldowns,
+            now,
+            SoundId::EmpBlast,
+        );
+    }
+}
+
 /// Plugin synthesizing procedural sci-fi WAV assets and routing combat + UI audio triggers.
 pub struct ProceduralAudioPlugin;
 
@@ -235,7 +265,12 @@ impl Plugin for ProceduralAudioPlugin {
             .add_systems(Startup, init_synth_audio_assets)
             .add_systems(
                 Update,
-                (play_combat_and_world_audio_system, play_ui_audio_system).in_set(AppSet::Audio),
+                (
+                    play_combat_and_world_audio_system,
+                    play_raid_alert_audio_system,
+                    play_ui_audio_system,
+                )
+                    .in_set(AppSet::Audio),
             );
     }
 }

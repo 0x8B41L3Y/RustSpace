@@ -10,12 +10,20 @@ use domain::config::laser_ammo_stats;
 use domain::defense::{ALL_TURRET_KINDS, TurretKind, turret_stats};
 use domain::economy::format_credits_short;
 use domain::fleet::fleet_unit_stats;
+use domain::industry::{
+    ALL_FORGE_RECIPES, ALL_SHIPYARD_RECIPES, FactoryKind, ForgeRecipe, MAX_MINING_HUB_TIER,
+    MINING_HUB_TETHER_RADIUS, ShipyardRecipe, StructureKind, best_asteroid_grade_near,
+    factory_stats, hub_bot_cap, hub_ore_per_minute, mining_hub_upgrade_cost, sector_asteroid_nodes,
+    sector_is_contested_for_raids, sector_supports_outposts, structure_stats,
+};
 use domain::models::{LaserAmmoType, WeaponArchetype};
 use domain::sector::{SectorId, sector_definition};
 use sim::{
     AbilityCooldowns, ActiveSector, Alien, AmmoStock, DashState, DefensePhase, DefenseWaveState,
-    FleetCommandState, FleetStance, FleetUnit, Health, JumpGate, Player, PlayerInput,
-    PlayerLoadout, PlayerProgression, Position2D, Shield, WarpCore, WorldConfig, from_bevy_vec2,
+    FleetCommandState, FleetStance, FleetUnit, Health, JumpGate, MiningBot, MiningHub,
+    OutpostFactory, OutpostRaidStartedMessage, Player, PlayerInput, PlayerLoadout,
+    PlayerProgression, Position2D, SectorRaidState, SectorRegistry, Shield, WarpCore, WorldConfig,
+    from_bevy_vec2,
 };
 
 use crate::input::{ControlMode, FleetSelection};
@@ -24,7 +32,7 @@ use super::theme::{
     CARD_BG, CYAN_BORDER, DIM_BORDER, EMERALD_BORDER, FLASH_AMBER, FLASH_CYAN, PANEL_BG,
     UiButtonStyle, UiClickFlash, UiTileBaseColors, active_glow_shadow, lerp_color, panel_shadow,
 };
-use super::{UiAction, dev_bar, hex_to_ui_color, minimap};
+use super::{UiAction, UiState, dev_bar, hex_to_ui_color, minimap};
 
 #[derive(Resource)]
 pub(super) struct HudAnimationState {
@@ -35,6 +43,7 @@ pub(super) struct HudAnimationState {
     dash_was_cooling: bool,
     rocket_was_cooling: bool,
     emp_was_cooling: bool,
+    raid_banner_timer: f32,
 }
 
 impl Default for HudAnimationState {
@@ -47,6 +56,7 @@ impl Default for HudAnimationState {
             dash_was_cooling: false,
             rocket_was_cooling: false,
             emp_was_cooling: false,
+            raid_banner_timer: 0.0,
         }
     }
 }
@@ -149,6 +159,54 @@ pub(super) struct DefenseTurretButton(TurretKind);
 
 #[derive(Component)]
 pub(super) struct StartWaveEarlyButton;
+
+#[derive(Component)]
+pub(super) struct OutpostBuildToggleWrap;
+
+#[derive(Component)]
+pub(super) struct OutpostBuildBar;
+
+#[derive(Component)]
+pub(super) struct OutpostStructureButton(StructureKind);
+
+#[derive(Component)]
+pub(super) struct HubInspectorCard;
+
+#[derive(Component)]
+pub(super) struct HubInspectorTitleText;
+
+#[derive(Component)]
+pub(super) struct HubInspectorStatsText;
+
+#[derive(Component)]
+pub(super) struct HubInspectorUpgradeButton;
+
+#[derive(Component)]
+pub(super) struct HubInspectorUpgradeText;
+
+#[derive(Component)]
+pub(super) struct FactoryInspectorCard;
+
+#[derive(Component)]
+pub(super) struct FactoryInspectorTitleText;
+
+#[derive(Component)]
+pub(super) struct FactoryInspectorStatsText;
+
+#[derive(Component)]
+pub(super) struct FactoryForgeRecipeRow;
+
+#[derive(Component)]
+pub(super) struct FactoryShipyardRecipeRow;
+
+#[derive(Component)]
+pub(super) struct FactoryForgeRecipeBtn(ForgeRecipe);
+
+#[derive(Component)]
+pub(super) struct FactoryShipyardRecipeBtn(ShipyardRecipe);
+
+#[derive(Component)]
+pub(super) struct RaidAlertBanner;
 
 pub(super) fn spawn_main_hud(mut commands: Commands, config: Res<WorldConfig>) {
     // --- Top-Left: Telemetry Panel with Animated Bars + [? CONTROLS] Toggle ---
@@ -463,6 +521,145 @@ pub(super) fn spawn_main_hud(mut commands: Commands, config: Res<WorldConfig>) {
                 });
         });
 
+    // --- Open-Sector Outpost Build Toggle Pill & Build Bar (FrontierBay / AmberBelt / CrimsonRift) ---
+    let outpost_toggle_style = UiButtonStyle::amber();
+    commands
+        .spawn((
+            OutpostBuildToggleWrap,
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                bottom: Val::Px(74.0),
+                left: Val::Px(12.0),
+                display: Display::None,
+                ..default()
+            },
+        ))
+        .with_children(|wrap| {
+            wrap.spawn((
+                UiButton,
+                Hovered::default(),
+                UiAction::ToggleOutpostBar,
+                outpost_toggle_style,
+                UiTransform::IDENTITY,
+                Node {
+                    padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                    border: UiRect::all(Val::Px(1.2)),
+                    border_radius: BorderRadius::all(Val::Px(5.0)),
+                    ..default()
+                },
+                BackgroundColor(outpost_toggle_style.normal_bg),
+                BorderColor::all(outpost_toggle_style.normal_border),
+                panel_shadow(),
+            ))
+            .with_children(|btn| {
+                btn.spawn((
+                    Pickable::IGNORE,
+                    Text::new("[OUTPOST BUILD]"),
+                    TextFont {
+                        font_size: FontSize::Px(11.0),
+                        ..default()
+                    },
+                    TextColor(Color::srgb(1.0, 0.88, 0.42)),
+                ));
+            });
+        });
+
+    commands
+        .spawn((
+            OutpostBuildBar,
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                bottom: Val::Px(82.0),
+                left: Val::Px(0.0),
+                right: Val::Px(0.0),
+                justify_content: JustifyContent::Center,
+                display: Display::None,
+                ..default()
+            },
+        ))
+        .with_children(|center| {
+            center
+                .spawn((
+                    Node {
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(6.0),
+                        padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+                        border: UiRect::all(Val::Px(1.5)),
+                        border_radius: BorderRadius::all(Val::Px(6.0)),
+                        ..default()
+                    },
+                    BackgroundColor(PANEL_BG),
+                    BorderColor::all(Color::srgba(1.0, 0.78, 0.25, 0.85)),
+                    panel_shadow(),
+                ))
+                .with_children(|bar| {
+                    let all_structures = [
+                        StructureKind::MiningHub,
+                        StructureKind::Factory(FactoryKind::ScrapSmelter),
+                        StructureKind::Factory(FactoryKind::MunitionsForge),
+                        StructureKind::Factory(FactoryKind::FleetShipyard),
+                        StructureKind::Turret(TurretKind::FlakBattery),
+                        StructureKind::Turret(TurretKind::RailgunPylon),
+                        StructureKind::Turret(TurretKind::CryoBeacon),
+                        StructureKind::Turret(TurretKind::ShieldDome),
+                    ];
+                    for kind in all_structures {
+                        let stats = structure_stats(kind);
+                        let style = match kind {
+                            StructureKind::MiningHub => UiButtonStyle::amber(),
+                            StructureKind::Factory(_) => UiButtonStyle::emerald(),
+                            StructureKind::Turret(_) => UiButtonStyle::primary(),
+                        };
+                        let label = if stats.ore_cost > 0 {
+                            format!(
+                                "{} ({}C/{}S/{}O)",
+                                stats.short_label,
+                                format_credits_short(stats.credit_cost),
+                                stats.scrap_cost,
+                                stats.ore_cost
+                            )
+                        } else {
+                            format!(
+                                "{} ({}C/{}S)",
+                                stats.short_label,
+                                format_credits_short(stats.credit_cost),
+                                stats.scrap_cost
+                            )
+                        };
+                        bar.spawn((
+                            OutpostStructureButton(kind),
+                            UiButton,
+                            Hovered::default(),
+                            UiAction::ArmOutpostPlacement(kind),
+                            style,
+                            UiTransform::IDENTITY,
+                            Node {
+                                padding: UiRect::axes(Val::Px(7.0), Val::Px(5.0)),
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(4.0)),
+                                ..default()
+                            },
+                            BackgroundColor(style.normal_bg),
+                            BorderColor::all(style.normal_border),
+                        ))
+                        .with_children(|btn| {
+                            btn.spawn((
+                                Pickable::IGNORE,
+                                Text::new(label),
+                                TextFont {
+                                    font_size: FontSize::Px(10.5),
+                                    ..default()
+                                },
+                                TextColor(Color::srgb(0.95, 0.96, 1.0)),
+                            ));
+                        });
+                    }
+                });
+        });
+
     // --- Top-Right: [DEV ~] Collapsible Toolbar ---
     dev_bar::spawn_dev_bar(&mut commands);
 
@@ -740,6 +937,310 @@ pub(super) fn spawn_main_hud(mut commands: Commands, config: Res<WorldConfig>) {
 
     // --- Bottom-Right: Live Minimap ---
     minimap::spawn_minimap(&mut commands, &config);
+
+    // --- Bottom-Right (above Minimap): Tactical Mining Hub Inspector Card ---
+    commands
+        .spawn((
+            HubInspectorCard,
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(12.0),
+                bottom: Val::Px(122.0),
+                width: Val::Px(264.0),
+                padding: UiRect::all(Val::Px(10.0)),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(6.0),
+                border: UiRect::all(Val::Px(1.5)),
+                border_radius: BorderRadius::all(Val::Px(8.0)),
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(PANEL_BG),
+            BorderColor::all(Color::srgba(1.0, 0.78, 0.25, 0.90)),
+            panel_shadow(),
+        ))
+        .with_children(|card| {
+            card.spawn((
+                HubInspectorTitleText,
+                Text::new("MINING HUB (TIER 1 / 3)"),
+                TextFont {
+                    font_size: FontSize::Px(12.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(1.0, 0.88, 0.35)),
+            ));
+            card.spawn((
+                HubInspectorStatsText,
+                Text::new("Bots: 2 / 2  •  HP: 14000 / 14000"),
+                TextFont {
+                    font_size: FontSize::Px(11.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.84, 0.94, 1.0)),
+            ));
+
+            let upg_style = UiButtonStyle::amber();
+            card.spawn((
+                HubInspectorUpgradeButton,
+                UiButton,
+                Hovered::default(),
+                UiAction::UpgradeSelectedHub,
+                upg_style,
+                UiTransform::IDENTITY,
+                Node {
+                    padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                },
+                BackgroundColor(upg_style.normal_bg),
+                BorderColor::all(upg_style.normal_border),
+            ))
+            .with_children(|btn| {
+                btn.spawn((
+                    HubInspectorUpgradeText,
+                    Pickable::IGNORE,
+                    Text::new("UPGRADE TO TIER 2"),
+                    TextFont {
+                        font_size: FontSize::Px(10.5),
+                        ..default()
+                    },
+                    TextColor(Color::srgb(1.0, 0.94, 0.65)),
+                ));
+            });
+
+            let sell_style = UiButtonStyle::subtle();
+            card.spawn((
+                UiButton,
+                Hovered::default(),
+                UiAction::SellSelectedHub,
+                sell_style,
+                UiTransform::IDENTITY,
+                Node {
+                    padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                },
+                BackgroundColor(sell_style.normal_bg),
+                BorderColor::all(sell_style.normal_border),
+            ))
+            .with_children(|btn| {
+                btn.spawn((
+                    Pickable::IGNORE,
+                    Text::new("SELL HUB (+70%)"),
+                    TextFont {
+                        font_size: FontSize::Px(10.5),
+                        ..default()
+                    },
+                    TextColor(Color::srgb(1.0, 0.55, 0.55)),
+                ));
+            });
+        });
+
+    // --- Bottom-Right (above Minimap): Tactical Factory Inspector Card ---
+    commands
+        .spawn((
+            FactoryInspectorCard,
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(12.0),
+                bottom: Val::Px(122.0),
+                width: Val::Px(286.0),
+                padding: UiRect::all(Val::Px(10.0)),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(6.0),
+                border: UiRect::all(Val::Px(1.5)),
+                border_radius: BorderRadius::all(Val::Px(8.0)),
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(PANEL_BG),
+            BorderColor::all(EMERALD_BORDER),
+            panel_shadow(),
+        ))
+        .with_children(|card| {
+            card.spawn((
+                FactoryInspectorTitleText,
+                Text::new("OUTPOST FACTORY"),
+                TextFont {
+                    font_size: FontSize::Px(12.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.45, 0.96, 1.0)),
+            ));
+            card.spawn((
+                FactoryInspectorStatsText,
+                Text::new("Progress: 0%"),
+                TextFont {
+                    font_size: FontSize::Px(11.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.84, 0.94, 1.0)),
+            ));
+
+            // Munitions Forge recipe switcher row
+            card.spawn((
+                FactoryForgeRecipeRow,
+                Node {
+                    flex_direction: FlexDirection::Row,
+                    flex_wrap: FlexWrap::Wrap,
+                    column_gap: Val::Px(4.0),
+                    row_gap: Val::Px(4.0),
+                    display: Display::None,
+                    ..default()
+                },
+            ))
+            .with_children(|row| {
+                for recipe in ALL_FORGE_RECIPES {
+                    let style = UiButtonStyle::subtle();
+                    row.spawn((
+                        FactoryForgeRecipeBtn(recipe),
+                        UiButton,
+                        Hovered::default(),
+                        UiAction::SetSelectedForgeRecipe(recipe),
+                        style,
+                        UiTransform::IDENTITY,
+                        Node {
+                            padding: UiRect::axes(Val::Px(6.0), Val::Px(3.0)),
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(4.0)),
+                            ..default()
+                        },
+                        BackgroundColor(style.normal_bg),
+                        BorderColor::all(style.normal_border),
+                    ))
+                    .with_children(|btn| {
+                        btn.spawn((
+                            Pickable::IGNORE,
+                            Text::new(recipe.short_label()),
+                            TextFont {
+                                font_size: FontSize::Px(10.0),
+                                ..default()
+                            },
+                            TextColor(Color::srgb(0.92, 0.96, 1.0)),
+                        ));
+                    });
+                }
+            });
+
+            // Fleet Shipyard recipe switcher row
+            card.spawn((
+                FactoryShipyardRecipeRow,
+                Node {
+                    flex_direction: FlexDirection::Row,
+                    flex_wrap: FlexWrap::Wrap,
+                    column_gap: Val::Px(4.0),
+                    row_gap: Val::Px(4.0),
+                    display: Display::None,
+                    ..default()
+                },
+            ))
+            .with_children(|row| {
+                for recipe in ALL_SHIPYARD_RECIPES {
+                    let style = UiButtonStyle::subtle();
+                    row.spawn((
+                        FactoryShipyardRecipeBtn(recipe),
+                        UiButton,
+                        Hovered::default(),
+                        UiAction::SetSelectedShipyardRecipe(recipe),
+                        style,
+                        UiTransform::IDENTITY,
+                        Node {
+                            padding: UiRect::axes(Val::Px(7.0), Val::Px(3.0)),
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(4.0)),
+                            ..default()
+                        },
+                        BackgroundColor(style.normal_bg),
+                        BorderColor::all(style.normal_border),
+                    ))
+                    .with_children(|btn| {
+                        btn.spawn((
+                            Pickable::IGNORE,
+                            Text::new(recipe.short_label()),
+                            TextFont {
+                                font_size: FontSize::Px(10.0),
+                                ..default()
+                            },
+                            TextColor(Color::srgb(0.92, 0.96, 1.0)),
+                        ));
+                    });
+                }
+            });
+
+            let sell_style = UiButtonStyle::subtle();
+            card.spawn((
+                UiButton,
+                Hovered::default(),
+                UiAction::SellSelectedFactory,
+                sell_style,
+                UiTransform::IDENTITY,
+                Node {
+                    padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                },
+                BackgroundColor(sell_style.normal_bg),
+                BorderColor::all(sell_style.normal_border),
+            ))
+            .with_children(|btn| {
+                btn.spawn((
+                    Pickable::IGNORE,
+                    Text::new("SELL FACTORY (+70%)"),
+                    TextFont {
+                        font_size: FontSize::Px(10.5),
+                        ..default()
+                    },
+                    TextColor(Color::srgb(1.0, 0.55, 0.55)),
+                ));
+            });
+        });
+
+    // --- Top-Center: Pulsing Base Raid Warning Banner ---
+    commands
+        .spawn((
+            RaidAlertBanner,
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                top: Val::Px(52.0),
+                left: Val::Px(0.0),
+                right: Val::Px(0.0),
+                justify_content: JustifyContent::Center,
+                display: Display::None,
+                ..default()
+            },
+        ))
+        .with_children(|wrap| {
+            wrap.spawn((
+                Pickable::IGNORE,
+                Node {
+                    padding: UiRect::axes(Val::Px(16.0), Val::Px(6.0)),
+                    border: UiRect::all(Val::Px(1.5)),
+                    border_radius: BorderRadius::all(Val::Px(6.0)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.28, 0.04, 0.06, 0.94)),
+                BorderColor::all(Color::srgb(1.0, 0.35, 0.25)),
+                panel_shadow(),
+            ))
+            .with_children(|pill| {
+                pill.spawn((
+                    Pickable::IGNORE,
+                    Text::new("⚠ ALIEN RAID INCOMING ON OUTPOST — DEFEND YOUR BASE! ⚠"),
+                    TextFont {
+                        font_size: FontSize::Px(12.5),
+                        ..default()
+                    },
+                    TextColor(Color::srgb(1.0, 0.85, 0.35)),
+                ));
+            });
+        });
 }
 
 fn spawn_telemetry_bar<F: Component, T: Component>(
@@ -883,9 +1384,12 @@ pub(super) fn update_hud_telemetry_bars_system(
     input: Res<PlayerInput>,
     progression: Res<PlayerProgression>,
     loadout: Res<PlayerLoadout>,
+    sector_registry: Res<SectorRegistry>,
+    raid_state: Res<SectorRaidState>,
     mut anim: ResMut<HudAnimationState>,
     player_q: Query<(&Position2D, &Health, &Shield), With<Player>>,
     fleet_q: Query<(&FleetUnit, &Health), Without<Player>>,
+    hubs_q: Query<(&MiningHub, &Position2D, &Health), (Without<Player>, Without<FleetUnit>)>,
     mut text_q: ParamSet<(
         Query<&mut Text, With<HudStatusText>>,
         Query<&mut Text, With<HudHpBarText>>,
@@ -1012,16 +1516,72 @@ pub(super) fn update_hud_telemetry_bars_system(
             .map(|(u, _)| fleet_unit_stats(u.kind).command_cost)
             .sum();
         let max_cmd = loadout.command_capacity();
+        // Sum universe-wide passive Ore/min across active sector + all off-screen persisted hubs
+        let mut total_ore_per_min = 0u32;
+        if sector_supports_outposts(active_sector.current) {
+            let active_asteroids = sector_asteroid_nodes(active_sector.current);
+            for (hub, hpos, hhp) in &hubs_q {
+                if !is_destroyed(hhp.current) {
+                    let grade = best_asteroid_grade_near(
+                        from_bevy_vec2(hpos.0),
+                        hub.tether_radius,
+                        &active_asteroids,
+                    );
+                    total_ore_per_min =
+                        total_ore_per_min.saturating_add(hub_ore_per_minute(hub.tier, grade));
+                }
+            }
+        }
+        for (&sec_id, data) in &sector_registry.sectors {
+            if sec_id == active_sector.current || !sector_supports_outposts(sec_id) {
+                continue;
+            }
+            let sec_asteroids = sector_asteroid_nodes(sec_id);
+            for st in &data.structures {
+                if st.kind == StructureKind::MiningHub && st.hp > 0.0 {
+                    let grade = best_asteroid_grade_near(
+                        st.position,
+                        MINING_HUB_TETHER_RADIUS,
+                        &sec_asteroids,
+                    );
+                    total_ore_per_min =
+                        total_ore_per_min.saturating_add(hub_ore_per_minute(st.tier, grade));
+                }
+            }
+        }
+
+        let ore_rate_suffix = if total_ore_per_min > 0 {
+            format!(" (+{} ORE/min)", total_ore_per_min)
+        } else {
+            String::new()
+        };
+
+        let has_active_outpost = hubs_q.iter().any(|(_, _, hhp)| !is_destroyed(hhp.current));
+        let threat_line =
+            if sector_is_contested_for_raids(active_sector.current) && has_active_outpost {
+                format!(
+                    "\nOUTPOST THREAT: {:.0}%",
+                    raid_state
+                        .threat_for(active_sector.current)
+                        .clamp(0.0, 100.0)
+                )
+            } else {
+                String::new()
+            };
+
         text.0 = format!(
-            "Hull: {}  |  Weapon: {}{}\nXP: {}  |  {} C  |  Scrap: {}  |  Fleet: {} / {} CMD",
+            "Hull: {}  |  Weapon: {}{}\nXP: {}  |  {} C  |  Scrap: {}  |  Ore: {}{}\nFleet: {} / {} CMD{}",
             loadout.active_hull_def().name,
             archetype_label,
             if in_base { "  |  [DOCKED]" } else { "" },
             progression.xp,
             progression.credits,
             progression.scrap,
+            progression.ore,
+            ore_rate_suffix,
             used_cmd,
             max_cmd,
+            threat_line,
         );
     }
 
@@ -1450,5 +2010,304 @@ pub(super) fn update_defense_hud_system(
             *style = UiButtonStyle::disabled();
             *shadow = BoxShadow::default();
         }
+    }
+}
+
+/// Shows/hides the open-sector `[OUTPOST BUILD]` toggle and Mining Hub / Turret Build Bar.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(super) fn update_outpost_hud_system(
+    active_sector: Res<ActiveSector>,
+    control_mode: Res<ControlMode>,
+    ui_state: Res<UiState>,
+    progression: Res<PlayerProgression>,
+    fleet_selection: Res<FleetSelection>,
+    mut toggle_q: Query<&mut Node, (With<OutpostBuildToggleWrap>, Without<OutpostBuildBar>)>,
+    mut bar_q: Query<&mut Node, (With<OutpostBuildBar>, Without<OutpostBuildToggleWrap>)>,
+    mut btns_q: Query<(&OutpostStructureButton, &mut UiButtonStyle, &mut BoxShadow)>,
+) {
+    let supports_outposts = sector_supports_outposts(active_sector.current);
+
+    if let Ok(mut toggle_node) = toggle_q.single_mut() {
+        toggle_node.display = if supports_outposts {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+
+    let show_bar = supports_outposts
+        && (*control_mode == ControlMode::TacticalCommand || ui_state.show_outpost_bar);
+    if let Ok(mut bar_node) = bar_q.single_mut() {
+        bar_node.display = if show_bar {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+
+    if !show_bar {
+        return;
+    }
+
+    for (btn, mut style, mut shadow) in &mut btns_q {
+        let stats = structure_stats(btn.0);
+        let affordable = progression.credits >= stats.credit_cost
+            && progression.scrap >= stats.scrap_cost
+            && progression.ore >= stats.ore_cost;
+        let armed = fleet_selection.pending_outpost_structure == Some(btn.0);
+        if armed {
+            *style = UiButtonStyle::emerald();
+            *shadow = active_glow_shadow(EMERALD_BORDER);
+        } else if affordable {
+            *style = match btn.0 {
+                StructureKind::MiningHub => UiButtonStyle::amber(),
+                StructureKind::Factory(_) => UiButtonStyle::emerald(),
+                StructureKind::Turret(_) => UiButtonStyle::primary(),
+            };
+            *shadow = BoxShadow::default();
+        } else {
+            *style = UiButtonStyle::disabled();
+            *shadow = BoxShadow::default();
+        }
+    }
+}
+
+/// Keeps the Tactical Factory Inspector card and pulsing Base Raid Warning Banner synced.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(super) fn update_factory_inspector_and_raid_banner_system(
+    time: Res<Time>,
+    control_mode: Res<ControlMode>,
+    fleet_selection: Res<FleetSelection>,
+    mut anim: ResMut<HudAnimationState>,
+    mut raid_msgs: MessageReader<OutpostRaidStartedMessage>,
+    factories_q: Query<(&OutpostFactory, &Health, &Shield)>,
+    mut card_q: Query<
+        &mut Node,
+        (
+            With<FactoryInspectorCard>,
+            Without<FactoryForgeRecipeRow>,
+            Without<FactoryShipyardRecipeRow>,
+            Without<RaidAlertBanner>,
+        ),
+    >,
+    mut forge_row_q: Query<
+        &mut Node,
+        (
+            With<FactoryForgeRecipeRow>,
+            Without<FactoryInspectorCard>,
+            Without<FactoryShipyardRecipeRow>,
+            Without<RaidAlertBanner>,
+        ),
+    >,
+    mut shipyard_row_q: Query<
+        &mut Node,
+        (
+            With<FactoryShipyardRecipeRow>,
+            Without<FactoryInspectorCard>,
+            Without<FactoryForgeRecipeRow>,
+            Without<RaidAlertBanner>,
+        ),
+    >,
+    mut banner_q: Query<
+        &mut Node,
+        (
+            With<RaidAlertBanner>,
+            Without<FactoryInspectorCard>,
+            Without<FactoryForgeRecipeRow>,
+            Without<FactoryShipyardRecipeRow>,
+        ),
+    >,
+    mut text_q: ParamSet<(
+        Query<&mut Text, With<FactoryInspectorTitleText>>,
+        Query<&mut Text, With<FactoryInspectorStatsText>>,
+    )>,
+    mut forge_btns_q: Query<(&FactoryForgeRecipeBtn, &mut UiButtonStyle)>,
+    mut shipyard_btns_q: Query<
+        (&FactoryShipyardRecipeBtn, &mut UiButtonStyle),
+        Without<FactoryForgeRecipeBtn>,
+    >,
+) {
+    if raid_msgs.read().next().is_some() {
+        anim.raid_banner_timer = 6.0;
+    }
+    if anim.raid_banner_timer > 0.0 {
+        anim.raid_banner_timer = (anim.raid_banner_timer - time.delta_secs()).max(0.0);
+    }
+    if let Ok(mut bnode) = banner_q.single_mut() {
+        bnode.display = if anim.raid_banner_timer > 0.0 {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+
+    let selected_factory = if *control_mode == ControlMode::TacticalCommand {
+        fleet_selection.selected_factory_id.and_then(|id| {
+            factories_q
+                .iter()
+                .find(|(f, hp, _)| f.structure_id == id && !is_destroyed(hp.current))
+        })
+    } else {
+        None
+    };
+
+    let Ok(mut card_node) = card_q.single_mut() else {
+        return;
+    };
+    let Some((factory, hp, sh)) = selected_factory else {
+        card_node.display = Display::None;
+        return;
+    };
+
+    card_node.display = Display::Flex;
+    let fstats = factory_stats(factory.kind);
+
+    if let Ok(mut title) = text_q.p0().single_mut() {
+        let next = fstats.display_name.to_string();
+        if title.0 != next {
+            title.0 = next;
+        }
+    }
+    if let Ok(mut stats) = text_q.p1().single_mut() {
+        let pct = (factory.cycle_progress * 100.0).clamp(0.0, 100.0);
+        let recipe_str = match factory.kind {
+            FactoryKind::ScrapSmelter => "25 Ore → +1.8K C / +12 Scrap".to_string(),
+            FactoryKind::MunitionsForge => {
+                format!("Recipe: {}", factory.forge_recipe.short_label())
+            }
+            FactoryKind::FleetShipyard => {
+                format!("Recipe: {}", factory.shipyard_recipe.short_label())
+            }
+        };
+        let next = format!(
+            "Progress: {:.0}%  •  {}\nHP: {:.0}/{:.0}  •  SHD: {:.0}/{:.0}",
+            pct, recipe_str, hp.current, hp.max, sh.current, sh.max
+        );
+        if stats.0 != next {
+            stats.0 = next;
+        }
+    }
+
+    if let Ok(mut frow) = forge_row_q.single_mut() {
+        frow.display = if factory.kind == FactoryKind::MunitionsForge {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+    if let Ok(mut srow) = shipyard_row_q.single_mut() {
+        srow.display = if factory.kind == FactoryKind::FleetShipyard {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+
+    for (btn, mut style) in &mut forge_btns_q {
+        *style = if btn.0 == factory.forge_recipe {
+            UiButtonStyle::active()
+        } else {
+            UiButtonStyle::subtle()
+        };
+    }
+    for (btn, mut style) in &mut shipyard_btns_q {
+        *style = if btn.0 == factory.shipyard_recipe {
+            UiButtonStyle::emerald()
+        } else {
+            UiButtonStyle::subtle()
+        };
+    }
+}
+
+/// Keeps the Tactical Mining Hub Inspector card synced to the currently selected [`MiningHub`].
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(super) fn update_hub_inspector_system(
+    control_mode: Res<ControlMode>,
+    progression: Res<PlayerProgression>,
+    fleet_selection: Res<FleetSelection>,
+    hubs_q: Query<(&MiningHub, &Health, &Shield)>,
+    bots_q: Query<(&MiningBot, &Health), Without<MiningHub>>,
+    mut card_q: Query<&mut Node, With<HubInspectorCard>>,
+    mut text_q: ParamSet<(
+        Query<&mut Text, With<HubInspectorTitleText>>,
+        Query<&mut Text, With<HubInspectorStatsText>>,
+        Query<&mut Text, With<HubInspectorUpgradeText>>,
+    )>,
+    mut upg_btn_q: Query<&mut UiButtonStyle, With<HubInspectorUpgradeButton>>,
+) {
+    let selected_hub = if *control_mode == ControlMode::TacticalCommand {
+        fleet_selection.selected_hub_id.and_then(|id| {
+            hubs_q
+                .iter()
+                .find(|(h, hp, _)| h.structure_id == id && !is_destroyed(hp.current))
+        })
+    } else {
+        None
+    };
+
+    let Ok(mut card_node) = card_q.single_mut() else {
+        return;
+    };
+
+    let Some((hub, hp, sh)) = selected_hub else {
+        card_node.display = Display::None;
+        return;
+    };
+
+    card_node.display = Display::Flex;
+
+    let bot_cap = hub_bot_cap(hub.tier);
+    let active_bots = bots_q
+        .iter()
+        .filter(|(b, bhp)| b.hub_structure_id == hub.structure_id && !is_destroyed(bhp.current))
+        .count();
+
+    if let Ok(mut title) = text_q.p0().single_mut() {
+        let next = format!("MINING HUB (TIER {} / {})", hub.tier, MAX_MINING_HUB_TIER);
+        if title.0 != next {
+            title.0 = next;
+        }
+    }
+    if let Ok(mut stats) = text_q.p1().single_mut() {
+        let next = format!(
+            "Bots: {} / {}  •  HP: {:.0}/{:.0}  •  SHD: {:.0}/{:.0}",
+            active_bots, bot_cap, hp.current, hp.max, sh.current, sh.max
+        );
+        if stats.0 != next {
+            stats.0 = next;
+        }
+    }
+
+    let (upg_label, can_upgrade) = if hub.tier >= MAX_MINING_HUB_TIER {
+        ("MAX TIER".to_string(), false)
+    } else if let Some(cost) = mining_hub_upgrade_cost(hub.tier + 1) {
+        let affordable = progression.credits >= cost.credits
+            && progression.scrap >= cost.scrap
+            && progression.ore >= cost.ore;
+        (
+            format!(
+                "UPGRADE TO TIER {} ({}C / {}S / {} Ore)",
+                hub.tier + 1,
+                format_credits_short(cost.credits),
+                cost.scrap,
+                cost.ore
+            ),
+            affordable,
+        )
+    } else {
+        ("MAX TIER".to_string(), false)
+    };
+
+    if let Ok(mut utext) = text_q.p2().single_mut()
+        && utext.0 != upg_label
+    {
+        utext.0 = upg_label;
+    }
+    if let Ok(mut style) = upg_btn_q.single_mut() {
+        *style = if can_upgrade {
+            UiButtonStyle::amber()
+        } else {
+            UiButtonStyle::disabled()
+        };
     }
 }

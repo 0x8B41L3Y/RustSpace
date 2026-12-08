@@ -5,6 +5,7 @@ pub mod combat;
 pub mod defense;
 pub mod economy;
 pub mod fleet;
+pub mod industry;
 pub mod npc_roles;
 pub mod player;
 pub mod projectiles;
@@ -20,6 +21,12 @@ pub use defense::{
 };
 pub use economy::process_economy_and_loadout_system;
 pub use fleet::{fleet_ai_system, fleet_destruction_system, process_fleet_commands_system};
+pub use industry::{
+    background_sector_production_system, collect_sector_outposts_for_save,
+    mining_bot_destruction_system, mining_hub_and_bots_system, outpost_destruction_system,
+    outpost_factory_production_system, process_outpost_commands_system, sector_base_raid_system,
+    tick_sector_registry_clock_system,
+};
 pub use npc_roles::{
     aegis_weaver_support_system, ambient_ships_system, hive_carrier_spawn_system,
     sapper_mine_system,
@@ -45,11 +52,11 @@ use domain::spawn::{generate_random_position, validate_spawn_position};
 use crate::components::{
     AbilityCooldowns, AimState, Alien, AlienWander, AmbientShip, CarrierSpawner, Combatant,
     DashState, DefenseTurret, FireCooldown, FleetUnit, Health, LastHitTime, MineLayerCooldown,
-    Player, Position2D, Shield, StatusEffects,
+    MiningBot, Player, Position2D, Shield, StatusEffects,
 };
 use crate::resources::{
-    ActiveSector, NextAlienId, PlayerLoadout, SimPaused, SimRng, SimTickCounter, SpatialIndex,
-    WorldConfig,
+    ActiveSector, NextAlienId, PlayerLoadout, SectorRegistry, SimPaused, SimRng, SimTickCounter,
+    SpatialIndex, WorldConfig,
 };
 use crate::to_bevy_vec2;
 
@@ -100,6 +107,7 @@ pub fn spawn_initial_world(
     mut config: ResMut<WorldConfig>,
     mut rng: ResMut<SimRng>,
     mut next_alien_id: ResMut<NextAlienId>,
+    sector_registry: Res<SectorRegistry>,
 ) {
     let spawn_pos = to_bevy_vec2(PLAYER_SPAWN_POSITION);
     commands.spawn((
@@ -136,6 +144,7 @@ pub fn spawn_initial_world(
         &mut config,
         &mut rng,
         &mut next_alien_id,
+        &sector_registry,
     );
 }
 
@@ -158,7 +167,7 @@ pub(super) fn spawn_alien_entity(
     pos: Vec2,
     next_id: &mut NextAlienId,
     rng: &mut SimRng,
-) {
+) -> Entity {
     let stats = alien_stats(alien_type);
     let id = next_id.allocate();
     let orbit_direction = if rng.next_f32() < 0.5 { 1.0 } else { -1.0 };
@@ -207,9 +216,10 @@ pub(super) fn spawn_alien_entity(
         }
         _ => {}
     }
+    entity_cmd.id()
 }
 
-/// Synchronizes authoritative `Position2D` coordinates (and alien / ambient / fleet / turret heading) to Bevy `Transform`.
+/// Synchronizes authoritative `Position2D` coordinates (and alien / ambient / fleet / turret / bot heading) to Bevy `Transform`.
 #[allow(clippy::type_complexity)]
 pub fn sync_position_to_transform_system(
     mut query: Query<(
@@ -219,9 +229,10 @@ pub fn sync_position_to_transform_system(
         Option<&AmbientShip>,
         Option<&FleetUnit>,
         Option<&DefenseTurret>,
+        Option<&MiningBot>,
     )>,
 ) {
-    for (pos, mut transform, alien, ambient, fleet_unit, turret) in &mut query {
+    for (pos, mut transform, alien, ambient, fleet_unit, turret, bot) in &mut query {
         transform.translation.x = pos.0.x;
         transform.translation.y = pos.0.y;
         if let Some(alien) = alien {
@@ -232,6 +243,8 @@ pub fn sync_position_to_transform_system(
             transform.rotation = Quat::from_rotation_z(unit.heading);
         } else if let Some(t) = turret {
             transform.rotation = Quat::from_rotation_z(t.aim_angle);
+        } else if let Some(b) = bot {
+            transform.rotation = Quat::from_rotation_z(b.heading);
         }
     }
 }

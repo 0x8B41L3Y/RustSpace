@@ -127,6 +127,11 @@ pub(super) fn spawn_dev_bar(commands: &mut Commands) {
                     "Spawn Test Wing",
                     UiAction::Dev(DevCommandMessage::SpawnTestFleetWing),
                 );
+                spawn_small_button(
+                    bar,
+                    "+2,000 Ore",
+                    UiAction::Dev(DevCommandMessage::GrantIndustryResources),
+                );
             });
         });
 }

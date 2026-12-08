@@ -1,6 +1,7 @@
 //! Multi-sector population, Jump Gate transitions, tractor-beam loot collection,
 //! and Bonus Box respawn systems.
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use domain::fleet::calculate_escort_slot_position;
 use domain::loot::{LootKind, calculate_tractor_pull_step, roll_bonus_box_reward};
@@ -10,18 +11,23 @@ use domain::sector::{SectorId, determine_sector_alien_type_with_caps, sector_def
 use domain::spawn::{generate_random_position, is_advanced_alien, validate_spawn_position};
 
 use crate::components::{
-    AimState, Alien, AlliedShieldTether, AmbientShip, BaseSafeZone, DashState, DefenseTurret,
-    FleetOrder, FleetUnit, HomingRocket, JumpGate, LaserProjectile, LootPickup, Player, Position2D,
-    ProximityMine, WarpCore,
+    AimState, Alien, AlliedShieldTether, AmbientShip, AsteroidNode, BaseSafeZone, DashState,
+    DefenseTurret, FleetOrder, FleetUnit, Health, HomingRocket, JumpGate, LaserProjectile,
+    LootPickup, MiningBot, MiningHub, OutpostFactory, Player, Position2D, ProximityMine, Shield,
+    WarpCore,
 };
 use crate::messages::{LootCollectedMessage, SectorChangedMessage};
 use crate::resources::{
     ActiveSector, AmmoStock, DefensePhase, DefenseWaveState, NextAlienId, PendingAlienRespawns,
-    PendingBonusBoxRespawns, PlayerInput, PlayerLoadout, PlayerProgression, SimRng, WorldConfig,
+    PendingBonusBoxRespawns, PlayerInput, PlayerLoadout, PlayerProgression, SectorRegistry, SimRng,
+    WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::defense::spawn_warp_core;
+use super::industry::{
+    restore_sector_outposts, snapshot_active_sector_outposts, spawn_sector_asteroids,
+};
 use super::npc_roles::spawn_frontier_ambient_ships;
 use super::{pick_valid_alien_spawn, spawn_alien_entity};
 
@@ -33,13 +39,15 @@ pub const TRACTOR_COLLECT_RADIUS: f32 = 32.0;
 pub const TRACTOR_PULL_SPEED: f32 = 380.0;
 
 /// Updates `WorldConfig` for `sector_id` and spawns its Base Safe Zone (if any),
-/// Jump Gates, sector-weighted aliens, and initial Bonus Boxes.
+/// Jump Gates, deterministic Asteroid Resource Nodes, persisted open-sector structures,
+/// sector-weighted aliens, and initial Bonus Boxes.
 pub(super) fn populate_sector_entities(
     commands: &mut Commands,
     sector_id: SectorId,
     config: &mut WorldConfig,
     rng: &mut SimRng,
     next_alien_id: &mut NextAlienId,
+    registry: &SectorRegistry,
 ) {
     let def = sector_definition(sector_id);
     config.width = def.world_bounds.max_x;
@@ -104,6 +112,9 @@ pub(super) fn populate_sector_entities(
     if sector_id == SectorId::DefenseGate {
         spawn_warp_core(commands);
     }
+
+    spawn_sector_asteroids(commands, sector_id);
+    restore_sector_outposts(commands, sector_id, registry);
 }
 
 /// Spawns a single collectible `BonusBox` outside any active safe zone.
@@ -141,19 +152,26 @@ pub(super) fn spawn_bonus_box(
     ));
 }
 
+#[derive(SystemParam)]
+pub struct JumpGateResources<'w> {
+    input: ResMut<'w, PlayerInput>,
+    active_sector: ResMut<'w, ActiveSector>,
+    config: ResMut<'w, WorldConfig>,
+    rng: ResMut<'w, SimRng>,
+    next_alien_id: ResMut<'w, NextAlienId>,
+    alien_respawns: ResMut<'w, PendingAlienRespawns>,
+    box_respawns: ResMut<'w, PendingBonusBoxRespawns>,
+    defense_state: ResMut<'w, DefenseWaveState>,
+    sector_registry: ResMut<'w, SectorRegistry>,
+}
+
 /// Activates a Jump Gate when `PlayerInput.jump_gate_pressed` is set and the player
-/// is within a gate's interaction radius, transitioning to the destination sector.
+/// is within a gate's interaction radius, snapshotting open-sector outposts and transitioning
+/// to the destination sector.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn jump_gate_system(
     mut commands: Commands,
-    mut input: ResMut<PlayerInput>,
-    mut active_sector: ResMut<ActiveSector>,
-    mut config: ResMut<WorldConfig>,
-    mut rng: ResMut<SimRng>,
-    mut next_alien_id: ResMut<NextAlienId>,
-    mut alien_respawns: ResMut<PendingAlienRespawns>,
-    mut box_respawns: ResMut<PendingBonusBoxRespawns>,
-    mut defense_state: ResMut<DefenseWaveState>,
+    mut res: JumpGateResources,
     mut sector_msgs: MessageWriter<SectorChangedMessage>,
     mut player_q: Query<(&mut Position2D, &mut DashState, &AimState), With<Player>>,
     gates_q: Query<(&Position2D, &JumpGate), (Without<Player>, Without<FleetUnit>)>,
@@ -161,12 +179,40 @@ pub fn jump_gate_system(
         (Entity, &mut FleetUnit, &mut Position2D, &mut Transform),
         (Without<Player>, Without<JumpGate>),
     >,
+    hubs_q: Query<
+        (&MiningHub, &Position2D, &Health, &Shield),
+        (Without<Player>, Without<FleetUnit>, Without<JumpGate>),
+    >,
+    turrets_q: Query<
+        (&DefenseTurret, &Position2D, &Health, &Shield),
+        (
+            Without<Player>,
+            Without<FleetUnit>,
+            Without<JumpGate>,
+            Without<MiningHub>,
+            Without<OutpostFactory>,
+        ),
+    >,
+    factories_q: Query<
+        (&OutpostFactory, &Position2D, &Health, &Shield),
+        (
+            Without<Player>,
+            Without<FleetUnit>,
+            Without<JumpGate>,
+            Without<MiningHub>,
+            Without<DefenseTurret>,
+        ),
+    >,
     old_entities_q: Query<
         Entity,
         Or<(
             With<Alien>,
             With<WarpCore>,
             With<DefenseTurret>,
+            With<MiningHub>,
+            With<OutpostFactory>,
+            With<MiningBot>,
+            With<AsteroidNode>,
             With<LaserProjectile>,
             With<HomingRocket>,
             With<JumpGate>,
@@ -177,13 +223,14 @@ pub fn jump_gate_system(
         )>,
     >,
 ) {
-    if !input.jump_gate_pressed {
+    if !res.input.jump_gate_pressed {
         return;
     }
-    input.jump_gate_pressed = false;
+    res.input.jump_gate_pressed = false;
 
     // Return gate in DefenseGate is locked during active combat waves (available during Prep)
-    if active_sector.current == SectorId::DefenseGate && defense_state.phase == DefensePhase::Combat
+    if res.active_sector.current == SectorId::DefenseGate
+        && res.defense_state.phase == DefensePhase::Combat
     {
         return;
     }
@@ -201,18 +248,26 @@ pub fn jump_gate_system(
         return;
     };
 
+    let from = res.active_sector.current;
+    snapshot_active_sector_outposts(
+        from,
+        &mut res.sector_registry,
+        hubs_q.iter(),
+        turrets_q.iter(),
+        factories_q.iter(),
+    );
+
     for entity in &old_entities_q {
         commands.entity(entity).despawn();
     }
 
-    alien_respawns.timers.clear();
-    box_respawns.timers.clear();
-    defense_state.active = false;
-    defense_state.phase = DefensePhase::Inactive;
-    defense_state.enemies_remaining_to_spawn.clear();
+    res.alien_respawns.timers.clear();
+    res.box_respawns.timers.clear();
+    res.defense_state.active = false;
+    res.defense_state.phase = DefensePhase::Inactive;
+    res.defense_state.enemies_remaining_to_spawn.clear();
 
-    let from = active_sector.current;
-    active_sector.current = destination;
+    res.active_sector.current = destination;
 
     player_pos.0 = arrival_pos;
     dash.active_timer = 0.0;
@@ -222,14 +277,15 @@ pub fn jump_gate_system(
     populate_sector_entities(
         &mut commands,
         destination,
-        &mut config,
-        &mut rng,
-        &mut next_alien_id,
+        &mut res.config,
+        &mut res.rng,
+        &mut res.next_alien_id,
+        &res.sector_registry,
     );
 
     // Reposition all living Personal Fleet units into escort formation around arrival_pos
     let total_fleet = fleet_q.iter().count();
-    let new_bounds = config.world_bounds();
+    let new_bounds = res.config.world_bounds();
     for (idx, (entity, mut unit, mut fpos, mut ftf)) in fleet_q.iter_mut().enumerate() {
         unit.slot_index = idx;
         unit.order = FleetOrder::EscortFlagship;

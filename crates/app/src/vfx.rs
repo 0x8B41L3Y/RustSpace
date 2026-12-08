@@ -17,11 +17,11 @@ use domain::models::{AlienType, LaserAmmoType};
 use domain::progression::ship_hull_def;
 use sim::{
     Alien, AlienDestroyedMessage, AlienHitMessage, ChainLightningMessage, DefenseTurret,
-    DefenseWaveClearedMessage, EmpBurstMessage, FleetOrderIssuedMessage, FleetUnitDestroyedMessage,
-    HomingRocket, LootCollectedMessage, MineDetonatedMessage, MortarExplodedMessage, Player,
-    PlayerDashMessage, PlayerDestroyedMessage, PlayerHitMessage, PlayerLoadout, Position2D,
-    RailgunFiredMessage, RocketExplodedMessage, SectorChangedMessage, ShieldDrainMessage,
-    ThornsArcMessage,
+    DefenseWaveClearedMessage, EmpBurstMessage, FactoryCycleCompletedMessage,
+    FleetOrderIssuedMessage, FleetUnitDestroyedMessage, HomingRocket, LootCollectedMessage,
+    MineDetonatedMessage, MortarExplodedMessage, OreDepositedMessage, Player, PlayerDashMessage,
+    PlayerDestroyedMessage, PlayerHitMessage, PlayerLoadout, Position2D, RailgunFiredMessage,
+    RocketExplodedMessage, SectorChangedMessage, ShieldDrainMessage, ThornsArcMessage,
 };
 
 use crate::AppSet;
@@ -150,6 +150,7 @@ impl Plugin for CombatVfxPlugin {
                 Update,
                 (
                     spawn_combat_vfx_from_messages,
+                    spawn_ore_deposit_vfx_system,
                     spawn_rocket_ember_trails.run_if(sim::systems::sim_is_playing),
                     tick_and_draw_vfx.run_if(sim::systems::sim_is_playing),
                     tick_floating_text_vfx.run_if(sim::systems::sim_is_playing),
@@ -584,6 +585,71 @@ fn spawn_combat_vfx_from_messages(
             duration: 0.38,
             color: Color::srgb(3.4, 0.25, 0.30),
         });
+    }
+}
+
+fn spawn_ore_deposit_vfx_system(
+    mut commands: Commands,
+    settings: Res<AppSettings>,
+    mut ore_msgs: MessageReader<OreDepositedMessage>,
+    mut factory_msgs: MessageReader<FactoryCycleCompletedMessage>,
+) {
+    if !settings.show_damage_numbers {
+        ore_msgs.clear();
+        factory_msgs.clear();
+        return;
+    }
+    for msg in ore_msgs.read() {
+        if msg.from_offscreen || msg.amount == 0 {
+            continue;
+        }
+        let start_pos = msg.hub_pos + Vec2::new(0.0, 52.0);
+        let color = Color::srgb(0.98, 0.84, 0.34);
+        commands.spawn((
+            FloatingTextVfx {
+                start_pos,
+                drift_x: 0.0,
+                rise_distance: 46.0,
+                elapsed: 0.0,
+                duration: 0.95,
+                base_color: color,
+            },
+            Text2d::new(format!("+{} ORE", msg.amount)),
+            TextFont {
+                font_size: FontSize::Px(13.5),
+                ..default()
+            },
+            TextColor(color),
+            Transform::from_xyz(start_pos.x, start_pos.y, 19.0),
+        ));
+    }
+    for msg in factory_msgs.read() {
+        if msg.from_offscreen || msg.summary.is_empty() {
+            continue;
+        }
+        let start_pos = msg.pos + Vec2::new(0.0, 44.0);
+        let color = match msg.kind {
+            domain::industry::FactoryKind::ScrapSmelter => Color::srgb(1.0, 0.72, 0.34),
+            domain::industry::FactoryKind::MunitionsForge => Color::srgb(0.55, 0.92, 1.0),
+            domain::industry::FactoryKind::FleetShipyard => Color::srgb(0.45, 1.0, 0.72),
+        };
+        commands.spawn((
+            FloatingTextVfx {
+                start_pos,
+                drift_x: 0.0,
+                rise_distance: 48.0,
+                elapsed: 0.0,
+                duration: 1.05,
+                base_color: color,
+            },
+            Text2d::new(msg.summary.clone()),
+            TextFont {
+                font_size: FontSize::Px(13.5),
+                ..default()
+            },
+            TextColor(color),
+            Transform::from_xyz(start_pos.x, start_pos.y, 19.0),
+        ));
     }
 }
 

@@ -81,6 +81,9 @@ pub fn process_economy_and_loadout_system(
                 progression.credits = progression.credits.saturating_add(credits);
                 progression.scrap = progression.scrap.saturating_add(scrap);
             }
+            DevCommandMessage::GrantIndustryResources => {
+                progression.ore = progression.ore.saturating_add(2_000);
+            }
             DevCommandMessage::RefillAllAmmo => {
                 ammo.refill_all();
             }

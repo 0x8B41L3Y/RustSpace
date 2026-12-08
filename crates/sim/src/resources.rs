@@ -1,5 +1,7 @@
 //! Reflected ECS resources for the headless Spacegame simulation.
 
+use std::collections::HashMap;
+
 use bevy::prelude::*;
 use domain::config::{
     ALIEN_BASE_DAMAGE, ALIEN_DETECTION_RANGE, ALIEN_INITIAL_COUNT, ALIEN_MAX_JUGGERNAUT_COUNT,
@@ -14,6 +16,7 @@ use domain::config::{
 };
 use domain::equipment::{calculate_equipment_bonuses, can_equip_item};
 use domain::fleet::hull_command_capacity;
+use domain::industry::{SavedSectorRaidState, SavedSectorState, SavedSectorStructure};
 use domain::models::{
     AlienType, AmmoPackKind, CalculatedStats, InventoryItem, LaserAmmoType, Position, Rect,
     WeaponArchetype, WorldBounds,
@@ -255,6 +258,7 @@ pub struct PlayerProgression {
     pub xp: u32,
     pub credits: u32,
     pub scrap: u32,
+    pub ore: u32,
     pub aliens_defeated: u32,
 }
 
@@ -633,6 +637,141 @@ pub struct DefenseWaveState {
     pub spawn_timer: f32,
     pub spawn_interval_secs: f32,
     pub highest_wave_cleared: u32,
+}
+
+/// Persistent per-sector outpost structures and last simulated timestamp.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct PersistentSectorData {
+    pub structures: Vec<SavedSectorStructure>,
+    pub last_sim_elapsed_secs: f32,
+}
+
+/// Persistent registry of player-built structures across all open sectors (`FrontierBay`, `AmberBelt`, `CrimsonRift`).
+#[derive(Resource, Debug, Default, Clone, Reflect)]
+#[reflect(Resource)]
+pub struct SectorRegistry {
+    #[reflect(ignore)]
+    pub sectors: HashMap<SectorId, PersistentSectorData>,
+    #[reflect(ignore)]
+    pub offscreen_factory_progress: HashMap<u64, f32>,
+    pub sim_elapsed_secs: f32,
+    pub background_prod_accumulator: f32,
+    pub next_structure_id: u64,
+}
+
+impl SectorRegistry {
+    /// Allocates a new monotonically increasing structure ID (`>= 1`).
+    pub fn allocate_structure_id(&mut self) -> u64 {
+        self.next_structure_id = self.next_structure_id.saturating_add(1).max(1);
+        self.next_structure_id
+    }
+
+    /// Removes a structure by ID from `sector`'s persistent registry entry.
+    pub fn remove_structure(&mut self, sector: SectorId, structure_id: u64) {
+        if let Some(entry) = self.sectors.get_mut(&sector) {
+            entry.structures.retain(|s| s.structure_id != structure_id);
+        }
+        self.offscreen_factory_progress.remove(&structure_id);
+    }
+
+    /// Converts all non-empty sectors into a deterministically ordered `Vec<SavedSectorState>`.
+    #[must_use]
+    pub fn to_saved_sector_states(&self) -> Vec<SavedSectorState> {
+        let mut states: Vec<SavedSectorState> = self
+            .sectors
+            .iter()
+            .filter(|(_, data)| !data.structures.is_empty())
+            .map(|(&sector, data)| {
+                let mut structures = data.structures.clone();
+                structures.sort_by_key(|s| s.structure_id);
+                SavedSectorState {
+                    sector,
+                    structures,
+                    last_sim_elapsed_secs: data.last_sim_elapsed_secs,
+                }
+            })
+            .collect();
+        states.sort_by_key(|s| s.sector.number());
+        states
+    }
+
+    /// Replaces the registry contents from a validated list of [`SavedSectorState`]s
+    /// and advances `next_structure_id` past the highest restored structure ID.
+    pub fn load_from_saved_states(&mut self, states: Vec<SavedSectorState>) {
+        self.sectors.clear();
+        let mut max_id = 0u64;
+        let mut max_elapsed = 0.0_f32;
+        for state in states {
+            for st in &state.structures {
+                max_id = max_id.max(st.structure_id);
+            }
+            max_elapsed = max_elapsed.max(state.last_sim_elapsed_secs);
+            self.sectors.insert(
+                state.sector,
+                PersistentSectorData {
+                    structures: state.structures,
+                    last_sim_elapsed_secs: state.last_sim_elapsed_secs,
+                },
+            );
+        }
+        self.next_structure_id = max_id;
+        self.sim_elapsed_secs = max_elapsed;
+        self.offscreen_factory_progress.clear();
+    }
+}
+
+/// Per-sector threat meter and raid counter for contested open sectors (`AmberBelt`, `CrimsonRift`).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct SectorRaidEntry {
+    pub threat: f32,
+    pub raid_count: u32,
+}
+
+/// Runtime & persistent threat-driven base-raid tracker across contested sectors.
+#[derive(Resource, Debug, Default, Clone, Reflect)]
+#[reflect(Resource)]
+pub struct SectorRaidState {
+    #[reflect(ignore)]
+    pub sectors: HashMap<SectorId, SectorRaidEntry>,
+    #[reflect(ignore)]
+    pub active_raid_sector: Option<SectorId>,
+}
+
+impl SectorRaidState {
+    #[must_use]
+    pub fn threat_for(&self, sector: SectorId) -> f32 {
+        self.sectors.get(&sector).map_or(0.0, |e| e.threat)
+    }
+
+    #[must_use]
+    pub fn to_saved_raid_states(&self) -> Vec<SavedSectorRaidState> {
+        let mut out: Vec<SavedSectorRaidState> = self
+            .sectors
+            .iter()
+            .filter(|(_, e)| e.threat > 0.0 || e.raid_count > 0)
+            .map(|(&sector, e)| SavedSectorRaidState {
+                sector,
+                threat: e.threat.clamp(0.0, 100.0),
+                raid_count: e.raid_count,
+            })
+            .collect();
+        out.sort_by_key(|r| r.sector.number());
+        out
+    }
+
+    pub fn load_from_saved_states(&mut self, states: Vec<SavedSectorRaidState>) {
+        self.sectors.clear();
+        self.active_raid_sector = None;
+        for st in states {
+            self.sectors.insert(
+                st.sector,
+                SectorRaidEntry {
+                    threat: st.threat.clamp(0.0, 100.0),
+                    raid_count: st.raid_count,
+                },
+            );
+        }
+    }
 }
 
 /// Counts how many simulation `FixedUpdate` ticks have elapsed.

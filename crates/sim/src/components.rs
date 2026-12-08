@@ -3,6 +3,7 @@
 use bevy::prelude::*;
 use domain::defense::TurretKind;
 use domain::fleet::FleetUnitKind;
+use domain::industry::{AsteroidGrade, FactoryKind, ForgeRecipe, ShipyardRecipe};
 use domain::loot::{LootKind, LootReward};
 use domain::models::{AlienBehavior, AlienType, Faction, LaserAmmoType};
 use domain::sector::SectorId;
@@ -319,12 +320,79 @@ pub struct AlliedShieldTether {
 #[reflect(Component)]
 pub struct WarpCore;
 
-/// Player-built procedural Defense Turret in `SectorId::DefenseGate` (`Faction::Player` combatant).
+/// Player-built procedural Defense Turret (`Faction::Player` combatant).
+/// `structure_id == 0` for ephemeral `DefenseGate` arena turrets; `> 0` for persistent open-sector turrets.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
 #[reflect(Component)]
 pub struct DefenseTurret {
+    pub structure_id: u64,
     #[reflect(ignore)]
     pub kind: TurretKind,
     pub aim_angle: f32,
     pub pulse_timer: f32,
 }
+
+/// Harvestable Asteroid Resource Node spawned deterministically in open sectors.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct AsteroidNode {
+    pub node_id: u32,
+    #[reflect(ignore)]
+    pub grade: AsteroidGrade,
+    pub radius: f32,
+}
+
+/// Player-built persistent industrial Mining Hub (`Faction::Player` combatant).
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct MiningHub {
+    pub structure_id: u64,
+    pub tier: u8,
+    pub tether_radius: f32,
+    pub harvest_progress: f32,
+    pub bot_rebuild_timer: f32,
+}
+
+/// Finite state machine phase for an autonomous [`MiningBot`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum MiningBotState {
+    #[default]
+    MovingToAsteroid,
+    Mining,
+    ReturningToHub,
+}
+
+/// Autonomous industrial Mining Bot spawned and maintained by a parent [`MiningHub`].
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct MiningBot {
+    pub hub_structure_id: u64,
+    pub target_asteroid_id: Option<u32>,
+    pub target_pos: Vec2,
+    #[reflect(ignore)]
+    pub state: MiningBotState,
+    pub cargo_ore: u32,
+    pub mine_timer: f32,
+    pub heading: f32,
+}
+
+/// Modular industrial factory snapped within a parent [`MiningHub`]'s tether radius.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct OutpostFactory {
+    pub structure_id: u64,
+    pub parent_hub_id: u64,
+    #[reflect(ignore)]
+    pub kind: FactoryKind,
+    /// Normalized production progress (`0.0..=1.0`).
+    pub cycle_progress: f32,
+    #[reflect(ignore)]
+    pub forge_recipe: ForgeRecipe,
+    #[reflect(ignore)]
+    pub shipyard_recipe: ShipyardRecipe,
+}
+
+/// Attached to threat-driven base-raid aliens so they march toward a contested-sector outpost.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct RaiderTarget(pub Vec2);

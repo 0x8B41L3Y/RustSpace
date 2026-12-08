@@ -6,15 +6,17 @@ use bevy::text::FontSize;
 use domain::config::{alien_display_name, is_sector_boss_or_elite, laser_ammo_stats};
 use domain::defense::TurretKind;
 use domain::fleet::{FleetUnitKind, fleet_unit_stats};
+use domain::industry::{AsteroidGrade, FactoryKind, factory_stats};
 use domain::loot::LootKind;
 use domain::models::{AlienType, Faction};
 use domain::progression::ShipHullId;
 use domain::sector::SectorId;
 use domain::status_effects::StatusEffectKind;
 use sim::{
-    AimState, Alien, AmbientShip, AmbientShipKind, DefenseTurret, FleetUnit, HomingRocket,
-    JumpGate, LaserProjectile, LootPickup, Player, PlayerInput, PlayerLoadout, Position2D,
-    ProximityMine, ShipHullChangedMessage, StatusEffects, WarpCore,
+    AimState, Alien, AmbientShip, AmbientShipKind, AsteroidNode, DefenseTurret, FleetUnit,
+    HomingRocket, JumpGate, LaserProjectile, LootPickup, MiningBot, MiningHub, OutpostFactory,
+    Player, PlayerInput, PlayerLoadout, Position2D, ProximityMine, ShipHullChangedMessage,
+    StatusEffects, WarpCore,
 };
 
 use crate::meshes;
@@ -56,6 +58,16 @@ pub struct VectorAssets {
     pub turret_cryo_mesh: Handle<Mesh>,
     pub turret_shield_mesh: Handle<Mesh>,
     pub turret_shield_ring_mesh: Handle<Mesh>,
+    pub asteroid_mesh: Handle<Mesh>,
+    pub asteroid_core_mesh: Handle<Mesh>,
+    pub mining_hub_mesh: Handle<Mesh>,
+    pub mining_hub_ring_mesh: Handle<Mesh>,
+    pub mining_hub_core_mesh: Handle<Mesh>,
+    pub mining_bot_mesh: Handle<Mesh>,
+    pub factory_smelter_mesh: Handle<Mesh>,
+    pub factory_forge_mesh: Handle<Mesh>,
+    pub factory_shipyard_mesh: Handle<Mesh>,
+    pub factory_core_mesh: Handle<Mesh>,
     pub rocket_mesh: Handle<Mesh>,
     pub mortar_mesh: Handle<Mesh>,
     pub bonus_box_mesh: Handle<Mesh>,
@@ -115,6 +127,23 @@ pub struct VectorAssets {
     pub turret_cryo_mat: Handle<ColorMaterial>,
     pub turret_shield_mat: Handle<ColorMaterial>,
     pub turret_shield_ring_mat: Handle<ColorMaterial>,
+
+    // Shared Asteroid Resource Node & Mining Hub materials
+    pub asteroid_standard_mat: Handle<ColorMaterial>,
+    pub asteroid_standard_core_mat: Handle<ColorMaterial>,
+    pub asteroid_rich_mat: Handle<ColorMaterial>,
+    pub asteroid_rich_core_mat: Handle<ColorMaterial>,
+    pub asteroid_pristine_mat: Handle<ColorMaterial>,
+    pub asteroid_pristine_core_mat: Handle<ColorMaterial>,
+    pub mining_hub_mat: Handle<ColorMaterial>,
+    pub mining_hub_ring_mat: Handle<ColorMaterial>,
+    pub mining_bot_mat: Handle<ColorMaterial>,
+    pub factory_smelter_mat: Handle<ColorMaterial>,
+    pub factory_smelter_core_mat: Handle<ColorMaterial>,
+    pub factory_forge_mat: Handle<ColorMaterial>,
+    pub factory_forge_core_mat: Handle<ColorMaterial>,
+    pub factory_shipyard_mat: Handle<ColorMaterial>,
+    pub factory_shipyard_core_mat: Handle<ColorMaterial>,
 }
 
 impl VectorAssets {
@@ -189,6 +218,16 @@ pub fn init_vector_assets(
         turret_cryo_mesh: mesh_assets.add(meshes::build_turret_cryo_mesh()),
         turret_shield_mesh: mesh_assets.add(meshes::build_turret_shield_dome_mesh()),
         turret_shield_ring_mesh: mesh_assets.add(Annulus::new(24.0, 29.0)),
+        asteroid_mesh: mesh_assets.add(meshes::build_asteroid_node_mesh()),
+        asteroid_core_mesh: mesh_assets.add(meshes::build_asteroid_core_mesh()),
+        mining_hub_mesh: mesh_assets.add(meshes::build_mining_hub_mesh()),
+        mining_hub_ring_mesh: mesh_assets.add(Annulus::new(16.0, 23.0)),
+        mining_hub_core_mesh: mesh_assets.add(Circle::new(9.5)),
+        mining_bot_mesh: mesh_assets.add(meshes::build_mining_bot_mesh()),
+        factory_smelter_mesh: mesh_assets.add(meshes::build_scrap_smelter_mesh()),
+        factory_forge_mesh: mesh_assets.add(meshes::build_munitions_forge_mesh()),
+        factory_shipyard_mesh: mesh_assets.add(meshes::build_fleet_shipyard_mesh()),
+        factory_core_mesh: mesh_assets.add(Circle::new(8.5)),
         rocket_mesh: mesh_assets.add(meshes::build_rocket_mesh()),
         mortar_mesh: mesh_assets.add(Circle::new(9.0)),
         bonus_box_mesh: mesh_assets.add(meshes::build_bonus_box_mesh()),
@@ -266,6 +305,32 @@ pub fn init_vector_assets(
         turret_shield_ring_mat: materials.add(ColorMaterial::from_color(Color::srgba(
             0.25, 2.8, 2.2, 0.45,
         ))),
+
+        asteroid_standard_mat: materials
+            .add(ColorMaterial::from_color(Color::srgb(0.55, 0.52, 0.46))),
+        asteroid_standard_core_mat: materials
+            .add(ColorMaterial::from_color(Color::srgb(1.75, 1.25, 0.42))),
+        asteroid_rich_mat: materials.add(ColorMaterial::from_color(Color::srgb(1.15, 0.82, 0.24))),
+        asteroid_rich_core_mat: materials
+            .add(ColorMaterial::from_color(Color::srgb(2.9, 2.05, 0.35))),
+        asteroid_pristine_mat: materials
+            .add(ColorMaterial::from_color(Color::srgb(0.72, 0.30, 1.25))),
+        asteroid_pristine_core_mat: materials
+            .add(ColorMaterial::from_color(Color::srgb(3.0, 0.65, 3.2))),
+        mining_hub_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.45, 1.45, 1.95))),
+        mining_hub_ring_mat: materials.add(ColorMaterial::from_color(Color::srgb(2.5, 1.85, 0.38))),
+        mining_bot_mat: materials.add(ColorMaterial::from_color(Color::srgb(2.4, 2.0, 0.55))),
+        factory_smelter_mat: materials
+            .add(ColorMaterial::from_color(Color::srgb(1.85, 0.72, 0.22))),
+        factory_smelter_core_mat: materials
+            .add(ColorMaterial::from_color(Color::srgb(3.2, 1.55, 0.30))),
+        factory_forge_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.32, 1.35, 2.65))),
+        factory_forge_core_mat: materials
+            .add(ColorMaterial::from_color(Color::srgb(0.65, 2.75, 3.4))),
+        factory_shipyard_mat: materials
+            .add(ColorMaterial::from_color(Color::srgb(0.28, 1.95, 1.45))),
+        factory_shipyard_core_mat: materials
+            .add(ColorMaterial::from_color(Color::srgb(0.45, 3.0, 2.45))),
     });
 }
 
@@ -498,6 +563,9 @@ pub fn spawn_npc_nameplates(
     alien_q: Query<(Entity, &Alien, &Position2D), Without<HasNameplate>>,
     ambient_q: Query<(Entity, &AmbientShip, &Position2D), Without<HasNameplate>>,
     fleet_q: Query<(Entity, &FleetUnit, &Position2D), Without<HasNameplate>>,
+    hub_q: Query<(Entity, &MiningHub, &Position2D), Without<HasNameplate>>,
+    factory_q: Query<(Entity, &OutpostFactory, &Position2D), Without<HasNameplate>>,
+    asteroid_q: Query<(Entity, &AsteroidNode, &Position2D), Without<HasNameplate>>,
 ) {
     for (entity, alien, pos) in &alien_q {
         commands.entity(entity).insert(HasNameplate);
@@ -572,14 +640,84 @@ pub fn spawn_npc_nameplates(
             Transform::from_xyz(pos.0.x, pos.0.y - y_offset, 12.0),
         ));
     }
+
+    for (entity, _, pos) in &hub_q {
+        commands.entity(entity).insert(HasNameplate);
+        commands.spawn((
+            NpcNameplate {
+                target: entity,
+                y_offset: 54.0,
+            },
+            NameplateCache::default(),
+            Text2d::new("MINING HUB"),
+            TextFont {
+                font_size: FontSize::Px(11.5),
+                ..default()
+            },
+            TextColor(Color::srgb(1.0, 0.88, 0.35)),
+            Transform::from_xyz(pos.0.x, pos.0.y - 54.0, 12.0),
+        ));
+    }
+
+    for (entity, factory, pos) in &factory_q {
+        commands.entity(entity).insert(HasNameplate);
+        let stats = factory_stats(factory.kind);
+        let y_offset = stats.hit_radius + 14.0;
+        let color = match factory.kind {
+            FactoryKind::ScrapSmelter => Color::srgb(1.0, 0.68, 0.30),
+            FactoryKind::MunitionsForge => Color::srgb(0.45, 0.88, 1.0),
+            FactoryKind::FleetShipyard => Color::srgb(0.35, 1.0, 0.72),
+        };
+        commands.spawn((
+            NpcNameplate {
+                target: entity,
+                y_offset,
+            },
+            NameplateCache::default(),
+            Text2d::new(stats.display_name),
+            TextFont {
+                font_size: FontSize::Px(10.5),
+                ..default()
+            },
+            TextColor(color),
+            Transform::from_xyz(pos.0.x, pos.0.y - y_offset, 12.0),
+        ));
+    }
+
+    for (entity, node, pos) in &asteroid_q {
+        commands.entity(entity).insert(HasNameplate);
+        let y_offset = node.radius + 14.0;
+        let color = match node.grade {
+            AsteroidGrade::Standard => Color::srgb(0.75, 0.72, 0.58),
+            AsteroidGrade::Rich => Color::srgb(1.0, 0.82, 0.32),
+            AsteroidGrade::Pristine => Color::srgb(0.95, 0.52, 1.0),
+        };
+        commands.spawn((
+            NpcNameplate {
+                target: entity,
+                y_offset,
+            },
+            NameplateCache::default(),
+            Text2d::new(node.grade.display_name()),
+            TextFont {
+                font_size: FontSize::Px(10.5),
+                ..default()
+            },
+            TextColor(color),
+            Transform::from_xyz(pos.0.x, pos.0.y - y_offset, 11.0),
+        ));
+    }
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_npc_nameplates(
     mut commands: Commands,
     alien_q: Query<(&Alien, &Position2D, &StatusEffects), Without<NpcNameplate>>,
     ambient_q: Query<&Position2D, (With<AmbientShip>, Without<NpcNameplate>)>,
     fleet_q: Query<&Position2D, (With<FleetUnit>, Without<NpcNameplate>)>,
+    hub_q: Query<&Position2D, (With<MiningHub>, Without<NpcNameplate>)>,
+    factory_q: Query<&Position2D, (With<OutpostFactory>, Without<NpcNameplate>)>,
+    asteroid_q: Query<&Position2D, (With<AsteroidNode>, Without<NpcNameplate>)>,
     mut plates_q: Query<(
         Entity,
         &NpcNameplate,
@@ -619,6 +757,18 @@ pub fn sync_npc_nameplates(
             transform.translation.y = pos.0.y - plate.y_offset;
             transform.rotation = Quat::IDENTITY;
         } else if let Ok(pos) = fleet_q.get(plate.target) {
+            transform.translation.x = pos.0.x;
+            transform.translation.y = pos.0.y - plate.y_offset;
+            transform.rotation = Quat::IDENTITY;
+        } else if let Ok(pos) = hub_q.get(plate.target) {
+            transform.translation.x = pos.0.x;
+            transform.translation.y = pos.0.y - plate.y_offset;
+            transform.rotation = Quat::IDENTITY;
+        } else if let Ok(pos) = factory_q.get(plate.target) {
+            transform.translation.x = pos.0.x;
+            transform.translation.y = pos.0.y - plate.y_offset;
+            transform.rotation = Quat::IDENTITY;
+        } else if let Ok(pos) = asteroid_q.get(plate.target) {
             transform.translation.x = pos.0.x;
             transform.translation.y = pos.0.y - plate.y_offset;
             transform.rotation = Quat::IDENTITY;
@@ -737,6 +887,122 @@ pub fn attach_warp_core_visuals(
                     Mesh2d(assets.warp_core_inner_ring_mesh.clone()),
                     MeshMaterial2d(assets.player_core_mat.clone()),
                     Transform::from_xyz(0.0, 0.0, 0.8),
+                ));
+            });
+    }
+}
+
+pub fn attach_asteroid_visuals(
+    mut commands: Commands,
+    assets: Res<VectorAssets>,
+    mut asteroid_q: Query<(Entity, &AsteroidNode, &mut Transform), Without<Mesh2d>>,
+) {
+    for (entity, node, mut tf) in &mut asteroid_q {
+        let (outer_mat, core_mat) = match node.grade {
+            AsteroidGrade::Standard => (
+                assets.asteroid_standard_mat.clone(),
+                assets.asteroid_standard_core_mat.clone(),
+            ),
+            AsteroidGrade::Rich => (
+                assets.asteroid_rich_mat.clone(),
+                assets.asteroid_rich_core_mat.clone(),
+            ),
+            AsteroidGrade::Pristine => (
+                assets.asteroid_pristine_mat.clone(),
+                assets.asteroid_pristine_core_mat.clone(),
+            ),
+        };
+        // Deterministic rotation per node_id so each asteroid silhouette feels unique
+        let rot = (node.node_id as f32) * 1.17;
+        tf.scale = Vec3::splat(node.radius);
+        tf.rotation = Quat::from_rotation_z(rot);
+        commands
+            .entity(entity)
+            .insert((
+                Mesh2d(assets.asteroid_mesh.clone()),
+                MeshMaterial2d(outer_mat),
+            ))
+            .with_children(|parent| {
+                parent.spawn((
+                    Mesh2d(assets.asteroid_core_mesh.clone()),
+                    MeshMaterial2d(core_mat),
+                    Transform::from_xyz(0.0, 0.0, 0.2),
+                ));
+            });
+    }
+}
+
+pub fn attach_mining_hub_visuals(
+    mut commands: Commands,
+    assets: Res<VectorAssets>,
+    hub_q: Query<Entity, (With<MiningHub>, Without<Mesh2d>)>,
+) {
+    for entity in &hub_q {
+        commands
+            .entity(entity)
+            .insert((
+                Mesh2d(assets.mining_hub_mesh.clone()),
+                MeshMaterial2d(assets.mining_hub_mat.clone()),
+            ))
+            .with_children(|parent| {
+                parent.spawn((
+                    Mesh2d(assets.mining_hub_ring_mesh.clone()),
+                    MeshMaterial2d(assets.mining_hub_ring_mat.clone()),
+                    Transform::from_xyz(0.0, 0.0, 0.4),
+                ));
+                parent.spawn((
+                    Mesh2d(assets.mining_hub_core_mesh.clone()),
+                    MeshMaterial2d(assets.player_core_mat.clone()),
+                    Transform::from_xyz(0.0, 0.0, 0.7),
+                ));
+            });
+    }
+}
+
+pub fn attach_mining_bot_visuals(
+    mut commands: Commands,
+    assets: Res<VectorAssets>,
+    bot_q: Query<Entity, (With<MiningBot>, Without<Mesh2d>)>,
+) {
+    for entity in &bot_q {
+        commands.entity(entity).insert((
+            Mesh2d(assets.mining_bot_mesh.clone()),
+            MeshMaterial2d(assets.mining_bot_mat.clone()),
+        ));
+    }
+}
+
+pub fn attach_factory_visuals(
+    mut commands: Commands,
+    assets: Res<VectorAssets>,
+    factory_q: Query<(Entity, &OutpostFactory), Without<Mesh2d>>,
+) {
+    for (entity, factory) in &factory_q {
+        let (mesh, mat, core_mat) = match factory.kind {
+            FactoryKind::ScrapSmelter => (
+                assets.factory_smelter_mesh.clone(),
+                assets.factory_smelter_mat.clone(),
+                assets.factory_smelter_core_mat.clone(),
+            ),
+            FactoryKind::MunitionsForge => (
+                assets.factory_forge_mesh.clone(),
+                assets.factory_forge_mat.clone(),
+                assets.factory_forge_core_mat.clone(),
+            ),
+            FactoryKind::FleetShipyard => (
+                assets.factory_shipyard_mesh.clone(),
+                assets.factory_shipyard_mat.clone(),
+                assets.factory_shipyard_core_mat.clone(),
+            ),
+        };
+        commands
+            .entity(entity)
+            .insert((Mesh2d(mesh), MeshMaterial2d(mat)))
+            .with_children(|parent| {
+                parent.spawn((
+                    Mesh2d(assets.factory_core_mesh.clone()),
+                    MeshMaterial2d(core_mat),
+                    Transform::from_xyz(0.0, 0.0, 0.5),
                 ));
             });
     }

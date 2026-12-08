@@ -1,12 +1,14 @@
 //! Bottom-right live tactical minimap overlay backed by a reusable UI blip pool.
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use domain::fleet::FleetUnitKind;
+use domain::industry::{AsteroidGrade, FactoryKind};
 use domain::loot::LootKind;
 use domain::models::AlienType;
 use sim::{
-    Alien, AmbientShip, AmbientShipKind, DefenseTurret, FleetUnit, JumpGate, LootPickup, Player,
-    Position2D, WarpCore, WorldConfig,
+    Alien, AmbientShip, AmbientShipKind, AsteroidNode, DefenseTurret, FleetUnit, JumpGate,
+    LootPickup, MiningBot, MiningHub, OutpostFactory, Player, Position2D, WarpCore, WorldConfig,
 };
 
 use super::theme::{CYAN_BORDER, panel_shadow};
@@ -41,6 +43,23 @@ pub(super) struct BlipSpec {
     bg: Color,
     border_px: f32,
     border_color: Color,
+    square: bool,
+}
+
+#[derive(SystemParam)]
+pub(super) struct MinimapWorldQueries<'w, 's> {
+    player_q: Query<'w, 's, &'static Position2D, With<Player>>,
+    alien_q: Query<'w, 's, (&'static Alien, &'static Position2D)>,
+    fleet_q: Query<'w, 's, (&'static FleetUnit, &'static Position2D)>,
+    core_q: Query<'w, 's, &'static Position2D, With<WarpCore>>,
+    turret_q: Query<'w, 's, &'static Position2D, With<DefenseTurret>>,
+    hub_q: Query<'w, 's, &'static Position2D, With<MiningHub>>,
+    factory_q: Query<'w, 's, (&'static OutpostFactory, &'static Position2D)>,
+    bot_q: Query<'w, 's, &'static Position2D, With<MiningBot>>,
+    asteroid_q: Query<'w, 's, (&'static AsteroidNode, &'static Position2D)>,
+    ambient_q: Query<'w, 's, (&'static AmbientShip, &'static Position2D)>,
+    gate_q: Query<'w, 's, &'static Position2D, With<JumpGate>>,
+    loot_q: Query<'w, 's, (&'static LootPickup, &'static Position2D)>,
 }
 
 pub(super) fn spawn_minimap(commands: &mut Commands, config: &WorldConfig) {
@@ -114,14 +133,7 @@ pub(super) fn update_minimap(
     config: Res<WorldConfig>,
     mut pool: ResMut<MinimapBlipPool>,
     mut specs: Local<Vec<BlipSpec>>,
-    player_q: Query<&Position2D, With<Player>>,
-    alien_q: Query<(&Alien, &Position2D)>,
-    fleet_q: Query<(&FleetUnit, &Position2D)>,
-    core_q: Query<&Position2D, With<WarpCore>>,
-    turret_q: Query<&Position2D, With<DefenseTurret>>,
-    ambient_q: Query<(&AmbientShip, &Position2D)>,
-    gate_q: Query<&Position2D, With<JumpGate>>,
-    loot_q: Query<(&LootPickup, &Position2D)>,
+    world_q: MinimapWorldQueries,
     map_q: Query<Entity, With<MinimapContainer>>,
     mut safe_zone_q: Query<
         &mut Node,
@@ -156,7 +168,7 @@ pub(super) fn update_minimap(
         };
     }
 
-    if let (Ok(p_pos), Ok(mut dot_node)) = (player_q.single(), player_dot_q.single_mut()) {
+    if let (Ok(p_pos), Ok(mut dot_node)) = (world_q.player_q.single(), player_dot_q.single_mut()) {
         dot_node.left =
             Val::Px(((p_pos.0.x / config.width) * MINIMAP_W - 2.5).clamp(0.0, MINIMAP_W - 5.0));
         dot_node.bottom =
@@ -166,7 +178,7 @@ pub(super) fn update_minimap(
     specs.clear();
 
     // Jump Gate cyan/violet ring markers
-    for pos in &gate_q {
+    for pos in &world_q.gate_q {
         let size = 8.0;
         specs.push(BlipSpec {
             left: ((pos.0.x / config.width) * MINIMAP_W - size * 0.5).clamp(0.0, MINIMAP_W - size),
@@ -176,11 +188,82 @@ pub(super) fn update_minimap(
             bg: Color::srgba(0.45, 0.15, 0.85, 0.35),
             border_px: 1.5,
             border_color: Color::srgb(0.35, 0.95, 1.0),
+            square: false,
+        });
+    }
+
+    // Asteroid Resource Node dim amber markers
+    for (node, pos) in &world_q.asteroid_q {
+        let size = 4.0;
+        let bg = match node.grade {
+            AsteroidGrade::Standard => Color::srgba(0.72, 0.60, 0.32, 0.78),
+            AsteroidGrade::Rich => Color::srgba(0.95, 0.72, 0.20, 0.88),
+            AsteroidGrade::Pristine => Color::srgba(0.85, 0.38, 0.95, 0.90),
+        };
+        specs.push(BlipSpec {
+            left: ((pos.0.x / config.width) * MINIMAP_W - size * 0.5).clamp(0.0, MINIMAP_W - size),
+            bottom: ((pos.0.y / config.height) * MINIMAP_H - size * 0.5)
+                .clamp(0.0, MINIMAP_H - size),
+            size,
+            bg,
+            border_px: 0.0,
+            border_color: Color::NONE,
+            square: true,
+        });
+    }
+
+    // Mining Hub bright gold-cyan square markers
+    for pos in &world_q.hub_q {
+        let size = 6.5;
+        specs.push(BlipSpec {
+            left: ((pos.0.x / config.width) * MINIMAP_W - size * 0.5).clamp(0.0, MINIMAP_W - size),
+            bottom: ((pos.0.y / config.height) * MINIMAP_H - size * 0.5)
+                .clamp(0.0, MINIMAP_H - size),
+            size,
+            bg: Color::srgb(1.0, 0.85, 0.25),
+            border_px: 1.2,
+            border_color: Color::srgb(0.30, 1.0, 1.0),
+            square: true,
+        });
+    }
+
+    // Modular Outpost Factory square markers
+    for (factory, pos) in &world_q.factory_q {
+        let size = 5.0;
+        let bg = match factory.kind {
+            FactoryKind::ScrapSmelter => Color::srgb(1.0, 0.58, 0.22),
+            FactoryKind::MunitionsForge => Color::srgb(0.32, 0.85, 1.0),
+            FactoryKind::FleetShipyard => Color::srgb(0.28, 1.0, 0.65),
+        };
+        specs.push(BlipSpec {
+            left: ((pos.0.x / config.width) * MINIMAP_W - size * 0.5).clamp(0.0, MINIMAP_W - size),
+            bottom: ((pos.0.y / config.height) * MINIMAP_H - size * 0.5)
+                .clamp(0.0, MINIMAP_H - size),
+            size,
+            bg,
+            border_px: 0.8,
+            border_color: Color::srgb(0.95, 0.95, 1.0),
+            square: true,
+        });
+    }
+
+    // Tiny gold-cyan MiningBot blips
+    for pos in &world_q.bot_q {
+        let size = 2.5;
+        specs.push(BlipSpec {
+            left: ((pos.0.x / config.width) * MINIMAP_W - size * 0.5).clamp(0.0, MINIMAP_W - size),
+            bottom: ((pos.0.y / config.height) * MINIMAP_H - size * 0.5)
+                .clamp(0.0, MINIMAP_H - size),
+            size,
+            bg: Color::srgb(0.95, 0.90, 0.35),
+            border_px: 0.0,
+            border_color: Color::NONE,
+            square: false,
         });
     }
 
     // Tiny gold dots for Bonus Boxes
-    for (pickup, pos) in &loot_q {
+    for (pickup, pos) in &world_q.loot_q {
         if pickup.kind != LootKind::BonusBox {
             continue;
         }
@@ -193,11 +276,12 @@ pub(super) fn update_minimap(
             bg: Color::srgb(1.0, 0.85, 0.25),
             border_px: 0.0,
             border_color: Color::NONE,
+            square: false,
         });
     }
 
     // Neutral ambient ship blips
-    for (ship, pos) in &ambient_q {
+    for (ship, pos) in &world_q.ambient_q {
         let (color, size) = match ship.kind {
             AmbientShipKind::CargoFreighter => (Color::srgb(0.45, 0.62, 0.72), 3.5),
             AmbientShipKind::BasePatrolDrone => (Color::srgb(0.38, 0.72, 0.68), 2.5),
@@ -210,11 +294,12 @@ pub(super) fn update_minimap(
             bg: color,
             border_px: 0.0,
             border_color: Color::NONE,
+            square: false,
         });
     }
 
-    // Warp Core & Defense Turret blips in DefenseGate
-    for pos in &core_q {
+    // Warp Core & Defense Turret blips
+    for pos in &world_q.core_q {
         let size = 7.5;
         specs.push(BlipSpec {
             left: ((pos.0.x / config.width) * MINIMAP_W - size * 0.5).clamp(0.0, MINIMAP_W - size),
@@ -224,9 +309,10 @@ pub(super) fn update_minimap(
             bg: Color::srgb(1.0, 0.85, 0.25),
             border_px: 1.5,
             border_color: Color::srgb(0.35, 1.0, 1.0),
+            square: false,
         });
     }
-    for pos in &turret_q {
+    for pos in &world_q.turret_q {
         let size = 3.5;
         specs.push(BlipSpec {
             left: ((pos.0.x / config.width) * MINIMAP_W - size * 0.5).clamp(0.0, MINIMAP_W - size),
@@ -236,11 +322,12 @@ pub(super) fn update_minimap(
             bg: Color::srgb(0.30, 0.95, 0.85),
             border_px: 0.0,
             border_color: Color::NONE,
+            square: false,
         });
     }
 
     // Personal Fleet emerald-cyan blips
-    for (unit, pos) in &fleet_q {
+    for (unit, pos) in &world_q.fleet_q {
         let (color, size) = match unit.kind {
             FleetUnitKind::VanguardInterceptor => (Color::srgb(0.35, 0.95, 1.0), 3.5),
             FleetUnitKind::AegisSupportDrone => (Color::srgb(0.25, 1.0, 0.72), 3.5),
@@ -254,11 +341,12 @@ pub(super) fn update_minimap(
             bg: color,
             border_px: 0.0,
             border_color: Color::NONE,
+            square: false,
         });
     }
 
     // Alien enemy blips
-    for (alien, pos) in &alien_q {
+    for (alien, pos) in &world_q.alien_q {
         let (color, size) = match alien.alien_type {
             AlienType::Swarmer => (Color::srgb(1.0, 0.45, 0.15), 3.0),
             AlienType::Skirmisher => (Color::srgb(1.0, 0.9, 0.2), 3.5),
@@ -277,6 +365,7 @@ pub(super) fn update_minimap(
             bg: color,
             border_px: 0.0,
             border_color: Color::NONE,
+            square: false,
         });
     }
 
@@ -299,7 +388,11 @@ pub(super) fn update_minimap(
                             width: Val::Px(spec.size),
                             height: Val::Px(spec.size),
                             border: UiRect::all(Val::Px(spec.border_px)),
-                            border_radius: BorderRadius::MAX,
+                            border_radius: if spec.square {
+                                BorderRadius::all(Val::Px(1.0))
+                            } else {
+                                BorderRadius::MAX
+                            },
                             ..default()
                         },
                         BackgroundColor(spec.bg),
@@ -324,6 +417,11 @@ pub(super) fn update_minimap(
             node.width = Val::Px(spec.size);
             node.height = Val::Px(spec.size);
             node.border = UiRect::all(Val::Px(spec.border_px));
+            node.border_radius = if spec.square {
+                BorderRadius::all(Val::Px(1.0))
+            } else {
+                BorderRadius::MAX
+            };
             bg.0 = spec.bg;
             *border = BorderColor::all(spec.border_color);
         } else {

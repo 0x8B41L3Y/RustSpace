@@ -8,15 +8,18 @@ use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use domain::config::PLAYER_SPAWN_POSITION;
 use domain::fleet::FleetUnitKind;
+use domain::industry::{FactoryKind, ForgeRecipe, StructureKind, sector_asteroid_nodes};
 use domain::progression::{ShipHullId, ShipUpgradeKind};
 use domain::save::{decode_and_validate_save, encode_save};
 use domain::sector::SectorId;
 use sim::{
     ActiveSector, AmmoStock, DefenseWaveState, FleetUnit, Health, JumpGate, LoadSaveDataMessage,
-    Player, PlayerInput, PlayerLoadout, PlayerProgression, Position2D, PurchaseItemMessage,
-    PurchaseReactorMessage, PurchaseShipHullMessage, PurchaseSystemUpgradeMessage,
-    RecruitFleetUnitMessage, ResetProgressMessage, SIM_FIXED_HZ, SectorChangedMessage, Shield,
-    ShipHullChangedMessage, SimPlugin, extract_save_data_from_world, to_bevy_vec2,
+    MiningHub, OutpostFactory, PlaceOutpostStructureMessage, Player, PlayerInput, PlayerLoadout,
+    PlayerProgression, Position2D, PurchaseItemMessage, PurchaseReactorMessage,
+    PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, RecruitFleetUnitMessage,
+    ResetProgressMessage, SIM_FIXED_HZ, SectorChangedMessage, SectorRaidEntry, SectorRaidState,
+    SectorRegistry, SetFactoryRecipeMessage, Shield, ShipHullChangedMessage, SimPlugin,
+    UpgradeMiningHubMessage, extract_save_data_from_world, to_bevy_vec2,
 };
 
 fn build_headless_sim_app(shuffle_seed: u64) -> App {
@@ -55,6 +58,7 @@ fn save_encode_decode_reset_and_restore_full_state() {
         let mut prog = app.world_mut().resource_mut::<PlayerProgression>();
         prog.credits = 500_000;
         prog.scrap = 300;
+        prog.ore = 1_450;
         prog.xp = 4_250;
         prog.aliens_defeated = 19;
     }
@@ -128,6 +132,53 @@ fn save_encode_decode_reset_and_restore_full_state() {
         SectorId::AmberBelt
     );
 
+    // Place a MiningHub near an AmberBelt asteroid and upgrade it to Tier 2 to verify tier persistence
+    let amber_asteroid = sector_asteroid_nodes(SectorId::AmberBelt)[0].position;
+    let hub_pos = Vec2::new(amber_asteroid.x + 140.0, amber_asteroid.y);
+    app.world_mut().write_message(PlaceOutpostStructureMessage {
+        kind: StructureKind::MiningHub,
+        position: hub_pos,
+    });
+    step_ticks(&mut app, 2);
+
+    let hub_id = {
+        let mut hq = app.world_mut().query::<&MiningHub>();
+        hq.single(app.world()).unwrap().structure_id
+    };
+    app.world_mut().write_message(UpgradeMiningHubMessage {
+        structure_id: hub_id,
+    });
+    step_ticks(&mut app, 2);
+
+    // Also place a MunitionsForge with custom AcidX3 recipe and set AmberBelt raid threat
+    let forge_pos = Vec2::new(hub_pos.x + 150.0, hub_pos.y);
+    app.world_mut().write_message(PlaceOutpostStructureMessage {
+        kind: StructureKind::Factory(FactoryKind::MunitionsForge),
+        position: forge_pos,
+    });
+    step_ticks(&mut app, 2);
+
+    let forge_id = {
+        let mut fq = app.world_mut().query::<&OutpostFactory>();
+        fq.single(app.world()).unwrap().structure_id
+    };
+    app.world_mut().write_message(SetFactoryRecipeMessage {
+        structure_id: forge_id,
+        forge_recipe: Some(ForgeRecipe::AcidX3),
+        shipyard_recipe: None,
+    });
+    app.world_mut()
+        .resource_mut::<SectorRaidState>()
+        .sectors
+        .insert(
+            SectorId::AmberBelt,
+            SectorRaidEntry {
+                threat: 62.5,
+                raid_count: 2,
+            },
+        );
+    step_ticks(&mut app, 2);
+
     // 4. Extract SaveData, encode -> decode -> validate
     let snapshot = extract_save_data_from_world(app.world_mut()).expect("player must exist");
     let encoded = encode_save(&snapshot, 1_733_600_000).expect("encode must succeed");
@@ -136,6 +187,12 @@ fn save_encode_decode_reset_and_restore_full_state() {
     assert_eq!(validated.active_hull, ShipHullId::Bastion);
     assert_eq!(validated.fleet_units.len(), 2);
     assert_eq!(validated.highest_defense_wave, 7);
+    assert_eq!(validated.ore, 1_250);
+    assert_eq!(validated.sector_outposts.len(), 1);
+    assert_eq!(validated.sector_outposts[0].structures.len(), 2);
+    assert_eq!(validated.sector_outposts[0].structures[0].tier, 2);
+    assert_eq!(validated.raid_states.len(), 1);
+    assert_eq!(validated.raid_states[0].raid_count, 2);
 
     // 5. Emit ResetProgressMessage and verify clean reset to FrontierBay DartMk1
     app.world_mut().write_message(ResetProgressMessage);
@@ -149,9 +206,11 @@ fn save_encode_decode_reset_and_restore_full_state() {
         let prog = app.world().resource::<PlayerProgression>();
         assert_eq!(prog.credits, 0);
         assert_eq!(prog.scrap, 0);
+        assert_eq!(prog.ore, 0);
         assert_eq!(prog.xp, 0);
         assert_eq!(prog.aliens_defeated, 0);
     }
+    assert!(app.world().resource::<SectorRegistry>().sectors.is_empty());
     {
         let loadout = app.world().resource::<PlayerLoadout>();
         assert_eq!(loadout.active_hull, ShipHullId::DartMk1);
@@ -214,6 +273,7 @@ fn save_encode_decode_reset_and_restore_full_state() {
         let prog = app.world().resource::<PlayerProgression>();
         assert_eq!(prog.credits, validated.credits);
         assert_eq!(prog.scrap, validated.scrap);
+        assert_eq!(prog.ore, validated.ore);
         assert_eq!(prog.xp, validated.xp);
         assert_eq!(prog.aliens_defeated, validated.aliens_defeated);
     }
@@ -263,5 +323,29 @@ fn save_encode_decode_reset_and_restore_full_state() {
             .resource::<DefenseWaveState>()
             .highest_wave_cleared,
         7
+    );
+    {
+        let mut hq = app.world_mut().query::<(&MiningHub, &Position2D)>();
+        let hubs: Vec<(u8, Vec2)> = hq.iter(app.world()).map(|(h, p)| (h.tier, p.0)).collect();
+        assert_eq!(hubs.len(), 1);
+        assert_eq!(hubs[0].0, 2);
+        assert!(hubs[0].1.distance(hub_pos) < 1.0);
+    }
+    {
+        let mut fq = app.world_mut().query::<(&OutpostFactory, &Position2D)>();
+        let (factory, fpos) = fq
+            .single(app.world())
+            .expect("MunitionsForge must be restored");
+        assert_eq!(factory.kind, FactoryKind::MunitionsForge);
+        assert_eq!(factory.forge_recipe, ForgeRecipe::AcidX3);
+        assert!(fpos.0.distance(forge_pos) < 1.0);
+    }
+    assert!(
+        (app.world()
+            .resource::<SectorRaidState>()
+            .threat_for(SectorId::AmberBelt)
+            - 62.5)
+            .abs()
+            < 2.0
     );
 }

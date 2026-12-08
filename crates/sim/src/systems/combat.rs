@@ -21,10 +21,10 @@ use domain::status_effects::{
 };
 
 use crate::components::{
-    Alien, AlliedShieldTether, AmbientShip, BaseSafeZone, CarrierSpawner, Combatant, DashState,
-    DefenseTurret, FleetOrder, FleetUnit, Health, HomingRocket, JumpGate, LaserProjectile,
-    LastHitTime, LootPickup, MiteOwner, Player, Position2D, ProximityMine, Shield, SniperTelegraph,
-    StatusEffects, WarpCore,
+    Alien, AlliedShieldTether, AmbientShip, AsteroidNode, BaseSafeZone, CarrierSpawner, Combatant,
+    DashState, DefenseTurret, FleetOrder, FleetUnit, Health, HomingRocket, JumpGate,
+    LaserProjectile, LastHitTime, LootPickup, MiningBot, MiningHub, MiteOwner, OutpostFactory,
+    Player, Position2D, ProximityMine, Shield, SniperTelegraph, StatusEffects, WarpCore,
 };
 use crate::messages::{
     AlienDestroyedMessage, AlienHitMessage, ChainLightningMessage, PlayerDestroyedMessage,
@@ -32,10 +32,11 @@ use crate::messages::{
 };
 use crate::resources::{
     ActiveSector, DefensePhase, DefenseWaveState, NextAlienId, PendingAlienRespawns,
-    PendingBonusBoxRespawns, PlayerProgression, SimRng, SpatialIndex, WorldConfig,
+    PendingBonusBoxRespawns, PlayerProgression, SectorRegistry, SimRng, SpatialIndex, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
+use super::industry::snapshot_active_sector_outposts;
 use super::sectors::{CARGO_DROP_LIFETIME_SECS, populate_sector_entities};
 
 /// Unified query over all combatant entities for multi-faction hit resolution.
@@ -445,19 +446,26 @@ pub fn alien_destruction_system(
     }
 }
 
+#[derive(SystemParam)]
+pub struct PlayerRespawnResources<'w> {
+    active_sector: ResMut<'w, ActiveSector>,
+    config: ResMut<'w, WorldConfig>,
+    rng: ResMut<'w, SimRng>,
+    next_alien_id: ResMut<'w, NextAlienId>,
+    alien_respawns: ResMut<'w, PendingAlienRespawns>,
+    box_respawns: ResMut<'w, PendingBonusBoxRespawns>,
+    defense_state: ResMut<'w, DefenseWaveState>,
+    sector_registry: ResMut<'w, SectorRegistry>,
+}
+
 /// Handles player destruction: emits `PlayerDestroyedMessage`, respawns at Frontier Bay's
-/// Base Safe Zone with full HP/Shield (repopulating Frontier Bay and emitting `SectorChangedMessage`
-/// if destroyed in a deep sector), resets `DashState` & `LastHitTime`, and clears `SniperTelegraph` locks.
+/// Base Safe Zone with full HP/Shield (snapshotting outposts & repopulating Frontier Bay and
+/// emitting `SectorChangedMessage` if destroyed in a deep sector), resets `DashState` &
+/// `LastHitTime`, and clears `SniperTelegraph` locks.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn player_death_and_respawn_system(
     mut commands: Commands,
-    mut active_sector: ResMut<ActiveSector>,
-    mut config: ResMut<WorldConfig>,
-    mut rng: ResMut<SimRng>,
-    mut next_alien_id: ResMut<NextAlienId>,
-    mut alien_respawns: ResMut<PendingAlienRespawns>,
-    mut box_respawns: ResMut<PendingBonusBoxRespawns>,
-    mut defense_state: ResMut<DefenseWaveState>,
+    mut res: PlayerRespawnResources,
     mut destroyed_messages: MessageWriter<PlayerDestroyedMessage>,
     mut sector_messages: MessageWriter<SectorChangedMessage>,
     mut player_q: Query<
@@ -482,12 +490,38 @@ pub fn player_death_and_respawn_system(
         ),
         Without<Player>,
     >,
+    hubs_q: Query<
+        (&MiningHub, &Position2D, &Health, &Shield),
+        (Without<Player>, Without<FleetUnit>),
+    >,
+    turrets_q: Query<
+        (&DefenseTurret, &Position2D, &Health, &Shield),
+        (
+            Without<Player>,
+            Without<FleetUnit>,
+            Without<MiningHub>,
+            Without<OutpostFactory>,
+        ),
+    >,
+    factories_q: Query<
+        (&OutpostFactory, &Position2D, &Health, &Shield),
+        (
+            Without<Player>,
+            Without<FleetUnit>,
+            Without<MiningHub>,
+            Without<DefenseTurret>,
+        ),
+    >,
     old_sector_entities: Query<
         Entity,
         Or<(
             With<Alien>,
             With<WarpCore>,
             With<DefenseTurret>,
+            With<MiningHub>,
+            With<OutpostFactory>,
+            With<MiningBot>,
+            With<AsteroidNode>,
             With<LaserProjectile>,
             With<HomingRocket>,
             With<JumpGate>,
@@ -512,24 +546,32 @@ pub fn player_death_and_respawn_system(
         position: player_pos.0,
     });
 
-    if active_sector.current != SectorId::FrontierBay {
-        let from = active_sector.current;
+    if res.active_sector.current != SectorId::FrontierBay {
+        let from = res.active_sector.current;
+        snapshot_active_sector_outposts(
+            from,
+            &mut res.sector_registry,
+            hubs_q.iter(),
+            turrets_q.iter(),
+            factories_q.iter(),
+        );
         for entity in &old_sector_entities {
             commands.entity(entity).despawn();
         }
-        alien_respawns.timers.clear();
-        box_respawns.timers.clear();
-        defense_state.active = false;
-        defense_state.phase = DefensePhase::Inactive;
-        defense_state.enemies_remaining_to_spawn.clear();
+        res.alien_respawns.timers.clear();
+        res.box_respawns.timers.clear();
+        res.defense_state.active = false;
+        res.defense_state.phase = DefensePhase::Inactive;
+        res.defense_state.enemies_remaining_to_spawn.clear();
 
-        active_sector.current = SectorId::FrontierBay;
+        res.active_sector.current = SectorId::FrontierBay;
         populate_sector_entities(
             &mut commands,
             SectorId::FrontierBay,
-            &mut config,
-            &mut rng,
-            &mut next_alien_id,
+            &mut res.config,
+            &mut res.rng,
+            &mut res.next_alien_id,
+            &res.sector_registry,
         );
 
         let respawn_pos = to_bevy_vec2(BASE_SAFE_ZONE.center());
@@ -540,7 +582,7 @@ pub fn player_death_and_respawn_system(
             arrival_pos: respawn_pos,
         });
     } else {
-        player_pos.0 = to_bevy_vec2(config.safe_zone_rect().center());
+        player_pos.0 = to_bevy_vec2(res.config.safe_zone_rect().center());
         for alien_entity in &sniper_telegraphs {
             commands.entity(alien_entity).remove::<SniperTelegraph>();
         }
@@ -553,7 +595,7 @@ pub fn player_death_and_respawn_system(
 
     // Warp surviving fleet units back to Frontier Bay Base Safe Zone and restore shields
     let respawn_center = player_pos.0;
-    let bounds = config.world_bounds();
+    let bounds = res.config.world_bounds();
     let total_fleet = fleet_q
         .iter()
         .filter(|(_, _, _, _, _, hp)| !is_destroyed(hp.current))

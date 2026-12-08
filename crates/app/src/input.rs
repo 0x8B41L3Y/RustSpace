@@ -9,12 +9,13 @@ use bevy::window::PrimaryWindow;
 use domain::combat::is_destroyed;
 use domain::defense::TurretKind;
 use domain::fleet::rect_from_drag_points;
+use domain::industry::{StructureKind, sector_supports_outposts};
 use domain::models::{Faction, LaserAmmoType, WeaponArchetype};
 use domain::sector::SectorId;
 use sim::{
     ActiveSector, Combatant, FleetOrderCommand, FleetStance, FleetUnit, FleetUnitDestroyedMessage,
-    Health, IssueFleetOrderMessage, PlaceTurretMessage, Player, PlayerInput, Position2D,
-    SetFleetStanceMessage, from_bevy_vec2,
+    Health, IssueFleetOrderMessage, MiningHub, OutpostFactory, PlaceOutpostStructureMessage,
+    PlaceTurretMessage, Player, PlayerInput, Position2D, SetFleetStanceMessage, from_bevy_vec2,
 };
 
 use crate::audio::UiSoundEvent;
@@ -34,6 +35,9 @@ pub struct FleetSelection {
     pub drag_current_world: Option<Vec2>,
     pub attack_move_armed: bool,
     pub pending_turret: Option<TurretKind>,
+    pub pending_outpost_structure: Option<StructureKind>,
+    pub selected_hub_id: Option<u64>,
+    pub selected_factory_id: Option<u64>,
     pub control_groups: [Vec<u64>; 4],
     last_group_tap: Option<(usize, f64)>,
 }
@@ -257,6 +261,7 @@ pub struct RtsInputMessages<'w, 's> {
     order_msgs: MessageWriter<'w, IssueFleetOrderMessage>,
     stance_msgs: MessageWriter<'w, SetFleetStanceMessage>,
     place_turret_msgs: MessageWriter<'w, PlaceTurretMessage>,
+    place_outpost_msgs: MessageWriter<'w, PlaceOutpostStructureMessage>,
     ui_sound: MessageWriter<'w, UiSoundEvent>,
 }
 
@@ -276,7 +281,22 @@ pub fn tactical_rts_input_system(
     mut msgs: RtsInputMessages,
     ui_hovered: Query<(&Hovered, Has<Pressed>), With<UiButton>>,
     fleet_q: Query<(&FleetUnit, &Position2D, &Combatant, &Health)>,
-    hostile_q: Query<(Entity, &Position2D, &Combatant, &Health), Without<FleetUnit>>,
+    hub_q: Query<
+        (&MiningHub, &Position2D, &Combatant, &Health),
+        (Without<FleetUnit>, Without<OutpostFactory>),
+    >,
+    factory_q: Query<
+        (&OutpostFactory, &Position2D, &Combatant, &Health),
+        (Without<FleetUnit>, Without<MiningHub>),
+    >,
+    hostile_q: Query<
+        (Entity, &Position2D, &Combatant, &Health),
+        (
+            Without<FleetUnit>,
+            Without<MiningHub>,
+            Without<OutpostFactory>,
+        ),
+    >,
 ) {
     // Always prune destroyed or missing fleet unit IDs from selection & control groups
     for msg in msgs.fleet_destroyed.read() {
@@ -289,16 +309,39 @@ pub fn tactical_rts_input_system(
         .collect();
     selection.retain_live_ids(&live_ids);
 
+    if let Some(hub_id) = selection.selected_hub_id {
+        let hub_alive = hub_q
+            .iter()
+            .any(|(h, _, _, hp)| h.structure_id == hub_id && !is_destroyed(hp.current));
+        if !hub_alive {
+            selection.selected_hub_id = None;
+        }
+    }
+    if let Some(fac_id) = selection.selected_factory_id {
+        let fac_alive = factory_q
+            .iter()
+            .any(|(f, _, _, hp)| f.structure_id == fac_id && !is_destroyed(hp.current));
+        if !fac_alive {
+            selection.selected_factory_id = None;
+        }
+    }
+
     if ui_state.active_modal != ActiveModal::None {
         selection.drag_start_world = None;
         selection.drag_current_world = None;
         selection.attack_move_armed = false;
         selection.pending_turret = None;
+        selection.pending_outpost_structure = None;
         return;
     }
 
     if active_sector.current != SectorId::DefenseGate {
         selection.pending_turret = None;
+    }
+    if !sector_supports_outposts(active_sector.current) {
+        selection.pending_outpost_structure = None;
+        selection.selected_hub_id = None;
+        selection.selected_factory_id = None;
     }
 
     let blocked_by_ui = ui_blocks_world_input(&ui_state, &ui_hovered);
@@ -310,6 +353,9 @@ pub fn tactical_rts_input_system(
         selection.drag_current_world = None;
         selection.attack_move_armed = false;
         selection.pending_turret = None;
+        selection.pending_outpost_structure = None;
+        selection.selected_hub_id = None;
+        selection.selected_factory_id = None;
 
         if blocked_by_ui {
             return;
@@ -367,6 +413,27 @@ pub fn tactical_rts_input_system(
             let shift_held = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
             if !shift_held {
                 selection.pending_turret = None;
+            }
+            return;
+        }
+        return;
+    }
+
+    // 0b. Open-Sector Outpost Placement Mode (MiningHub or Defense Turret)
+    if let Some(structure_kind) = selection.pending_outpost_structure {
+        if keys.just_pressed(KeyCode::Escape) || mouse_buttons.just_pressed(MouseButton::Right) {
+            selection.pending_outpost_structure = None;
+            msgs.ui_sound.write(UiSoundEvent::Click);
+            return;
+        }
+        if mouse_buttons.just_pressed(MouseButton::Left) {
+            msgs.place_outpost_msgs.write(PlaceOutpostStructureMessage {
+                kind: structure_kind,
+                position: world_pos,
+            });
+            let shift_held = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+            if !shift_held {
+                selection.pending_outpost_structure = None;
             }
             return;
         }
@@ -522,6 +589,8 @@ pub fn tactical_rts_input_system(
 
             match picked {
                 Some(unit_id) => {
+                    selection.selected_hub_id = None;
+                    selection.selected_factory_id = None;
                     if shift_held {
                         if let Some(pos) = selection
                             .selected_unit_ids
@@ -537,10 +606,54 @@ pub fn tactical_rts_input_system(
                     }
                     msgs.ui_sound.write(UiSoundEvent::Click);
                 }
-                None if !shift_held => {
-                    selection.selected_unit_ids.clear();
+                None => {
+                    // Check if the player clicked a MiningHub or OutpostFactory
+                    let picked_hub = hub_q
+                        .iter()
+                        .filter(|(_, pos, combatant, hp)| {
+                            !is_destroyed(hp.current)
+                                && pos.0.distance(world_pos)
+                                    <= combatant.hit_radius + CLICK_PICK_PADDING_PX
+                        })
+                        .min_by(|(_, a, _, _), (_, b, _, _)| {
+                            a.0.distance_squared(world_pos)
+                                .total_cmp(&b.0.distance_squared(world_pos))
+                        })
+                        .map(|(h, _, _, _)| h.structure_id);
+
+                    let picked_factory = if picked_hub.is_none() {
+                        factory_q
+                            .iter()
+                            .filter(|(_, pos, combatant, hp)| {
+                                !is_destroyed(hp.current)
+                                    && pos.0.distance(world_pos)
+                                        <= combatant.hit_radius + CLICK_PICK_PADDING_PX
+                            })
+                            .min_by(|(_, a, _, _), (_, b, _, _)| {
+                                a.0.distance_squared(world_pos)
+                                    .total_cmp(&b.0.distance_squared(world_pos))
+                            })
+                            .map(|(f, _, _, _)| f.structure_id)
+                    } else {
+                        None
+                    };
+
+                    if let Some(hub_id) = picked_hub {
+                        selection.selected_hub_id = Some(hub_id);
+                        selection.selected_factory_id = None;
+                        selection.selected_unit_ids.clear();
+                        msgs.ui_sound.write(UiSoundEvent::Click);
+                    } else if let Some(fac_id) = picked_factory {
+                        selection.selected_factory_id = Some(fac_id);
+                        selection.selected_hub_id = None;
+                        selection.selected_unit_ids.clear();
+                        msgs.ui_sound.write(UiSoundEvent::Click);
+                    } else if !shift_held {
+                        selection.selected_unit_ids.clear();
+                        selection.selected_hub_id = None;
+                        selection.selected_factory_id = None;
+                    }
                 }
-                None => {}
             }
         }
     }

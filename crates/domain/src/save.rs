@@ -9,6 +9,11 @@ use serde::{Deserialize, Serialize};
 use crate::config::{MAX_UPGRADE_TIER, item_catalog, reactor_core_catalog};
 use crate::equipment::{calculate_equipment_bonuses, trim_loadout_for_hull};
 use crate::fleet::{FleetUnitKind, fleet_unit_stats, hull_command_capacity};
+use crate::industry::{
+    MAX_MINING_HUB_TIER, SavedSectorRaidState, SavedSectorState, StructureKind,
+    mining_hub_tier_stats, sector_is_contested_for_raids, sector_supports_outposts,
+    structure_stats,
+};
 use crate::models::{InventoryItem, Position};
 use crate::movement::clamp_to_world_bounds;
 use crate::progression::{
@@ -75,6 +80,12 @@ pub struct SaveData {
     pub fleet_units: Vec<SavedFleetUnit>,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub highest_defense_wave: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub ore: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sector_outposts: Vec<SavedSectorState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub raid_states: Vec<SavedSectorRaidState>,
 }
 
 /// Strict validation error returned when decoding or verifying a save file fails.
@@ -199,6 +210,21 @@ pub fn validate_and_normalize_save_data(
     for unit in &data.fleet_units {
         check_non_negative_finite(unit.hp, "fleet_units.hp")?;
         check_non_negative_finite(unit.shield, "fleet_units.shield")?;
+    }
+    for sector_state in &data.sector_outposts {
+        check_non_negative_finite(
+            sector_state.last_sim_elapsed_secs,
+            "sector_outposts.last_sim_elapsed_secs",
+        )?;
+        for structure in &sector_state.structures {
+            check_non_negative_finite(structure.position.x, "sector_outposts.position.x")?;
+            check_non_negative_finite(structure.position.y, "sector_outposts.position.y")?;
+            check_non_negative_finite(structure.hp, "sector_outposts.hp")?;
+            check_non_negative_finite(structure.shield, "sector_outposts.shield")?;
+        }
+    }
+    for raid in &data.raid_states {
+        check_non_negative_finite(raid.threat, "raid_states.threat")?;
     }
 
     // 2. Validate catalog item IDs, item tiers, and item stats
@@ -343,6 +369,60 @@ pub fn validate_and_normalize_save_data(
     }
     data.fleet_units = normalized_fleet;
 
+    // 9. Normalize persistent sector outposts: keep only open sectors, deduplicate IDs, clamp coords/HP/shield
+    let mut seen_structure_ids: Vec<u64> = Vec::new();
+    let mut normalized_outposts: Vec<SavedSectorState> =
+        Vec::with_capacity(data.sector_outposts.len());
+    for mut sector_state in data.sector_outposts {
+        if !sector_supports_outposts(sector_state.sector) {
+            continue;
+        }
+        let sec_bounds = sector_definition(sector_state.sector).world_bounds;
+        let mut valid_structures = Vec::with_capacity(sector_state.structures.len());
+        for mut st in sector_state.structures {
+            if st.structure_id == 0 || st.hp <= 0.0 || seen_structure_ids.contains(&st.structure_id)
+            {
+                continue;
+            }
+            st.tier = st.tier.clamp(1, MAX_MINING_HUB_TIER);
+            let (max_hp, max_shield) = match st.kind {
+                StructureKind::MiningHub => {
+                    let tier_stats = mining_hub_tier_stats(st.tier);
+                    (tier_stats.max_hp, tier_stats.max_shield)
+                }
+                StructureKind::Turret(_) | StructureKind::Factory(_) => {
+                    let stats = structure_stats(st.kind);
+                    (stats.hp, stats.shield)
+                }
+            };
+            st.position = clamp_to_world_bounds(st.position, sec_bounds);
+            st.hp = st.hp.min(max_hp);
+            st.shield = st.shield.min(max_shield);
+            seen_structure_ids.push(st.structure_id);
+            valid_structures.push(st);
+        }
+        if !valid_structures.is_empty() {
+            sector_state.structures = valid_structures;
+            normalized_outposts.push(sector_state);
+        }
+    }
+    data.sector_outposts = normalized_outposts;
+
+    // 10. Normalize contested-sector raid threat states
+    let mut normalized_raids: Vec<SavedSectorRaidState> =
+        Vec::with_capacity(data.raid_states.len());
+    for mut raid in data.raid_states {
+        if !sector_is_contested_for_raids(raid.sector) {
+            continue;
+        }
+        if normalized_raids.iter().any(|r| r.sector == raid.sector) {
+            continue;
+        }
+        raid.threat = raid.threat.clamp(0.0, 100.0);
+        normalized_raids.push(raid);
+    }
+    data.raid_states = normalized_raids;
+
     Ok(data)
 }
 
@@ -397,6 +477,27 @@ mod tests {
                 },
             ],
             highest_defense_wave: 4,
+            ore: 350,
+            sector_outposts: vec![SavedSectorState {
+                sector: SectorId::AmberBelt,
+                structures: vec![crate::industry::SavedSectorStructure {
+                    structure_id: 1,
+                    kind: crate::industry::StructureKind::MiningHub,
+                    position: Position::new(2_160.0, 2_860.0),
+                    hp: 13_500.0,
+                    shield: 7_200.0,
+                    tier: 2,
+                    parent_hub_id: 0,
+                    forge_recipe: crate::industry::ForgeRecipe::default(),
+                    shipyard_recipe: crate::industry::ShipyardRecipe::default(),
+                }],
+                last_sim_elapsed_secs: 42.5,
+            }],
+            raid_states: vec![SavedSectorRaidState {
+                sector: SectorId::AmberBelt,
+                threat: 45.0,
+                raid_count: 1,
+            }],
         }
     }
 
@@ -588,6 +689,9 @@ mod tests {
             ammo_rockets: 10,
             fleet_units: vec![],
             highest_defense_wave: 0,
+            ore: 0,
+            sector_outposts: vec![],
+            raid_states: vec![],
         };
 
         let encoded = encode_save(&data, 123).unwrap();

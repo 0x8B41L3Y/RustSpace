@@ -5,13 +5,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use domain::combat::is_destroyed;
 use domain::save::{SaveData, SavedFleetUnit, decode_and_validate_save, encode_save};
 use sim::{
-    ActiveSector, AmmoStock, DefenseWaveState, FleetUnit, Health, LoadSaveDataMessage, Player,
-    PlayerLoadout, PlayerProgression, Position2D, ResetProgressMessage, SectorChangedMessage,
-    Shield, ShipHullChangedMessage, SimPaused, extract_save_data,
+    ActiveSector, AmmoStock, DefenseTurret, DefenseWaveState, FleetUnit, Health,
+    LoadSaveDataMessage, MiningHub, OutpostFactory, Player, PlayerLoadout, PlayerProgression,
+    Position2D, ResetProgressMessage, SectorChangedMessage, SectorRaidState, SectorRegistry,
+    Shield, ShipHullChangedMessage, SimPaused, collect_sector_outposts_for_save, extract_save_data,
 };
 
 use crate::AppSet;
@@ -215,30 +217,73 @@ fn startup_autoload_system(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn handle_save_ui_commands_system(
-    mut commands_reader: MessageReader<SaveUiCommand>,
-    mut save_state: ResMut<SaveRuntimeState>,
-    mut ui_state: ResMut<UiState>,
-    active_sector: Res<ActiveSector>,
-    progression: Res<PlayerProgression>,
-    loadout: Res<PlayerLoadout>,
-    ammo: Res<AmmoStock>,
-    defense_state: Res<DefenseWaveState>,
-    player_q: Query<(&Position2D, &Health, &Shield), With<Player>>,
-    fleet_q: Query<(&FleetUnit, &Health, &Shield), Without<Player>>,
-    mut load_msgs: MessageWriter<LoadSaveDataMessage>,
-    mut reset_msgs: MessageWriter<ResetProgressMessage>,
-    mut toasts: MessageWriter<UiToastMessage>,
-    mut ui_sound: MessageWriter<UiSoundEvent>,
-) {
-    let cmds: Vec<SaveUiCommand> = commands_reader.read().cloned().collect();
-    if cmds.is_empty() {
-        return;
-    }
+type HubSaveQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static MiningHub,
+        &'static Position2D,
+        &'static Health,
+        &'static Shield,
+    ),
+    (Without<Player>, Without<FleetUnit>),
+>;
 
-    let snapshot = player_q.single().ok().map(|(pos, hp, sh)| {
-        let mut fleet_items: Vec<(usize, u64, SavedFleetUnit)> = fleet_q
+type TurretSaveQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static DefenseTurret,
+        &'static Position2D,
+        &'static Health,
+        &'static Shield,
+    ),
+    (
+        Without<Player>,
+        Without<FleetUnit>,
+        Without<MiningHub>,
+        Without<OutpostFactory>,
+    ),
+>;
+
+type FactorySaveQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static OutpostFactory,
+        &'static Position2D,
+        &'static Health,
+        &'static Shield,
+    ),
+    (
+        Without<Player>,
+        Without<FleetUnit>,
+        Without<MiningHub>,
+        Without<DefenseTurret>,
+    ),
+>;
+
+#[derive(SystemParam)]
+struct SaveSnapshotQueries<'w, 's> {
+    active_sector: Res<'w, ActiveSector>,
+    progression: Res<'w, PlayerProgression>,
+    loadout: Res<'w, PlayerLoadout>,
+    ammo: Res<'w, AmmoStock>,
+    defense_state: Res<'w, DefenseWaveState>,
+    sector_registry: Res<'w, SectorRegistry>,
+    raid_state: Res<'w, SectorRaidState>,
+    player_q: Query<'w, 's, (&'static Position2D, &'static Health, &'static Shield), With<Player>>,
+    fleet_q: Query<'w, 's, (&'static FleetUnit, &'static Health, &'static Shield), Without<Player>>,
+    hubs_q: HubSaveQuery<'w, 's>,
+    turrets_q: TurretSaveQuery<'w, 's>,
+    factories_q: FactorySaveQuery<'w, 's>,
+}
+
+impl SaveSnapshotQueries<'_, '_> {
+    fn capture(&self) -> Option<SaveData> {
+        let (pos, hp, sh) = self.player_q.single().ok()?;
+        let mut fleet_items: Vec<(usize, u64, SavedFleetUnit)> = self
+            .fleet_q
             .iter()
             .filter(|(_, fhp, _)| !is_destroyed(fhp.current))
             .map(|(u, fhp, fsh)| {
@@ -255,18 +300,47 @@ fn handle_save_ui_commands_system(
             .collect();
         fleet_items.sort_by_key(|(slot, id, _)| (*slot, *id));
         let fleet_units = fleet_items.into_iter().map(|(_, _, s)| s).collect();
-        extract_save_data(
-            &active_sector,
+        let sector_outposts = collect_sector_outposts_for_save(
+            self.active_sector.current,
+            &self.sector_registry,
+            self.hubs_q.iter(),
+            self.turrets_q.iter(),
+            self.factories_q.iter(),
+        );
+        let raid_states = self.raid_state.to_saved_raid_states();
+        Some(extract_save_data(
+            &self.active_sector,
             pos.0,
             hp,
             sh,
-            &progression,
-            &loadout,
-            &ammo,
+            &self.progression,
+            &self.loadout,
+            &self.ammo,
             fleet_units,
-            defense_state.highest_wave_cleared,
-        )
-    });
+            self.defense_state.highest_wave_cleared,
+            sector_outposts,
+            raid_states,
+        ))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_save_ui_commands_system(
+    mut commands_reader: MessageReader<SaveUiCommand>,
+    mut save_state: ResMut<SaveRuntimeState>,
+    mut ui_state: ResMut<UiState>,
+    snap_q: SaveSnapshotQueries,
+    mut load_msgs: MessageWriter<LoadSaveDataMessage>,
+    mut reset_msgs: MessageWriter<ResetProgressMessage>,
+    mut toasts: MessageWriter<UiToastMessage>,
+    mut ui_sound: MessageWriter<UiSoundEvent>,
+) {
+    let cmds: Vec<SaveUiCommand> = commands_reader.read().cloned().collect();
+    if cmds.is_empty() {
+        return;
+    }
+
+    let snapshot = snap_q.capture();
 
     for cmd in cmds {
         match cmd {
@@ -363,13 +437,7 @@ fn autosave_system(
     paused: Res<SimPaused>,
     ui_state: Res<UiState>,
     mut save_state: ResMut<SaveRuntimeState>,
-    active_sector: Res<ActiveSector>,
-    progression: Res<PlayerProgression>,
-    loadout: Res<PlayerLoadout>,
-    ammo: Res<AmmoStock>,
-    defense_state: Res<DefenseWaveState>,
-    player_q: Query<(&Position2D, &Health, &Shield), With<Player>>,
-    fleet_q: Query<(&FleetUnit, &Health, &Shield), Without<Player>>,
+    snap_q: SaveSnapshotQueries,
     mut sector_msgs: MessageReader<SectorChangedMessage>,
     mut hull_msgs: MessageReader<ShipHullChangedMessage>,
 ) {
@@ -380,7 +448,9 @@ fn autosave_system(
     if matches!(
         ui_state.active_modal,
         ActiveModal::Shop | ActiveModal::Hangar
-    ) && (progression.is_changed() || loadout.is_changed() || ammo.is_changed())
+    ) && (snap_q.progression.is_changed()
+        || snap_q.loadout.is_changed()
+        || snap_q.ammo.is_changed())
     {
         save_state.modal_had_changes = true;
     }
@@ -423,35 +493,7 @@ fn autosave_system(
     save_state.modal_had_changes = false;
     save_state.autosave_timer = 0.0;
 
-    if let Ok((pos, hp, sh)) = player_q.single() {
-        let mut fleet_items: Vec<(usize, u64, SavedFleetUnit)> = fleet_q
-            .iter()
-            .filter(|(_, fhp, _)| !is_destroyed(fhp.current))
-            .map(|(u, fhp, fsh)| {
-                (
-                    u.slot_index,
-                    u.id,
-                    SavedFleetUnit {
-                        kind: u.kind,
-                        hp: fhp.current.max(0.0),
-                        shield: fsh.current.max(0.0),
-                    },
-                )
-            })
-            .collect();
-        fleet_items.sort_by_key(|(slot, id, _)| (*slot, *id));
-        let fleet_units = fleet_items.into_iter().map(|(_, _, s)| s).collect();
-        let data = extract_save_data(
-            &active_sector,
-            pos.0,
-            hp,
-            sh,
-            &progression,
-            &loadout,
-            &ammo,
-            fleet_units,
-            defense_state.highest_wave_cleared,
-        );
+    if let Some(data) = snap_q.capture() {
         if let Err(err) = write_autosave(&data) {
             warn!("Auto-save failed: {err}");
         } else {

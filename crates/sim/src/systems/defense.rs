@@ -11,24 +11,27 @@ use domain::defense::{
     turret_sell_refund, turret_stats, wave_clear_reward,
 };
 use domain::fleet::calculate_escort_slot_position;
+use domain::industry::StructureKind;
 use domain::models::{Faction, LaserAmmoType, Position};
 use domain::movement::clamp_to_world_bounds;
 use domain::projectile::calculate_spread_angle;
 use domain::sector::SectorId;
 
 use crate::components::{
-    Alien, AlliedShieldTether, AmbientShip, BaseSafeZone, Combatant, DashState, DefenseTurret,
-    FireCooldown, FleetOrder, FleetUnit, Health, HomingRocket, JumpGate, LaserProjectile,
-    LastHitTime, LootPickup, Player, Position2D, ProximityMine, Shield, WarpCore,
+    Alien, AlliedShieldTether, AmbientShip, AsteroidNode, BaseSafeZone, Combatant, DashState,
+    DefenseTurret, FireCooldown, FleetOrder, FleetUnit, Health, HomingRocket, JumpGate,
+    LaserProjectile, LastHitTime, LootPickup, MiningBot, MiningHub, OutpostFactory, Player,
+    Position2D, ProximityMine, Shield, WarpCore,
 };
 use crate::messages::{
     DefenseCoreDestroyedMessage, DefenseWaveClearedMessage, DefenseWaveStartedMessage,
-    EmpBurstMessage, PlaceTurretMessage, RailgunFiredMessage, SectorChangedMessage,
-    SellTurretMessage, StartDefenseWaveEarlyMessage,
+    EmpBurstMessage, OutpostStructureDestroyedMessage, PlaceTurretMessage, RailgunFiredMessage,
+    SectorChangedMessage, SellTurretMessage, StartDefenseWaveEarlyMessage,
 };
 use crate::resources::{
     ActiveSector, AmmoStock, DefensePhase, DefenseWaveState, NextAlienId, PendingAlienRespawns,
-    PendingBonusBoxRespawns, PlayerLoadout, PlayerProgression, SimRng, SpatialIndex, WorldConfig,
+    PendingBonusBoxRespawns, PlayerLoadout, PlayerProgression, SectorRegistry, SimRng,
+    SpatialIndex, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -164,6 +167,7 @@ pub fn process_defense_commands_system(
 
         commands.spawn((
             DefenseTurret {
+                structure_id: 0,
                 kind: msg.kind,
                 aim_angle: 0.0,
                 pulse_timer: 0.0,
@@ -446,12 +450,24 @@ fn find_nearest_hostile(
 }
 
 /// Despawns destroyed [`DefenseTurret`] entities in `SimSet::Combat`.
+/// For persistent open-sector turrets (`structure_id > 0`), removes them from [`SectorRegistry`]
+/// and emits [`OutpostStructureDestroyedMessage`].
 pub fn defense_turret_destruction_system(
     mut commands: Commands,
-    turrets_q: Query<(Entity, &Health), With<DefenseTurret>>,
+    active_sector: Res<ActiveSector>,
+    mut registry: ResMut<SectorRegistry>,
+    mut destroyed_writer: MessageWriter<OutpostStructureDestroyedMessage>,
+    turrets_q: Query<(Entity, &DefenseTurret, &Position2D, &Health)>,
 ) {
-    for (entity, hp) in &turrets_q {
+    for (entity, turret, pos, hp) in &turrets_q {
         if is_destroyed(hp.current) {
+            if turret.structure_id > 0 {
+                registry.remove_structure(active_sector.current, turret.structure_id);
+                destroyed_writer.write(OutpostStructureDestroyedMessage {
+                    kind: StructureKind::Turret(turret.kind),
+                    position: pos.0,
+                });
+            }
             commands.entity(entity).despawn();
         }
     }
@@ -468,6 +484,7 @@ pub struct DefenseDirectorResources<'w> {
     progression: ResMut<'w, PlayerProgression>,
     ammo: ResMut<'w, AmmoStock>,
     defense_state: ResMut<'w, DefenseWaveState>,
+    sector_registry: Res<'w, SectorRegistry>,
 }
 
 #[derive(SystemParam)]
@@ -514,6 +531,10 @@ pub fn defense_wave_director_system(
             With<Alien>,
             With<WarpCore>,
             With<DefenseTurret>,
+            With<MiningHub>,
+            With<OutpostFactory>,
+            With<MiningBot>,
+            With<AsteroidNode>,
             With<LaserProjectile>,
             With<HomingRocket>,
             With<JumpGate>,
@@ -572,6 +593,7 @@ pub fn defense_wave_director_system(
             &mut res.config,
             &mut res.rng,
             &mut res.next_alien_id,
+            &res.sector_registry,
         );
 
         let respawn_pos = to_bevy_vec2(BASE_SAFE_ZONE.center());

@@ -21,8 +21,8 @@ use domain::status_effects::{
 };
 
 use crate::components::{
-    Alien, AlienWander, Combatant, FireCooldown, Health, LaserProjectile, Position2D, Shield,
-    SniperTelegraph, StatusEffects,
+    Alien, AlienWander, Combatant, FireCooldown, Health, LaserProjectile, Position2D, RaiderTarget,
+    Shield, SniperTelegraph, StatusEffects,
 };
 use crate::messages::AlienHitMessage;
 use crate::resources::{
@@ -117,6 +117,7 @@ pub fn alien_ai_system(
         &mut AlienWander,
         &StatusEffects,
         Option<&mut SniperTelegraph>,
+        Option<&RaiderTarget>,
     )>,
 ) {
     let dt = time.delta_secs();
@@ -139,6 +140,7 @@ pub fn alien_ai_system(
         mut wander,
         status,
         telegraph,
+        raider_target,
     ) in &mut alien_q
     {
         cooldown.0 = (cooldown.0 - dt).max(0.0);
@@ -168,9 +170,14 @@ pub fn alien_ai_system(
             .map(|(p, _)| p);
 
         let mut marching_to_core = false;
-        if nearest_target.is_none() && active_sector.current == SectorId::DefenseGate {
-            nearest_target = Some(to_bevy_vec2(WARP_CORE_POSITION));
-            marching_to_core = true;
+        if nearest_target.is_none() {
+            if active_sector.current == SectorId::DefenseGate {
+                nearest_target = Some(to_bevy_vec2(WARP_CORE_POSITION));
+                marching_to_core = true;
+            } else if let Some(raider) = raider_target {
+                nearest_target = Some(raider.0);
+                marching_to_core = true;
+            }
         }
 
         if let Some(target_pos_bevy) = nearest_target {

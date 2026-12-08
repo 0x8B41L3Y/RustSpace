@@ -23,6 +23,10 @@ use domain::defense::{TurretKind, turret_stats};
 use domain::economy::{can_afford, can_purchase_item, can_upgrade_item};
 use domain::equipment::can_equip_item;
 use domain::fleet::{FleetUnitKind, dismiss_credit_refund, fleet_unit_stats};
+use domain::industry::{
+    ForgeRecipe, MAX_MINING_HUB_TIER, ShipyardRecipe, StructureKind, mining_hub_upgrade_cost,
+    structure_sell_refund, structure_sell_refund_full, structure_stats,
+};
 use domain::models::{AmmoPackKind, InventoryItem, LaserAmmoType};
 use domain::progression::{
     MAX_SHIP_UPGRADE_TIER, ShipHullId, ShipUpgradeKind, ship_hull_def, ship_upgrade_cost,
@@ -32,11 +36,13 @@ use domain::settings::{BloomPreset, DisplaySettings, FpsLimit};
 use sim::{
     AmmoStock, DefenseCoreDestroyedMessage, DefenseWaveClearedMessage, DefenseWaveStartedMessage,
     DevCommandMessage, DismissFleetUnitMessage, FleetOrderCommand, FleetStance, FleetUnit, Health,
-    IssueFleetOrderMessage, PlayerInput, PlayerLoadout, PlayerProgression, PurchaseAmmoPackMessage,
-    PurchaseItemMessage, PurchaseReactorMessage, PurchaseShipHullMessage,
-    PurchaseSystemUpgradeMessage, RecruitFleetUnitMessage, SelectShipHullMessage,
+    IssueFleetOrderMessage, MiningHub, OutpostFactory, OutpostRaidStartedMessage,
+    OutpostStructureDestroyedMessage, OutpostStructurePlacedMessage, PlayerInput, PlayerLoadout,
+    PlayerProgression, PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage,
+    PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, RecruitFleetUnitMessage,
+    SelectShipHullMessage, SellOutpostStructureMessage, SetFactoryRecipeMessage,
     SetFleetStanceMessage, Shield, SimPaused, StartDefenseWaveEarlyMessage, ToggleEquipMessage,
-    UpgradeItemMessage,
+    UpgradeItemMessage, UpgradeMiningHubMessage,
 };
 
 use crate::AppSet;
@@ -104,6 +110,7 @@ pub struct UiState {
     pub settings_tab: SettingsTab,
     pub show_controls: bool,
     pub show_dev_bar: bool,
+    pub show_outpost_bar: bool,
     pub modal_dirty: bool,
 }
 
@@ -127,6 +134,13 @@ pub(super) enum UiAction {
     DismissFleetUnit(u64),
     SetFleetStance(FleetStance),
     ArmTurretPlacement(TurretKind),
+    ToggleOutpostBar,
+    ArmOutpostPlacement(StructureKind),
+    UpgradeSelectedHub,
+    SellSelectedHub,
+    SetSelectedForgeRecipe(ForgeRecipe),
+    SetSelectedShipyardRecipe(ShipyardRecipe),
+    SellSelectedFactory,
     StartDefenseWaveEarly,
     BuySystemUpgrade(ShipUpgradeKind),
     ToggleEquip(String),
@@ -192,8 +206,12 @@ impl Plugin for GameUiPlugin {
                     hud::update_hud_action_bar_system,
                     hud::update_fleet_stance_bar_system,
                     hud::update_defense_hud_system,
+                    hud::update_outpost_hud_system,
+                    hud::update_hub_inspector_system,
+                    hud::update_factory_inspector_and_raid_banner_system,
                     hud::update_jump_gate_prompt_system,
                     defense_wave_toasts_system,
+                    outpost_toasts_system,
                     minimap::update_minimap,
                     rebuild_modal_if_dirty,
                     handle_toast_messages_system,
@@ -315,6 +333,9 @@ struct UiActionMessages<'w> {
     set_fleet_stance: MessageWriter<'w, SetFleetStanceMessage>,
     issue_fleet_order: MessageWriter<'w, IssueFleetOrderMessage>,
     start_defense_wave: MessageWriter<'w, StartDefenseWaveEarlyMessage>,
+    upgrade_hub: MessageWriter<'w, UpgradeMiningHubMessage>,
+    sell_outpost: MessageWriter<'w, SellOutpostStructureMessage>,
+    set_factory_recipe: MessageWriter<'w, SetFactoryRecipeMessage>,
     toggle_equip: MessageWriter<'w, ToggleEquipMessage>,
     upgrade_item: MessageWriter<'w, UpgradeItemMessage>,
     dev_cmd: MessageWriter<'w, DevCommandMessage>,
@@ -323,7 +344,34 @@ struct UiActionMessages<'w> {
     ui_sound: MessageWriter<'w, UiSoundEvent>,
 }
 
-#[allow(clippy::too_many_arguments)]
+type HubClickQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static MiningHub, &'static Health),
+    (
+        Without<sim::Player>,
+        Without<FleetUnit>,
+        Without<OutpostFactory>,
+    ),
+>;
+
+type FactoryClickQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static OutpostFactory, &'static Health),
+    (Without<sim::Player>, Without<FleetUnit>, Without<MiningHub>),
+>;
+
+#[derive(SystemParam)]
+struct UiClickQueries<'w, 's> {
+    player: Query<'w, 's, &'static sim::Position2D, With<sim::Player>>,
+    fleet: Query<'w, 's, (&'static FleetUnit, &'static Health), Without<sim::Player>>,
+    hubs: HubClickQuery<'w, 's>,
+    factories: FactoryClickQuery<'w, 's>,
+    actions: Query<'w, 's, &'static UiAction>,
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn handle_ui_button_clicks(
     mut click: On<PointerClick>,
     mut commands: Commands,
@@ -338,18 +386,16 @@ fn handle_ui_button_clicks(
     loadout: Res<PlayerLoadout>,
     ammo: Res<AmmoStock>,
     mut msgs: UiActionMessages,
-    player_q: Query<&sim::Position2D, With<sim::Player>>,
-    fleet_q: Query<(&FleetUnit, &Health), Without<sim::Player>>,
-    action_q: Query<&UiAction>,
+    queries: UiClickQueries,
 ) {
-    let Ok(action) = action_q.get(click.entity) else {
+    let Ok(action) = queries.actions.get(click.entity) else {
         return;
     };
     click.propagate(false);
 
     let (flash_color, sound_event) = match action {
         UiAction::ToggleControlMode => {
-            let player_pos = player_q.single().ok().map(|p| p.0);
+            let player_pos = queries.player.single().ok().map(|p| p.0);
             toggle_control_mode(
                 &mut control_mode,
                 &mut live_cam,
@@ -555,7 +601,8 @@ fn handle_ui_button_clicks(
         }
         UiAction::RecruitFleetUnit(kind) => {
             let stats = fleet_unit_stats(*kind);
-            let used_cmd: u32 = fleet_q
+            let used_cmd: u32 = queries
+                .fleet
                 .iter()
                 .filter(|(_, hp)| !is_destroyed(hp.current))
                 .map(|(u, _)| fleet_unit_stats(u.kind).command_cost)
@@ -593,7 +640,8 @@ fn handle_ui_button_clicks(
             }
         }
         UiAction::DismissFleetUnit(unit_id) => {
-            if let Some((unit, _)) = fleet_q
+            if let Some((unit, _)) = queries
+                .fleet
                 .iter()
                 .find(|(u, hp)| u.id == *unit_id && !is_destroyed(hp.current))
             {
@@ -620,7 +668,8 @@ fn handle_ui_button_clicks(
             let order_kind = match *stance {
                 FleetStance::Escort => FleetOrderCommand::EscortFlagship,
                 FleetStance::Engage => {
-                    let target = player_q
+                    let target = queries
+                        .player
                         .single()
                         .ok()
                         .map_or(player_input.aim_world_pos, |p| p.0);
@@ -649,7 +698,7 @@ fn handle_ui_button_clicks(
                 (FLASH_RED, Some(UiSoundEvent::Error))
             } else {
                 if *control_mode != ControlMode::TacticalCommand {
-                    let player_pos = player_q.single().ok().map(|p| p.0);
+                    let player_pos = queries.player.single().ok().map(|p| p.0);
                     toggle_control_mode(
                         &mut control_mode,
                         &mut live_cam,
@@ -659,8 +708,139 @@ fn handle_ui_button_clicks(
                     );
                 }
                 fleet_selection.pending_turret = Some(*kind);
+                fleet_selection.pending_outpost_structure = None;
                 fleet_selection.attack_move_armed = false;
                 (FLASH_GREEN, Some(UiSoundEvent::Click))
+            }
+        }
+        UiAction::ToggleOutpostBar => {
+            ui_state.show_outpost_bar = !ui_state.show_outpost_bar;
+            (FLASH_AMBER, Some(UiSoundEvent::Click))
+        }
+        UiAction::ArmOutpostPlacement(kind) => {
+            let stats = structure_stats(*kind);
+            if progression.credits < stats.credit_cost
+                || progression.scrap < stats.scrap_cost
+                || progression.ore < stats.ore_cost
+            {
+                msgs.toasts.write(UiToastMessage {
+                    kind: ToastKind::Error,
+                    text: format!("Insufficient Resources for {}", stats.display_name),
+                });
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            } else {
+                if *control_mode != ControlMode::TacticalCommand {
+                    let player_pos = queries.player.single().ok().map(|p| p.0);
+                    toggle_control_mode(
+                        &mut control_mode,
+                        &mut live_cam,
+                        player_pos,
+                        &mut msgs.ui_sound,
+                        &mut msgs.toasts,
+                    );
+                }
+                fleet_selection.pending_outpost_structure = Some(*kind);
+                fleet_selection.pending_turret = None;
+                fleet_selection.attack_move_armed = false;
+                (FLASH_GREEN, Some(UiSoundEvent::Click))
+            }
+        }
+        UiAction::UpgradeSelectedHub => {
+            if let Some(hub_id) = fleet_selection.selected_hub_id
+                && let Some((hub, _)) = queries
+                    .hubs
+                    .iter()
+                    .find(|(h, hp)| h.structure_id == hub_id && !is_destroyed(hp.current))
+            {
+                if hub.tier >= MAX_MINING_HUB_TIER {
+                    msgs.toasts.write(UiToastMessage {
+                        kind: ToastKind::Warning,
+                        text: "Mining Hub is Already Max Tier".to_string(),
+                    });
+                    (FLASH_RED, Some(UiSoundEvent::Error))
+                } else if let Some(cost) = mining_hub_upgrade_cost(hub.tier + 1)
+                    && progression.credits >= cost.credits
+                    && progression.scrap >= cost.scrap
+                    && progression.ore >= cost.ore
+                {
+                    msgs.upgrade_hub.write(UpgradeMiningHubMessage {
+                        structure_id: hub_id,
+                    });
+                    msgs.toasts.write(UiToastMessage {
+                        kind: ToastKind::Success,
+                        text: format!("Mining Hub Upgraded to Tier {}!", hub.tier + 1),
+                    });
+                    (FLASH_AMBER, Some(UiSoundEvent::Success))
+                } else {
+                    msgs.toasts.write(UiToastMessage {
+                        kind: ToastKind::Error,
+                        text: "Insufficient Credits, Scrap, or Ore for Upgrade".to_string(),
+                    });
+                    (FLASH_RED, Some(UiSoundEvent::Error))
+                }
+            } else {
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            }
+        }
+        UiAction::SellSelectedHub => {
+            if let Some(hub_id) = fleet_selection.selected_hub_id.take() {
+                let (c_ref, s_ref) = structure_sell_refund(StructureKind::MiningHub);
+                msgs.sell_outpost.write(SellOutpostStructureMessage {
+                    structure_id: hub_id,
+                });
+                msgs.toasts.write(UiToastMessage {
+                    kind: ToastKind::Warning,
+                    text: format!("Mining Hub Dismantled (+{c_ref} C, +{s_ref} Scrap)"),
+                });
+                (FLASH_AMBER, Some(UiSoundEvent::Click))
+            } else {
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            }
+        }
+        UiAction::SetSelectedForgeRecipe(recipe) => {
+            if let Some(fac_id) = fleet_selection.selected_factory_id {
+                msgs.set_factory_recipe.write(SetFactoryRecipeMessage {
+                    structure_id: fac_id,
+                    forge_recipe: Some(*recipe),
+                    shipyard_recipe: None,
+                });
+                (FLASH_CYAN, Some(UiSoundEvent::Click))
+            } else {
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            }
+        }
+        UiAction::SetSelectedShipyardRecipe(recipe) => {
+            if let Some(fac_id) = fleet_selection.selected_factory_id {
+                msgs.set_factory_recipe.write(SetFactoryRecipeMessage {
+                    structure_id: fac_id,
+                    forge_recipe: None,
+                    shipyard_recipe: Some(*recipe),
+                });
+                (FLASH_GREEN, Some(UiSoundEvent::Click))
+            } else {
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            }
+        }
+        UiAction::SellSelectedFactory => {
+            if let Some(fac_id) = fleet_selection.selected_factory_id.take() {
+                let kind = queries
+                    .factories
+                    .iter()
+                    .find(|(f, _)| f.structure_id == fac_id)
+                    .map_or(StructureKind::MiningHub, |(f, _)| {
+                        StructureKind::Factory(f.kind)
+                    });
+                let (c_ref, s_ref, o_ref) = structure_sell_refund_full(kind);
+                msgs.sell_outpost.write(SellOutpostStructureMessage {
+                    structure_id: fac_id,
+                });
+                msgs.toasts.write(UiToastMessage {
+                    kind: ToastKind::Warning,
+                    text: format!("Factory Dismantled (+{c_ref} C, +{s_ref} Scrap, +{o_ref} Ore)"),
+                });
+                (FLASH_AMBER, Some(UiSoundEvent::Click))
+            } else {
+                (FLASH_RED, Some(UiSoundEvent::Error))
             }
         }
         UiAction::StartDefenseWaveEarly => {
@@ -874,6 +1054,7 @@ fn handle_ui_button_clicks(
                 DevCommandMessage::FullHeal => "Hull & Shields Restored",
                 DevCommandMessage::SpawnJuggernautNearPlayer => "Juggernaut Spawned",
                 DevCommandMessage::SpawnTestFleetWing => "Test Fleet Wing Deployed",
+                DevCommandMessage::GrantIndustryResources => "+2,000 Ore Granted",
             };
             msgs.toasts.write(UiToastMessage {
                 kind: ToastKind::Success,
@@ -1018,6 +1199,34 @@ fn defense_wave_toasts_system(
                 "WARP CORE BREACHED AT WAVE {} — EVACUATED TO FRONTIER BAY",
                 msg.wave_reached
             ),
+        });
+    }
+}
+
+fn outpost_toasts_system(
+    mut placed: MessageReader<OutpostStructurePlacedMessage>,
+    mut destroyed: MessageReader<OutpostStructureDestroyedMessage>,
+    mut raids: MessageReader<OutpostRaidStartedMessage>,
+    mut toasts: MessageWriter<UiToastMessage>,
+) {
+    for msg in placed.read() {
+        let stats = structure_stats(msg.kind);
+        toasts.write(UiToastMessage {
+            kind: ToastKind::Success,
+            text: format!("Deployed {}", stats.display_name),
+        });
+    }
+    for msg in destroyed.read() {
+        let stats = structure_stats(msg.kind);
+        toasts.write(UiToastMessage {
+            kind: ToastKind::Error,
+            text: format!("OUTPOST STRUCTURE DESTROYED: {}", stats.display_name),
+        });
+    }
+    for _ in raids.read() {
+        toasts.write(UiToastMessage {
+            kind: ToastKind::Error,
+            text: "WARNING: ALIEN RAID INCOMING ON OUTPOST!".to_string(),
         });
     }
 }

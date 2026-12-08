@@ -6,15 +6,17 @@ use domain::combat::is_destroyed;
 use domain::config::{PLAYER_SPAWN_POSITION, reactor_core_catalog};
 use domain::equipment::trim_loadout_for_hull;
 use domain::fleet::{calculate_escort_slot_position, fleet_unit_stats, hull_command_capacity};
+use domain::industry::{SavedSectorRaidState, SavedSectorState};
 use domain::movement::clamp_to_world_bounds;
 use domain::progression::ShipHullId;
 use domain::save::{SaveData, SavedFleetUnit};
 use domain::sector::{SectorId, sector_definition};
 
 use crate::components::{
-    AbilityCooldowns, Alien, AmbientShip, BaseSafeZone, Combatant, DashState, DefenseTurret,
-    FireCooldown, FleetOrder, FleetUnit, Health, HomingRocket, JumpGate, LaserProjectile,
-    LastHitTime, LootPickup, Player, Position2D, ProximityMine, Shield, WarpCore,
+    AbilityCooldowns, Alien, AmbientShip, AsteroidNode, BaseSafeZone, Combatant, DashState,
+    DefenseTurret, FireCooldown, FleetOrder, FleetUnit, Health, HomingRocket, JumpGate,
+    LaserProjectile, LastHitTime, LootPickup, MiningBot, MiningHub, OutpostFactory, Player,
+    Position2D, ProximityMine, Shield, WarpCore,
 };
 use crate::messages::{
     LoadSaveDataMessage, ResetProgressMessage, SectorChangedMessage, ShipHullChangedMessage,
@@ -22,11 +24,12 @@ use crate::messages::{
 use crate::resources::{
     ActiveSector, AmmoStock, DefenseWaveState, FleetCommandState, NextAlienId,
     PendingAlienRespawns, PendingBonusBoxRespawns, PlayerInput, PlayerLoadout, PlayerProgression,
-    SimRng, WorldConfig,
+    SectorRaidState, SectorRegistry, SimRng, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::fleet::spawn_fleet_unit;
+use super::industry::collect_sector_outposts_for_save;
 use super::sectors::populate_sector_entities;
 
 /// Captures a complete, serializable [`SaveData`] snapshot from live simulation resources and player state.
@@ -42,6 +45,8 @@ pub fn extract_save_data(
     ammo: &AmmoStock,
     fleet_units: Vec<SavedFleetUnit>,
     highest_defense_wave: u32,
+    sector_outposts: Vec<SavedSectorState>,
+    raid_states: Vec<SavedSectorRaidState>,
 ) -> SaveData {
     SaveData {
         sector: active_sector.current,
@@ -67,6 +72,9 @@ pub fn extract_save_data(
         ammo_rockets: ammo.rockets,
         fleet_units,
         highest_defense_wave,
+        ore: progression.ore,
+        sector_outposts,
+        raid_states,
     }
 }
 
@@ -98,11 +106,39 @@ pub fn extract_save_data_from_world(world: &mut World) -> Option<SaveData> {
         items.sort_by_key(|(slot, id, _)| (*slot, *id));
         items.into_iter().map(|(_, _, s)| s).collect()
     };
+    let live_hubs: Vec<(MiningHub, Position2D, Health, Shield)> = {
+        let mut q = world.query::<(&MiningHub, &Position2D, &Health, &Shield)>();
+        q.iter(world)
+            .map(|(h, p, hp, sh)| (*h, *p, *hp, *sh))
+            .collect()
+    };
+    let live_turrets: Vec<(DefenseTurret, Position2D, Health, Shield)> = {
+        let mut q = world.query::<(&DefenseTurret, &Position2D, &Health, &Shield)>();
+        q.iter(world)
+            .map(|(t, p, hp, sh)| (*t, *p, *hp, *sh))
+            .collect()
+    };
+    let live_factories: Vec<(OutpostFactory, Position2D, Health, Shield)> = {
+        let mut q = world.query::<(&OutpostFactory, &Position2D, &Health, &Shield)>();
+        q.iter(world)
+            .map(|(f, p, hp, sh)| (*f, *p, *hp, *sh))
+            .collect()
+    };
     let active_sector = world.resource::<ActiveSector>();
     let progression = world.resource::<PlayerProgression>();
     let loadout = world.resource::<PlayerLoadout>();
     let ammo = world.resource::<AmmoStock>();
     let defense_state = world.resource::<DefenseWaveState>();
+    let sector_registry = world.resource::<SectorRegistry>();
+    let raid_state = world.resource::<SectorRaidState>();
+    let sector_outposts = collect_sector_outposts_for_save(
+        active_sector.current,
+        sector_registry,
+        live_hubs.iter().map(|(h, p, hp, sh)| (h, p, hp, sh)),
+        live_turrets.iter().map(|(t, p, hp, sh)| (t, p, hp, sh)),
+        live_factories.iter().map(|(f, p, hp, sh)| (f, p, hp, sh)),
+    );
+    let raid_states = raid_state.to_saved_raid_states();
     Some(extract_save_data(
         active_sector,
         player_pos,
@@ -113,6 +149,8 @@ pub fn extract_save_data_from_world(world: &mut World) -> Option<SaveData> {
         ammo,
         fleet_units,
         defense_state.highest_wave_cleared,
+        sector_outposts,
+        raid_states,
     ))
 }
 
@@ -132,6 +170,8 @@ pub struct SectorWorldResources<'w> {
     next_alien_id: ResMut<'w, NextAlienId>,
     alien_respawns: ResMut<'w, PendingAlienRespawns>,
     box_respawns: ResMut<'w, PendingBonusBoxRespawns>,
+    sector_registry: ResMut<'w, SectorRegistry>,
+    raid_state: ResMut<'w, SectorRaidState>,
 }
 
 type PlayerRestoreQuery<'w, 's> = Query<
@@ -155,6 +195,10 @@ type SectorEntityFilter = Or<(
     With<Alien>,
     With<WarpCore>,
     With<DefenseTurret>,
+    With<MiningHub>,
+    With<OutpostFactory>,
+    With<MiningBot>,
+    With<AsteroidNode>,
     With<FleetUnit>,
     With<LaserProjectile>,
     With<HomingRocket>,
@@ -201,6 +245,8 @@ pub fn save_load_system(
         }
         sector_res.alien_respawns.timers.clear();
         sector_res.box_respawns.timers.clear();
+        *sector_res.sector_registry = SectorRegistry::default();
+        *sector_res.raid_state = SectorRaidState::default();
 
         let prev_sector = sector_res.active_sector.current;
         sector_res.active_sector.current = SectorId::FrontierBay;
@@ -211,6 +257,7 @@ pub fn save_load_system(
             &mut sector_res.config,
             &mut sector_res.rng,
             &mut sector_res.next_alien_id,
+            &sector_res.sector_registry,
         );
 
         let spawn_pos = to_bevy_vec2(PLAYER_SPAWN_POSITION);
@@ -263,6 +310,7 @@ pub fn save_load_system(
     progression.xp = data.xp;
     progression.credits = data.credits;
     progression.scrap = data.scrap;
+    progression.ore = data.ore;
     progression.aliens_defeated = data.aliens_defeated;
 
     // 2. Restore loadout, recalculate reactor bonus MW, trim defensively, recalculate stats
@@ -313,6 +361,12 @@ pub fn save_load_system(
     }
     sector_res.alien_respawns.timers.clear();
     sector_res.box_respawns.timers.clear();
+    sector_res
+        .sector_registry
+        .load_from_saved_states(data.sector_outposts);
+    sector_res
+        .raid_state
+        .load_from_saved_states(data.raid_states);
 
     let prev_sector = sector_res.active_sector.current;
     sector_res.active_sector.current = data.sector;
@@ -323,6 +377,7 @@ pub fn save_load_system(
         &mut sector_res.config,
         &mut sector_res.rng,
         &mut sector_res.next_alien_id,
+        &sector_res.sector_registry,
     );
 
     // 5. Place player at clamped position with clamped HP/Shield

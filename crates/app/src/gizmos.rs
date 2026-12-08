@@ -8,13 +8,18 @@ use domain::defense::{
     turret_stats,
 };
 use domain::fleet::{FleetUnitKind, rect_from_drag_points};
+use domain::industry::{
+    MINING_HUB_MAX_ASTEROID_DIST, MINING_HUB_TETHER_RADIUS, MINING_HUB_TURRET_PERIMETER_RADIUS,
+    StructureKind, can_place_outpost_structure, factory_stats, sector_asteroid_nodes,
+    sector_supports_outposts, structure_stats,
+};
 use domain::models::{AlienType, Position};
 use domain::sector::SectorId;
 use sim::{
-    ActiveSector, AimState, Alien, AlliedShieldTether, Combatant, DefenseTurret, FleetOrder,
-    FleetUnit, Health, JumpGate, LootPickup, Player, PlayerInput, PlayerProgression, Position2D,
-    ProximityMine, Shield, ShieldTether, SniperTelegraph, WarpCore, WorldConfig, from_bevy_vec2,
-    to_bevy_vec2,
+    ActiveSector, AimState, Alien, AlliedShieldTether, AsteroidNode, Combatant, DefenseTurret,
+    FleetOrder, FleetUnit, Health, JumpGate, LootPickup, MiningBot, MiningBotState, MiningHub,
+    OutpostFactory, Player, PlayerInput, PlayerProgression, Position2D, ProximityMine, Shield,
+    ShieldTether, SniperTelegraph, WarpCore, WorldConfig, from_bevy_vec2, to_bevy_vec2,
 };
 
 use crate::input::{ControlMode, FleetSelection};
@@ -96,8 +101,33 @@ pub fn draw_world_gizmos(
     core_q: Query<(&Position2D, &Health, &Shield), (With<WarpCore>, Without<Alien>)>,
     turret_q: Query<
         (&DefenseTurret, &Position2D, &Health, &Shield),
-        (Without<Alien>, Without<WarpCore>),
+        (
+            Without<Alien>,
+            Without<WarpCore>,
+            Without<MiningHub>,
+            Without<OutpostFactory>,
+        ),
     >,
+    hub_q: Query<
+        (&MiningHub, &Position2D, &Health, &Shield),
+        (
+            Without<Alien>,
+            Without<WarpCore>,
+            Without<DefenseTurret>,
+            Without<OutpostFactory>,
+        ),
+    >,
+    factory_q: Query<
+        (&OutpostFactory, &Position2D, &Health, &Shield),
+        (
+            Without<Alien>,
+            Without<WarpCore>,
+            Without<DefenseTurret>,
+            Without<MiningHub>,
+        ),
+    >,
+    bot_q: Query<(&MiningBot, &Position2D)>,
+    asteroid_q: Query<(&AsteroidNode, &Position2D)>,
     gate_q: Query<(&Position2D, &JumpGate)>,
     loot_q: Query<(&Position2D, &LootPickup)>,
     mine_q: Query<(&Position2D, &ProximityMine)>,
@@ -360,6 +390,207 @@ pub fn draw_world_gizmos(
                     stats.range,
                     Color::srgba(0.25, 2.4, 2.0, 0.22),
                 );
+            }
+        }
+    }
+
+    // Viewport-culled HP/shield bars & subtle tether rings for open-sector Mining Hubs
+    for (hub, pos, hp, sh) in &hub_q {
+        if visible.is_none_or(|aabb| aabb.contains(pos.0)) {
+            draw_status_bars(&mut gizmos, pos.0, 56.0, hp, sh);
+            let is_selected_hub = fleet_selection.selected_hub_id == Some(hub.structure_id);
+            gizmos.circle_2d(
+                Isometry2d::from_translation(pos.0),
+                hub.tether_radius,
+                if is_selected_hub {
+                    Color::srgba(2.8, 2.0, 0.40, 0.36)
+                } else {
+                    Color::srgba(2.2, 1.65, 0.35, 0.14)
+                },
+            );
+            if is_selected_hub {
+                gizmos.circle_2d(
+                    Isometry2d::from_translation(pos.0),
+                    52.0,
+                    Color::srgba(0.35, 3.0, 2.6, 0.92),
+                );
+            }
+        }
+    }
+
+    // Viewport-culled pulsing HDR amber-gold mining beams & spark arcs for active MiningBots
+    for (bot, pos) in &bot_q {
+        if bot.state != MiningBotState::Mining {
+            continue;
+        }
+        if visible.is_some_and(|aabb| !aabb.contains(pos.0) && !aabb.contains(bot.target_pos)) {
+            continue;
+        }
+        let beam_pulse = 0.70 + 0.30 * (t * 22.0 + pos.0.x * 0.05).sin().abs();
+        let dir = (bot.target_pos - pos.0).normalize_or(Vec2::X);
+        let muzzle = pos.0 + dir * 11.0;
+        let impact = bot.target_pos - dir * 18.0;
+        gizmos.line_2d(
+            muzzle,
+            impact,
+            Color::srgba(3.2 * beam_pulse, 2.1 * beam_pulse, 0.35, 0.92),
+        );
+        // Tiny glowing spark arcs at the asteroid contact point
+        let perp = Vec2::new(-dir.y, dir.x);
+        let spark_a = ((t * 18.0 + pos.0.y).sin()) * 9.0;
+        let spark_b = ((t * 23.0 + pos.0.x).cos()) * 8.0;
+        gizmos.line_2d(
+            impact,
+            impact - dir * 7.0 + perp * spark_a,
+            Color::srgba(3.6, 2.6, 0.65, 0.85),
+        );
+        gizmos.line_2d(
+            impact,
+            impact - dir * 6.0 - perp * spark_b,
+            Color::srgba(3.4, 2.2, 0.45, 0.78),
+        );
+    }
+
+    // Viewport-culled HP/shield bars, neon energy tethers & production progress bars for Outpost Factories
+    for (factory, pos, hp, sh) in &factory_q {
+        let in_view = visible.is_none_or(|aabb| aabb.contains(pos.0));
+        if let Some((_, hpos, _, _)) = hub_q
+            .iter()
+            .find(|(h, _, _, _)| h.structure_id == factory.parent_hub_id)
+            && (in_view || visible.is_none_or(|aabb| aabb.contains(hpos.0)))
+        {
+            let tether_pulse = 0.65 + 0.35 * (t * 4.0 + pos.0.x * 0.02).sin();
+            gizmos.line_2d(
+                hpos.0,
+                pos.0,
+                Color::srgba(0.35 * tether_pulse + 0.55, 2.2 * tether_pulse, 2.0, 0.42),
+            );
+        }
+
+        if in_view {
+            let fstats = factory_stats(factory.kind);
+            draw_status_bars(&mut gizmos, pos.0, fstats.hit_radius + 14.0, hp, sh);
+
+            let bar_w = 50.0;
+            let bar_y = pos.0.y - fstats.hit_radius - 6.0;
+            let prog = factory.cycle_progress.clamp(0.0, 1.0);
+            gizmos.line_2d(
+                Vec2::new(pos.0.x - bar_w * 0.5, bar_y),
+                Vec2::new(pos.0.x + bar_w * 0.5, bar_y),
+                Color::srgba(0.08, 0.12, 0.18, 0.85),
+            );
+            if prog > 0.0 {
+                gizmos.line_2d(
+                    Vec2::new(pos.0.x - bar_w * 0.5, bar_y),
+                    Vec2::new(pos.0.x - bar_w * 0.5 + bar_w * prog, bar_y),
+                    Color::srgb(0.30, 2.6, 3.0),
+                );
+            }
+
+            if fleet_selection.selected_factory_id == Some(factory.structure_id) {
+                gizmos.circle_2d(
+                    Isometry2d::from_translation(pos.0),
+                    fstats.hit_radius + 10.0,
+                    Color::srgba(0.35, 3.0, 2.6, 0.92),
+                );
+            }
+        }
+    }
+
+    // Open-sector Outpost placement ghost, range rings, and pulsing AsteroidNode highlights
+    if sector_supports_outposts(active_sector.current)
+        && let Some(kind) = fleet_selection.pending_outpost_structure
+    {
+        let cursor = player_input.aim_world_pos;
+        let existing_hubs: Vec<Position> = hub_q
+            .iter()
+            .map(|(_, p, _, _)| from_bevy_vec2(p.0))
+            .collect();
+        let existing_other: Vec<Position> = turret_q
+            .iter()
+            .map(|(_, p, _, _)| from_bevy_vec2(p.0))
+            .chain(factory_q.iter().map(|(_, p, _, _)| from_bevy_vec2(p.0)))
+            .collect();
+        let asteroids = sector_asteroid_nodes(active_sector.current);
+
+        let stats = structure_stats(kind);
+        let affordable = progression.credits >= stats.credit_cost
+            && progression.scrap >= stats.scrap_cost
+            && progression.ore >= stats.ore_cost;
+        let valid = affordable
+            && can_place_outpost_structure(
+                active_sector.current,
+                kind,
+                from_bevy_vec2(cursor),
+                &existing_hubs,
+                &existing_other,
+                &asteroids,
+            )
+            .is_ok();
+
+        let (ghost_color, range_color) = if valid {
+            (
+                Color::srgba(0.25, 3.0, 1.35, 0.85),
+                Color::srgba(0.25, 2.6, 1.45, 0.32),
+            )
+        } else {
+            (
+                Color::srgba(3.0, 0.30, 0.30, 0.85),
+                Color::srgba(2.8, 0.25, 0.25, 0.32),
+            )
+        };
+
+        gizmos.circle_2d(
+            Isometry2d::from_translation(cursor),
+            stats.hit_radius,
+            ghost_color,
+        );
+        if stats.range > 0.0 {
+            gizmos.circle_2d(
+                Isometry2d::from_translation(cursor),
+                stats.range,
+                range_color,
+            );
+        }
+
+        match kind {
+            StructureKind::MiningHub => {
+                let ring_pulse = 1.0 + 0.12 * (t * 5.0).sin();
+                for (node, apos) in &asteroid_q {
+                    let dist = cursor.distance(apos.0);
+                    if dist <= MINING_HUB_MAX_ASTEROID_DIST {
+                        gizmos.circle_2d(
+                            Isometry2d::from_translation(apos.0),
+                            (node.radius + 12.0) * ring_pulse,
+                            Color::srgba(3.0, 2.0, 0.35, 0.88),
+                        );
+                        gizmos.line_2d(cursor, apos.0, Color::srgba(2.8, 1.85, 0.35, 0.45));
+                    } else if visible.is_none_or(|aabb| aabb.contains(apos.0)) {
+                        gizmos.circle_2d(
+                            Isometry2d::from_translation(apos.0),
+                            node.radius + 8.0,
+                            Color::srgba(2.2, 1.5, 0.30, 0.25),
+                        );
+                    }
+                }
+            }
+            StructureKind::Turret(_) => {
+                for (_, hpos, _, _) in &hub_q {
+                    gizmos.circle_2d(
+                        Isometry2d::from_translation(hpos.0),
+                        MINING_HUB_TURRET_PERIMETER_RADIUS,
+                        Color::srgba(0.35, 2.0, 2.4, 0.28),
+                    );
+                }
+            }
+            StructureKind::Factory(_) => {
+                for (_, hpos, _, _) in &hub_q {
+                    gizmos.circle_2d(
+                        Isometry2d::from_translation(hpos.0),
+                        MINING_HUB_TETHER_RADIUS,
+                        Color::srgba(0.45, 2.4, 2.0, 0.30),
+                    );
+                }
             }
         }
     }

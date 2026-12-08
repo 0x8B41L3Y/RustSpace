@@ -13,30 +13,38 @@ use domain::Vec2d;
 
 pub use components::{
     AbilityCooldowns, AimState, Alien, AlienWander, AlliedShieldTether, AmbientShip,
-    AmbientShipKind, BaseSafeZone, CarrierSpawner, Combatant, DashState, DefenseTurret,
-    FireCooldown, FleetOrder, FleetStance, FleetUnit, Health, HomingRocket, JumpGate,
-    LaserProjectile, LastHitTime, LootPickup, MineLayerCooldown, MiteOwner, Player, Position2D,
-    ProximityMine, Shield, ShieldTether, SniperTelegraph, StatusEffects, WarpCore,
+    AmbientShipKind, AsteroidNode, BaseSafeZone, CarrierSpawner, Combatant, DashState,
+    DefenseTurret, FireCooldown, FleetOrder, FleetStance, FleetUnit, Health, HomingRocket,
+    JumpGate, LaserProjectile, LastHitTime, LootPickup, MineLayerCooldown, MiningBot,
+    MiningBotState, MiningHub, MiteOwner, OutpostFactory, Player, Position2D, ProximityMine,
+    RaiderTarget, Shield, ShieldTether, SniperTelegraph, StatusEffects, WarpCore,
 };
 pub use messages::{
     AlienDestroyedMessage, AlienHitMessage, ChainLightningMessage, DefenseCoreDestroyedMessage,
     DefenseWaveClearedMessage, DefenseWaveStartedMessage, DevCommandMessage,
-    DismissFleetUnitMessage, EmpBurstMessage, FleetOrderCommand, FleetOrderIssuedMessage,
-    FleetUnitDestroyedMessage, IssueFleetOrderMessage, LoadSaveDataMessage, LootCollectedMessage,
-    MineDetonatedMessage, MiteSpawnedMessage, MortarExplodedMessage, PlaceTurretMessage,
-    PlayerDashMessage, PlayerDestroyedMessage, PlayerHitMessage, PlayerShotMessage,
-    PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage, PurchaseShipHullMessage,
-    PurchaseSystemUpgradeMessage, RailgunFiredMessage, RecruitFleetUnitMessage,
-    ResetProgressMessage, RocketExplodedMessage, SectorChangedMessage, SelectShipHullMessage,
-    SellTurretMessage, SetFleetStanceMessage, ShieldDrainMessage, ShipHullChangedMessage,
+    DismissFleetUnitMessage, EmpBurstMessage, FactoryCycleCompletedMessage, FleetOrderCommand,
+    FleetOrderIssuedMessage, FleetUnitDestroyedMessage, IssueFleetOrderMessage,
+    LoadSaveDataMessage, LootCollectedMessage, MineDetonatedMessage, MiteSpawnedMessage,
+    MortarExplodedMessage, OreDepositedMessage, OutpostRaidStartedMessage,
+    OutpostStructureDestroyedMessage, OutpostStructurePlacedMessage, PlaceOutpostStructureMessage,
+    PlaceTurretMessage, PlayerDashMessage, PlayerDestroyedMessage, PlayerHitMessage,
+    PlayerShotMessage, PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage,
+    PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, RailgunFiredMessage,
+    RecruitFleetUnitMessage, ResetProgressMessage, RocketExplodedMessage, SectorChangedMessage,
+    SelectShipHullMessage, SellOutpostStructureMessage, SellTurretMessage, SetFactoryRecipeMessage,
+    SetFleetStanceMessage, ShieldDrainMessage, ShipHullChangedMessage,
     StartDefenseWaveEarlyMessage, ThornsArcMessage, ToggleEquipMessage, UpgradeItemMessage,
+    UpgradeMiningHubMessage,
 };
 pub use resources::{
     ActiveSector, AmmoStock, DefensePhase, DefenseWaveState, FleetCommandState, NextAlienId,
-    PendingAlienRespawns, PendingBonusBoxRespawns, PlayerInput, PlayerLoadout, PlayerProgression,
-    SimPaused, SimRng, SimTickCounter, SpatialIndex, WorldConfig,
+    PendingAlienRespawns, PendingBonusBoxRespawns, PersistentSectorData, PlayerInput,
+    PlayerLoadout, PlayerProgression, SectorRaidEntry, SectorRaidState, SectorRegistry, SimPaused,
+    SimRng, SimTickCounter, SpatialIndex, WorldConfig,
 };
-pub use systems::{SimSet, extract_save_data, extract_save_data_from_world};
+pub use systems::{
+    SimSet, collect_sector_outposts_for_save, extract_save_data, extract_save_data_from_world,
+};
 
 /// Fixed simulation timestep rate (60 Hz).
 pub const SIM_FIXED_HZ: f64 = 60.0;
@@ -62,6 +70,8 @@ impl Plugin for SimPlugin {
             .init_resource::<SpatialIndex>()
             .init_resource::<FleetCommandState>()
             .init_resource::<DefenseWaveState>()
+            .init_resource::<SectorRegistry>()
+            .init_resource::<SectorRaidState>()
             // Register reflected types for Bevy Remote Protocol (BRP) inspection
             .register_type::<Player>()
             .register_type::<Combatant>()
@@ -83,6 +93,13 @@ impl Plugin for SimPlugin {
             .register_type::<WarpCore>()
             .register_type::<DefenseTurret>()
             .register_type::<DefenseWaveState>()
+            .register_type::<AsteroidNode>()
+            .register_type::<MiningHub>()
+            .register_type::<MiningBot>()
+            .register_type::<OutpostFactory>()
+            .register_type::<RaiderTarget>()
+            .register_type::<SectorRegistry>()
+            .register_type::<SectorRaidState>()
             .register_type::<Position2D>()
             .register_type::<AimState>()
             .register_type::<Health>()
@@ -150,6 +167,15 @@ impl Plugin for SimPlugin {
             .add_message::<DefenseWaveStartedMessage>()
             .add_message::<DefenseWaveClearedMessage>()
             .add_message::<DefenseCoreDestroyedMessage>()
+            .add_message::<PlaceOutpostStructureMessage>()
+            .add_message::<SellOutpostStructureMessage>()
+            .add_message::<OutpostStructurePlacedMessage>()
+            .add_message::<OutpostStructureDestroyedMessage>()
+            .add_message::<UpgradeMiningHubMessage>()
+            .add_message::<OreDepositedMessage>()
+            .add_message::<SetFactoryRecipeMessage>()
+            .add_message::<FactoryCycleCompletedMessage>()
+            .add_message::<OutpostRaidStartedMessage>()
             // Explicit deterministic system set chain in FixedUpdate
             .configure_sets(
                 FixedUpdate,
@@ -173,6 +199,7 @@ impl Plugin for SimPlugin {
                     systems::process_economy_and_loadout_system,
                     systems::process_fleet_commands_system,
                     systems::process_defense_commands_system,
+                    systems::process_outpost_commands_system,
                     systems::save_load_system,
                 )
                     .chain(),
@@ -180,7 +207,11 @@ impl Plugin for SimPlugin {
             .add_systems(
                 FixedUpdate,
                 (
-                    systems::increment_sim_tick
+                    (
+                        systems::increment_sim_tick,
+                        systems::tick_sector_registry_clock_system,
+                    )
+                        .chain()
                         .run_if(systems::sim_is_playing)
                         .in_set(SimSet::Input),
                     (
@@ -215,6 +246,10 @@ impl Plugin for SimPlugin {
                         systems::hive_carrier_spawn_system,
                         systems::sapper_mine_system,
                         systems::fleet_ai_system,
+                        systems::mining_hub_and_bots_system,
+                        systems::outpost_factory_production_system,
+                        systems::background_sector_production_system,
+                        systems::sector_base_raid_system,
                         systems::defense_wave_director_system,
                         systems::ambient_ships_system,
                     )
@@ -225,6 +260,8 @@ impl Plugin for SimPlugin {
                         systems::alien_destruction_system,
                         systems::fleet_destruction_system,
                         systems::defense_turret_destruction_system,
+                        systems::outpost_destruction_system,
+                        systems::mining_bot_destruction_system,
                         systems::player_death_and_respawn_system,
                     )
                         .chain()

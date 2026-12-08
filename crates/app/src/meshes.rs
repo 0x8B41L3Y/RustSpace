@@ -529,3 +529,201 @@ pub fn build_turret_shield_dome_mesh() -> Mesh {
     let indices = [0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5, 0, 5, 6, 0, 6, 1];
     build_2d_mesh(&vertices, &indices)
 }
+
+/// Unit-radius faceted irregular 9-sided polygon for harvestable `AsteroidNode` entities
+/// (scaled per node via `Transform::scale`).
+#[must_use]
+pub fn build_asteroid_node_mesh() -> Mesh {
+    let profile: [(f32, f32); 9] = [
+        (0.00, 1.02),
+        (0.68, 0.84),
+        (1.38, 1.06),
+        (2.08, 0.80),
+        (2.76, 0.98),
+        (3.48, 0.86),
+        (4.18, 1.05),
+        (4.88, 0.78),
+        (5.58, 0.94),
+    ];
+    let mut vertices = Vec::with_capacity(profile.len() + 1);
+    vertices.push([0.0, 0.0, 0.0]);
+    for (angle, scale) in profile {
+        vertices.push([angle.cos() * scale, angle.sin() * scale, 0.0]);
+    }
+    let count = profile.len() as u32;
+    let mut indices = Vec::with_capacity(profile.len() * 3);
+    for i in 0..count {
+        indices.push(0);
+        indices.push(1 + i);
+        indices.push(1 + ((i + 1) % count));
+    }
+    build_2d_mesh(&vertices, &indices)
+}
+
+/// Unit-radius faceted mineral vein core placed inside harvestable `AsteroidNode` entities.
+#[must_use]
+pub fn build_asteroid_core_mesh() -> Mesh {
+    let profile: [(f32, f32); 6] = [
+        (0.20, 0.44),
+        (1.25, 0.30),
+        (2.30, 0.46),
+        (3.35, 0.32),
+        (4.40, 0.45),
+        (5.45, 0.31),
+    ];
+    let mut vertices = Vec::with_capacity(profile.len() + 1);
+    vertices.push([0.0, 0.0, 0.0]);
+    for (angle, scale) in profile {
+        vertices.push([angle.cos() * scale, angle.sin() * scale, 0.0]);
+    }
+    let count = profile.len() as u32;
+    let mut indices = Vec::with_capacity(profile.len() * 3);
+    for i in 0..count {
+        indices.push(0);
+        indices.push(1 + i);
+        indices.push(1 + ((i + 1) % count));
+    }
+    build_2d_mesh(&vertices, &indices)
+}
+
+/// Heavy octagonal industrial station (~42px radius) with 4 cardinal docking pads for `MiningHub`.
+#[must_use]
+pub fn build_mining_hub_mesh() -> Mesh {
+    let r = 34.0_f32;
+    let mut vertices: Vec<[f32; 3]> = Vec::with_capacity(25);
+    vertices.push([0.0, 0.0, 0.0]);
+    for i in 0..8 {
+        let a = (i as f32) * std::f32::consts::FRAC_PI_4 + std::f32::consts::FRAC_PI_8;
+        vertices.push([a.cos() * r, a.sin() * r, 0.0]);
+    }
+
+    let mut indices: Vec<u32> = Vec::with_capacity(48);
+    for i in 0..8u32 {
+        indices.push(0);
+        indices.push(1 + i);
+        indices.push(1 + ((i + 1) % 8));
+    }
+
+    // 4 heavy cardinal docking pads extending to 44px
+    let pads: [[f32; 4]; 4] = [
+        [28.0, 44.0, -9.0, 9.0],
+        [-44.0, -28.0, -9.0, 9.0],
+        [-9.0, 9.0, 28.0, 44.0],
+        [-9.0, 9.0, -44.0, -28.0],
+    ];
+    for [x0, x1, y0, y1] in pads {
+        let base = vertices.len() as u32;
+        vertices.push([x0, y0, 0.0]);
+        vertices.push([x1, y0, 0.0]);
+        vertices.push([x1, y1, 0.0]);
+        vertices.push([x0, y1, 0.0]);
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+
+    build_2d_mesh(&vertices, &indices)
+}
+
+/// Compact industrial golden-cyan utility drone with twin forward mining prongs (~12px) for `MiningBot`.
+#[must_use]
+pub fn build_mining_bot_mesh() -> Mesh {
+    let vertices = [
+        [13.0, 5.5, 0.0],  // 0: upper mining prong tip
+        [4.0, 7.0, 0.0],   // 1: upper chassis shoulder
+        [4.0, 2.5, 0.0],   // 2: upper inner jaw
+        [13.0, -5.5, 0.0], // 3: lower mining prong tip
+        [4.0, -2.5, 0.0],  // 4: lower inner jaw
+        [4.0, -7.0, 0.0],  // 5: lower chassis shoulder
+        [-9.0, 5.0, 0.0],  // 6: upper stern
+        [-11.0, 0.0, 0.0], // 7: rear thruster hub
+        [-9.0, -5.0, 0.0], // 8: lower stern
+        [-1.0, 0.0, 0.0],  // 9: center core
+    ];
+    let indices = [
+        0, 1, 2, // upper prong
+        3, 4, 5, // lower prong
+        9, 1, 6, // upper body
+        9, 6, 7, // upper stern
+        9, 7, 8, // lower stern
+        9, 8, 5, // lower body
+        9, 2, 1, // upper front hull
+        9, 5, 4, // lower front hull
+        9, 4, 2, // front bridge
+    ];
+    build_2d_mesh(&vertices, &indices)
+}
+
+/// Twin glowing furnace-orange hexagonal chambers (~32px) for `FactoryKind::ScrapSmelter`.
+#[must_use]
+pub fn build_scrap_smelter_mesh() -> Mesh {
+    let mut vertices: Vec<[f32; 3]> = Vec::with_capacity(20);
+    let mut indices: Vec<u32> = Vec::with_capacity(48);
+
+    // Twin hexagonal chambers at (-14, 0) and (+14, 0)
+    for cx in [-14.0_f32, 14.0_f32] {
+        let base = vertices.len() as u32;
+        vertices.push([cx, 0.0, 0.0]);
+        for i in 0..6 {
+            let a = (i as f32) * std::f32::consts::FRAC_PI_3;
+            vertices.push([cx + a.cos() * 17.0, a.sin() * 17.0, 0.0]);
+        }
+        for i in 0..6u32 {
+            indices.push(base);
+            indices.push(base + 1 + i);
+            indices.push(base + 1 + ((i + 1) % 6));
+        }
+    }
+
+    // Central connecting manifold bar
+    let bar = vertices.len() as u32;
+    vertices.extend_from_slice(&[
+        [-14.0, -7.0, 0.0],
+        [14.0, -7.0, 0.0],
+        [14.0, 7.0, 0.0],
+        [-14.0, 7.0, 0.0],
+    ]);
+    indices.extend_from_slice(&[bar, bar + 1, bar + 2, bar, bar + 2, bar + 3]);
+
+    build_2d_mesh(&vertices, &indices)
+}
+
+/// Angular cobalt-cyan ordnance factory (~32px) for `FactoryKind::MunitionsForge`.
+#[must_use]
+pub fn build_munitions_forge_mesh() -> Mesh {
+    let vertices = [
+        [0.0, 0.0, 0.0],     // 0: center
+        [32.0, 0.0, 0.0],    // 1: right ordnance bay
+        [18.0, 24.0, 0.0],   // 2: top-right shoulder
+        [-18.0, 24.0, 0.0],  // 3: top-left shoulder
+        [-32.0, 0.0, 0.0],   // 4: left ordnance bay
+        [-18.0, -24.0, 0.0], // 5: bottom-left shoulder
+        [18.0, -24.0, 0.0],  // 6: bottom-right shoulder
+    ];
+    let indices = [0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5, 0, 5, 6, 0, 6, 1];
+    build_2d_mesh(&vertices, &indices)
+}
+
+/// Wide open U-shaped drydock gantry (~38px) for `FactoryKind::FleetShipyard`.
+#[must_use]
+pub fn build_fleet_shipyard_mesh() -> Mesh {
+    let vertices = [
+        // Rear spine (-36..-18, -32..32)
+        [-36.0, -32.0, 0.0], // 0
+        [-18.0, -32.0, 0.0], // 1
+        [-18.0, 32.0, 0.0],  // 2
+        [-36.0, 32.0, 0.0],  // 3
+        // Upper drydock arm (-18..36, 16..32)
+        [-18.0, 16.0, 0.0], // 4
+        [36.0, 16.0, 0.0],  // 5
+        [36.0, 32.0, 0.0],  // 6
+        // Lower drydock arm (-18..36, -32..-16)
+        [36.0, -32.0, 0.0],  // 7
+        [36.0, -16.0, 0.0],  // 8
+        [-18.0, -16.0, 0.0], // 9
+    ];
+    let indices = [
+        0, 1, 2, 0, 2, 3, // spine
+        4, 5, 6, 4, 6, 2, // upper arm
+        1, 7, 8, 1, 8, 9, // lower arm
+    ];
+    build_2d_mesh(&vertices, &indices)
+}
