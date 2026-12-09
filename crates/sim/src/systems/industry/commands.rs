@@ -304,7 +304,7 @@ fn handle_sell_structures(
 fn handle_set_factory_recipes(
     sector: SectorId,
     sold_ids: &[u64],
-    registry: &mut SectorRegistry,
+    registry: &mut ResMut<'_, SectorRegistry>,
     recipe_msgs: &mut MessageReader<SetFactoryRecipeMessage>,
     q: &mut OutpostCommandQueries,
 ) {

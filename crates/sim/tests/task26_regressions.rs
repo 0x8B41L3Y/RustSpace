@@ -22,12 +22,13 @@ use domain::progression::ShipHullId;
 use domain::save::SavedFleetUnit;
 use domain::sector::SectorId;
 use sim::{
-    ActiveSector, Alien, CancelSectorSweepMessage, CombatDamageTimer, DeployFromReserveMessage,
-    DispatchCrossSectorTransitMessage, EmpireAlertMessage, EmpireReserveState,
-    FleetTransitRegistry, FleetUnit, Health, LaunchSectorSweepMessage, MiningBot, MiningHub,
-    OutpostFactory, PlaceOutpostStructureMessage, Player, PlayerProgression,
-    PurchaseShipHullMessage, RecruitFleetUnitMessage, RepairOutpostAllMessage, SectorRegistry,
-    SellOutpostStructureMessage, SetFactoryPausedMessage, SetShipyardOutputModeMessage, Shield,
+    ActiveSector, Alien, AmmoStock, CancelSectorSweepMessage, CombatDamageTimer,
+    DeployFromReserveMessage, DispatchCrossSectorTransitMessage, EmpireAlertMessage,
+    EmpireReserveState, FleetCommandState, FleetTransitRegistry, FleetUnit, Health,
+    LaunchSectorSweepMessage, MiningBot, MiningHub, OutpostFactory, PlaceOutpostStructureMessage,
+    Player, PlayerLoadout, PlayerProgression, PurchaseShipHullMessage, RecruitFleetUnitMessage,
+    RepairOutpostAllMessage, SectorRegistry, SellOutpostStructureMessage, SetFactoryPausedMessage,
+    SetShipyardOutputModeMessage, Shield, SimPaused, SimUpdateSet,
 };
 
 #[test]
@@ -771,4 +772,71 @@ fn recruit_enforces_global_supply_cap_while_ignoring_garrison_and_sweep_for_flag
             "RecruitFleetUnitMessage must enforce global_supply_cap even when FlagshipWing CMD has room"
         );
     }
+}
+
+#[derive(Resource, Default, Debug, PartialEq, Eq)]
+struct ModalWatchedChangeCounts {
+    progression: u32,
+    loadout: u32,
+    ammo: u32,
+    fleet_state: u32,
+    sector_registry: u32,
+    transit_registry: u32,
+    reserve_state: u32,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_modal_watched_changes(
+    mut counts: ResMut<ModalWatchedChangeCounts>,
+    progression: Res<PlayerProgression>,
+    loadout: Res<PlayerLoadout>,
+    ammo: Res<AmmoStock>,
+    fleet_state: Res<FleetCommandState>,
+    sector_registry: Res<SectorRegistry>,
+    transit_registry: Res<FleetTransitRegistry>,
+    reserve_state: Res<EmpireReserveState>,
+) {
+    if progression.is_changed() {
+        counts.progression += 1;
+    }
+    if loadout.is_changed() {
+        counts.loadout += 1;
+    }
+    if ammo.is_changed() {
+        counts.ammo += 1;
+    }
+    if fleet_state.is_changed() {
+        counts.fleet_state += 1;
+    }
+    if sector_registry.is_changed() {
+        counts.sector_registry += 1;
+    }
+    if transit_registry.is_changed() {
+        counts.transit_registry += 1;
+    }
+    if reserve_state.is_changed() {
+        counts.reserve_state += 1;
+    }
+}
+
+#[test]
+fn idle_paused_update_does_not_mark_modal_watched_resources_changed() {
+    let mut app = build_headless_sim_app(0x2700_1D1E);
+    app.init_resource::<ModalWatchedChangeCounts>()
+        .add_systems(Update, record_modal_watched_changes.after(SimUpdateSet));
+
+    app.world_mut().resource_mut::<SimPaused>().0 = true;
+    step_ticks(&mut app, 2);
+
+    *app.world_mut().resource_mut::<ModalWatchedChangeCounts>() =
+        ModalWatchedChangeCounts::default();
+
+    step_ticks(&mut app, 5);
+
+    let counts = app.world().resource::<ModalWatchedChangeCounts>();
+    assert_eq!(
+        *counts,
+        ModalWatchedChangeCounts::default(),
+        "Idle paused Update frames must not mark modal-watched resources changed: {counts:?}"
+    );
 }

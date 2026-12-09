@@ -201,7 +201,7 @@ pub fn process_fleet_commands_system(
 
 fn apply_stance_changes(
     stance_msgs: &mut MessageReader<SetFleetStanceMessage>,
-    fleet_state: &mut FleetCommandState,
+    fleet_state: &mut ResMut<'_, FleetCommandState>,
     fleet_q: &mut FleetCommandQuery,
 ) {
     let mut latest_stance: Option<FleetStance> = None;
@@ -221,7 +221,7 @@ fn apply_stance_changes(
 fn process_dismissals(
     commands: &mut Commands,
     dismiss_msgs: &mut MessageReader<DismissFleetUnitMessage>,
-    progression: &mut PlayerProgression,
+    progression: &mut ResMut<'_, PlayerProgression>,
     fleet_q: &FleetCommandQuery,
 ) -> Vec<u64> {
     let mut removed_ids: Vec<u64> = Vec::new();
@@ -324,8 +324,8 @@ fn process_dispatch_transit(
     commands: &mut Commands,
     dispatch_msgs: &mut MessageReader<DispatchCrossSectorTransitMessage>,
     active_sector: domain::sector::SectorId,
-    sector_registry: &mut SectorRegistry,
-    transit_registry: &mut FleetTransitRegistry,
+    sector_registry: &mut ResMut<'_, SectorRegistry>,
+    transit_registry: &mut ResMut<'_, FleetTransitRegistry>,
     removed_ids: &mut Vec<u64>,
     fleet_q: &FleetCommandQuery,
 ) {

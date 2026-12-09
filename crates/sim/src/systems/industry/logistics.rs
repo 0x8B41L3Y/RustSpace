@@ -196,7 +196,7 @@ pub(super) fn handle_recall_to_reserve(
 }
 
 pub(super) fn handle_factory_toggles(
-    registry: &mut SectorRegistry,
+    registry: &mut ResMut<'_, SectorRegistry>,
     set_paused: &mut MessageReader<SetFactoryPausedMessage>,
     set_output_mode: &mut MessageReader<SetShipyardOutputModeMessage>,
     q: &mut OutpostCommandQueries,
