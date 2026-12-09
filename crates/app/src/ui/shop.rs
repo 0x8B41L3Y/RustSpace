@@ -1,9 +1,7 @@
 //! Station Shop modal UI: equipment catalog, reactor cores, and repeatable ammo packs.
 
-use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::FontSize;
-use bevy::ui_widgets::Button as UiButton;
 use domain::config::{ammo_pack_catalog, item_catalog, reactor_core_catalog};
 use domain::economy::format_credits_short;
 use domain::fleet::{ALL_FLEET_UNIT_KINDS, dismiss_credit_refund, fleet_unit_stats};
@@ -14,13 +12,12 @@ use domain::progression::{
 };
 use sim::{AmmoStock, PlayerLoadout, PlayerProgression};
 
-use super::theme::{
-    BACKDROP_BG, CARD_BG, CYAN_BORDER, CYAN_BRIGHT, DIM_BORDER, MODAL_BG, UiButtonStyle,
-    active_glow_shadow, modal_shadow,
+use super::theme::{CARD_BG, CYAN_BORDER, DIM_BORDER, UiButtonStyle};
+use super::widgets::{
+    ModalShellConfig, spawn_card, spawn_label, spawn_modal_shell, spawn_small_button,
+    spawn_styled_button_with, spawn_tab_pill,
 };
-use super::{
-    FleetRosterEntry, ModalRoot, ShopTab, UiAction, format_item_stat_line, spawn_small_button,
-};
+use super::{FleetRosterEntry, ShopTab, UiAction, fleet_roster_used_cmd, format_item_stat_line};
 
 pub(super) fn spawn_shop_modal(
     commands: &mut Commands,
@@ -30,177 +27,52 @@ pub(super) fn spawn_shop_modal(
     ammo: &AmmoStock,
     fleet_roster: &[FleetRosterEntry],
 ) {
-    commands
-        .spawn((
-            ModalRoot,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(0.0),
-                right: Val::Px(0.0),
-                top: Val::Px(0.0),
-                bottom: Val::Px(0.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                padding: UiRect {
-                    left: Val::Px(32.0),
-                    right: Val::Px(32.0),
-                    top: Val::Px(32.0),
-                    bottom: Val::Px(76.0),
-                },
+    let title = format!(
+        "STATION SHOP   |   Credits: {} C   |   Scrap: {}   |   Reactor: {:.0} / {:.0} MW",
+        progression.credits,
+        progression.scrap,
+        loadout.stats.total_power_draw,
+        loadout.max_power_capacity()
+    );
+    spawn_modal_shell(
+        commands,
+        ModalShellConfig::large(&title),
+        |btns| {
+            spawn_small_button(btns, "HANGAR [I]", UiAction::OpenHangar);
+            spawn_small_button(btns, "CLOSE [ESC]", UiAction::CloseModal);
+        },
+        |root| {
+            // Tabs row
+            root.spawn(Node {
+                column_gap: Val::Px(6.0),
                 ..default()
-            },
-            BackgroundColor(BACKDROP_BG),
-            GlobalZIndex(20),
-        ))
-        .with_children(|backdrop| {
-            backdrop
-                .spawn((
-                    Node {
-                        width: Val::Percent(92.0),
-                        max_width: Val::Px(1120.0),
-                        height: Val::Percent(92.0),
-                        flex_direction: FlexDirection::Column,
-                        padding: UiRect::all(Val::Px(16.0)),
-                        row_gap: Val::Px(10.0),
-                        border: UiRect::all(Val::Px(2.0)),
-                        border_radius: BorderRadius::all(Val::Px(8.0)),
-                        overflow: Overflow::clip(),
-                        ..default()
-                    },
-                    BackgroundColor(MODAL_BG),
-                    BorderColor::all(CYAN_BORDER),
-                    modal_shadow(),
-                ))
-                .with_children(|root| {
-                    // Header bar with subtle bottom divider
-                    root.spawn((
-                        Node {
-                            justify_content: JustifyContent::SpaceBetween,
-                            align_items: AlignItems::Center,
-                            padding: UiRect::bottom(Val::Px(8.0)),
-                            border: UiRect::bottom(Val::Px(1.0)),
-                            ..default()
-                        },
-                        BorderColor {
-                            bottom: DIM_BORDER,
-                            ..default()
-                        },
-                    ))
-                    .with_children(|hdr| {
-                        hdr.spawn((
-                            Text::new(format!(
-                                "STATION SHOP   |   Credits: {} C   |   Scrap: {}   |   Reactor: {:.0} / {:.0} MW",
-                                progression.credits,
-                                progression.scrap,
-                                loadout.stats.total_power_draw,
-                                loadout.max_power_capacity()
-                            )),
-                            TextFont {
-                                font_size: FontSize::Px(16.0),
-                                ..default()
-                            },
-                            TextColor(Color::srgb(0.45, 0.96, 1.0)),
-                        ));
+            })
+            .with_children(|tabs| {
+                let list = [
+                    (ShopTab::All, "ALL"),
+                    (ShopTab::Ships, "SHIPS"),
+                    (ShopTab::Fleet, "FLEET"),
+                    (ShopTab::Systems, "SYSTEMS"),
+                    (ShopTab::Lasers, "LASERS"),
+                    (ShopTab::Shields, "SHIELDS"),
+                    (ShopTab::Engines, "ENGINES"),
+                    (ShopTab::Reactors, "REACTORS"),
+                    (ShopTab::Ammo, "AMMO"),
+                ];
+                for (tab, label) in list {
+                    spawn_tab_pill(tabs, label, tab == active_tab, UiAction::SelectShopTab(tab));
+                }
+            });
 
-                        hdr.spawn(Node {
-                            column_gap: Val::Px(8.0),
-                            ..default()
-                        })
-                        .with_children(|btns| {
-                            spawn_small_button(btns, "HANGAR [I]", UiAction::OpenHangar);
-                            spawn_small_button(btns, "CLOSE [ESC]", UiAction::CloseModal);
-                        });
-                    });
-
-                    // Tabs row with active underline highlight
-                    root.spawn(Node {
-                        column_gap: Val::Px(6.0),
-                        ..default()
-                    })
-                    .with_children(|tabs| {
-                        let list = [
-                            (ShopTab::All, "ALL"),
-                            (ShopTab::Ships, "SHIPS"),
-                            (ShopTab::Fleet, "FLEET"),
-                            (ShopTab::Systems, "SYSTEMS"),
-                            (ShopTab::Lasers, "LASERS"),
-                            (ShopTab::Shields, "SHIELDS"),
-                            (ShopTab::Engines, "ENGINES"),
-                            (ShopTab::Reactors, "REACTORS"),
-                            (ShopTab::Ammo, "AMMO"),
-                        ];
-                        for (tab, label) in list {
-                            let is_active = tab == active_tab;
-                            let style = if is_active {
-                                UiButtonStyle::active()
-                            } else {
-                                UiButtonStyle::subtle()
-                            };
-                            tabs.spawn((
-                                UiButton,
-                                Hovered::default(),
-                                UiAction::SelectShopTab(tab),
-                                style,
-                                UiTransform::IDENTITY,
-                                Node {
-                                    padding: UiRect {
-                                        left: Val::Px(10.0),
-                                        right: Val::Px(10.0),
-                                        top: Val::Px(5.0),
-                                        bottom: Val::Px(4.0),
-                                    },
-                                    flex_direction: FlexDirection::Column,
-                                    align_items: AlignItems::Center,
-                                    row_gap: Val::Px(3.0),
-                                    border: UiRect::all(Val::Px(1.0)),
-                                    border_radius: BorderRadius::all(Val::Px(4.0)),
-                                    ..default()
-                                },
-                                BackgroundColor(style.normal_bg),
-                                BorderColor::all(style.normal_border),
-                                if is_active {
-                                    active_glow_shadow(CYAN_BORDER)
-                                } else {
-                                    BoxShadow::default()
-                                },
-                            ))
-                            .with_children(|b| {
-                                b.spawn((
-                                    Text::new(label),
-                                    TextFont {
-                                        font_size: FontSize::Px(12.0),
-                                        ..default()
-                                    },
-                                    TextColor(if is_active {
-                                        Color::WHITE
-                                    } else {
-                                        Color::srgb(0.76, 0.86, 0.95)
-                                    }),
-                                ));
-                                if is_active {
-                                    b.spawn((
-                                        Node {
-                                            width: Val::Percent(100.0),
-                                            height: Val::Px(2.0),
-                                            border_radius: BorderRadius::all(Val::Px(1.0)),
-                                            ..default()
-                                        },
-                                        BackgroundColor(CYAN_BRIGHT),
-                                    ));
-                                }
-                            });
-                        }
-                    });
-
-                    // Cards grid
-                    root.spawn(Node {
-                        flex_wrap: FlexWrap::Wrap,
-                        column_gap: Val::Px(8.0),
-                        row_gap: Val::Px(8.0),
-                        overflow: Overflow::clip(),
-                        ..default()
-                    })
-                    .with_children(|grid| match active_tab {
+            // Cards grid
+            root.spawn(Node {
+                flex_wrap: FlexWrap::Wrap,
+                column_gap: Val::Px(8.0),
+                row_gap: Val::Px(8.0),
+                overflow: Overflow::clip(),
+                ..default()
+            })
+            .with_children(|grid| match active_tab {
                         ShopTab::Ships => {
                             for hull in ship_hull_catalog() {
                                 let is_active = loadout.active_hull == hull.id;
@@ -253,10 +125,7 @@ pub(super) fn spawn_shop_modal(
                             }
                         }
                         ShopTab::Fleet => {
-                            let used_cmd: u32 = fleet_roster
-                                .iter()
-                                .map(|u| fleet_unit_stats(u.kind).command_cost)
-                                .sum();
+                            let used_cmd = fleet_roster_used_cmd(fleet_roster);
                             let max_cmd = loadout.command_capacity();
 
                             grid.spawn((
@@ -564,8 +433,8 @@ pub(super) fn spawn_shop_modal(
                             }
                         }
                     });
-                });
-        });
+        },
+    );
 }
 
 fn spawn_wide_shop_card(
@@ -577,68 +446,24 @@ fn spawn_wide_shop_card(
     highlight_border: bool,
     action: UiAction,
 ) {
-    parent
-        .spawn((
-            Node {
-                width: Val::Px(340.0),
-                padding: UiRect::all(Val::Px(10.0)),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(6.0),
-                border: UiRect::all(Val::Px(1.5)),
-                border_radius: BorderRadius::all(Val::Px(6.0)),
-                ..default()
-            },
-            BackgroundColor(CARD_BG),
-            BorderColor::all(if highlight_border {
-                CYAN_BORDER
-            } else {
-                DIM_BORDER
-            }),
-        ))
-        .with_children(|card| {
-            card.spawn((
-                Text::new(title),
-                TextFont {
-                    font_size: FontSize::Px(12.5),
-                    ..default()
-                },
-                TextColor(Color::WHITE),
-            ));
-            card.spawn((
-                Text::new(subtitle),
-                TextFont {
-                    font_size: FontSize::Px(11.0),
-                    ..default()
-                },
-                TextColor(Color::srgb(0.68, 0.86, 0.96)),
-            ));
-            card.spawn((
-                UiButton,
-                Hovered::default(),
-                action,
-                style,
-                UiTransform::IDENTITY,
-                Node {
-                    padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
-                    border: UiRect::all(Val::Px(1.0)),
-                    border_radius: BorderRadius::all(Val::Px(4.0)),
-                    align_self: AlignSelf::FlexStart,
-                    ..default()
-                },
-                BackgroundColor(style.normal_bg),
-                BorderColor::all(style.normal_border),
-            ))
-            .with_children(|b| {
-                b.spawn((
-                    Text::new(btn_label),
-                    TextFont {
-                        font_size: FontSize::Px(11.0),
-                        ..default()
-                    },
-                    TextColor(Color::WHITE),
-                ));
-            });
-        });
+    let border = if highlight_border {
+        CYAN_BORDER
+    } else {
+        DIM_BORDER
+    };
+    spawn_card(parent, Val::Px(340.0), 10.0, 6.0, border, |card| {
+        spawn_label(card, title, 12.5, Color::WHITE);
+        spawn_label(card, subtitle, 11.0, Color::srgb(0.68, 0.86, 0.96));
+        spawn_styled_button_with(
+            card,
+            btn_label,
+            style,
+            11.0,
+            UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
+            Some(Color::WHITE),
+            action,
+        );
+    });
 }
 
 fn spawn_shop_card(
@@ -649,66 +474,17 @@ fn spawn_shop_card(
     btn_style: UiButtonStyle,
     action: UiAction,
 ) {
-    parent
-        .spawn((
-            Node {
-                width: Val::Px(215.0),
-                padding: UiRect::all(Val::Px(8.0)),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(5.0),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::all(Val::Px(6.0)),
-                ..default()
-            },
-            BackgroundColor(CARD_BG),
-            BorderColor::all(DIM_BORDER),
-        ))
-        .with_children(|card| {
-            card.spawn((
-                Text::new(title),
-                TextFont {
-                    font_size: FontSize::Px(12.0),
-                    ..default()
-                },
-                TextColor(Color::srgb(0.92, 0.97, 1.0)),
-            ));
-            card.spawn((
-                Text::new(stats),
-                TextFont {
-                    font_size: FontSize::Px(11.0),
-                    ..default()
-                },
-                TextColor(Color::srgb(0.65, 0.85, 0.95)),
-            ));
-            card.spawn((
-                UiButton,
-                Hovered::default(),
-                action,
-                btn_style,
-                UiTransform::IDENTITY,
-                Node {
-                    padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
-                    border: UiRect::all(Val::Px(1.0)),
-                    border_radius: BorderRadius::all(Val::Px(4.0)),
-                    align_self: AlignSelf::FlexStart,
-                    ..default()
-                },
-                BackgroundColor(btn_style.normal_bg),
-                BorderColor::all(btn_style.normal_border),
-            ))
-            .with_children(|b| {
-                b.spawn((
-                    Text::new(btn_label),
-                    TextFont {
-                        font_size: FontSize::Px(11.0),
-                        ..default()
-                    },
-                    TextColor(if btn_style.disabled {
-                        Color::srgb(0.62, 0.66, 0.72)
-                    } else {
-                        Color::WHITE
-                    }),
-                ));
-            });
-        });
+    spawn_card(parent, Val::Px(215.0), 8.0, 5.0, DIM_BORDER, |card| {
+        spawn_label(card, title, 12.0, Color::srgb(0.92, 0.97, 1.0));
+        spawn_label(card, stats, 11.0, Color::srgb(0.65, 0.85, 0.95));
+        spawn_styled_button_with(
+            card,
+            btn_label,
+            btn_style,
+            11.0,
+            UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+            None,
+            action,
+        );
+    });
 }

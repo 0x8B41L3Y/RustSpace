@@ -275,7 +275,7 @@ pub fn draw_world_gizmos(
     let is_tactical = **control_mode == ControlMode::TacticalCommand;
     for (unit, combatant, pos, health, shield, tether) in &fleet_q {
         let in_view = visible.is_none_or(|aabb| aabb.contains(pos.0));
-        let is_selected = fleet_selection.selected_unit_ids.contains(&unit.id);
+        let is_selected = fleet_selection.is_selected(unit.id);
 
         if in_view {
             let bar_offset = match unit.kind {

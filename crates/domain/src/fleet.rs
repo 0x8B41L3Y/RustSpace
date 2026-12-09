@@ -120,6 +120,23 @@ impl EmpireReservePool {
 /// Maximum number of local neighbors evaluated per unit in boid separation to guarantee `O(N)`.
 pub const MAX_BOID_NEIGHBORS: usize = 10;
 
+/// Global stance applied to newly recruited or re-commanded Personal Fleet units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum FleetStance {
+    #[default]
+    Escort,
+    Engage,
+    Hold,
+}
+
+impl FleetStance {
+    /// Returns `true` when `self` is the default (`Escort`) stance.
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Escort)
+    }
+}
+
 /// Assignment role of a fleet unit: personal flagship escort wing, persistent sector garrison,
 /// or autonomous sector sweep task force.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

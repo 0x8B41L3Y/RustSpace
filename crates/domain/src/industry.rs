@@ -355,6 +355,127 @@ pub struct SavedSectorRaidState {
     pub raid_count: u32,
 }
 
+/// Persistent snapshot of an active off-screen alien raid skirmishing against a contested outpost.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SavedOffscreenRaid {
+    pub sector: SectorId,
+    pub target_hub_id: u64,
+    pub raider_power: f32,
+    pub initial_raider_power: f32,
+    pub remaining_raiders: usize,
+    #[serde(default)]
+    pub low_hp_alerted: bool,
+}
+
+/// Result of advancing a single modular [`OutpostFactory`] cycle over `dt_secs`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FactoryCycleStep {
+    pub next_progress: f32,
+    pub completed_cycles: u32,
+    pub ore_consumed: u32,
+}
+
+/// Pure factory cycle stepper shared between active-sector and off-screen production.
+///
+/// - Freezes progress unchanged whenever unpowered, paused, capped, or lacking Ore for a cycle
+///   (never banks progress while starved/paused/capped).
+/// - Preserves fractional overshoot across cycles while Ore remains available for the next cycle;
+///   resets excess fractional progress to `0.0` if Ore runs out immediately after completing a cycle.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn step_factory_cycle(
+    kind: FactoryKind,
+    _forge_recipe: ForgeRecipe,
+    shipyard_recipe: ShipyardRecipe,
+    current_progress: f32,
+    dt_secs: f32,
+    has_power: bool,
+    paused: bool,
+    available_ore: u32,
+    has_output_capacity: bool,
+) -> FactoryCycleStep {
+    let safe_progress = if current_progress.is_finite() {
+        current_progress.clamp(0.0, 0.999_999)
+    } else {
+        0.0
+    };
+
+    let (ore_cost, cycle_secs) = match kind {
+        FactoryKind::ScrapSmelter | FactoryKind::MunitionsForge => {
+            let stats = factory_stats(kind);
+            (stats.ore_per_cycle, stats.cycle_secs)
+        }
+        FactoryKind::FleetShipyard => (shipyard_recipe.ore_cost(), shipyard_recipe.cycle_secs()),
+    };
+
+    if !has_power
+        || paused
+        || !has_output_capacity
+        || available_ore < ore_cost
+        || !dt_secs.is_finite()
+        || dt_secs <= 0.0
+    {
+        return FactoryCycleStep {
+            next_progress: safe_progress,
+            completed_cycles: 0,
+            ore_consumed: 0,
+        };
+    }
+
+    let mut progress = safe_progress + dt_secs / cycle_secs.max(0.1);
+    let mut completed_cycles = 0u32;
+    let mut remaining_ore = available_ore;
+
+    while progress >= 1.0 && remaining_ore >= ore_cost {
+        progress -= 1.0;
+        remaining_ore -= ore_cost;
+        completed_cycles = completed_cycles.saturating_add(1);
+    }
+
+    // If Ore ran out immediately after completing cycles, do not bank progress while starved.
+    let next_progress = if remaining_ore < ore_cost {
+        0.0
+    } else {
+        progress.clamp(0.0, 0.999_999)
+    };
+
+    FactoryCycleStep {
+        next_progress,
+        completed_cycles,
+        ore_consumed: available_ore - remaining_ore,
+    }
+}
+
+/// Returns `(max_hp, max_shield)` for any open-sector [`StructureKind`] at `tier`.
+#[must_use]
+pub const fn structure_max_pools(kind: StructureKind, tier: u8) -> (f32, f32) {
+    match kind {
+        StructureKind::MiningHub => {
+            let s = mining_hub_tier_stats(tier);
+            (s.max_hp, s.max_shield)
+        }
+        StructureKind::Turret(tk) => {
+            let s = turret_stats(tk);
+            (s.hp, s.shield)
+        }
+        StructureKind::Factory(fk) => {
+            let s = factory_stats(fk);
+            (s.hp, s.shield)
+        }
+    }
+}
+
+/// Returns `true` if a factory with `parent_hub_id` has power from `live_hub_ids`
+/// (explicitly linked hub must be alive; orphaned/legacy `parent_hub_id == 0` draws power from any live hub).
+#[must_use]
+pub fn factory_has_power(parent_hub_id: u64, live_hub_ids: &[u64]) -> bool {
+    if parent_hub_id > 0 {
+        live_hub_ids.contains(&parent_hub_id)
+    } else {
+        !live_hub_ids.is_empty()
+    }
+}
+
 /// Refund ratio (70%) when selling/dismantling an open-sector structure.
 pub const OUTPOST_SELL_REFUND_RATIO: f32 = TURRET_SELL_REFUND_RATIO;
 
@@ -1004,6 +1125,10 @@ fn is_false(v: &bool) -> bool {
     !*v
 }
 
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+
 /// Persistent snapshot of a single player-built open-sector structure (`MiningHub`, `Turret`, or `Factory`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedSectorStructure {
@@ -1024,6 +1149,8 @@ pub struct SavedSectorStructure {
     pub paused: bool,
     #[serde(default, skip_serializing_if = "ShipyardOutputMode::is_default")]
     pub output_mode: ShipyardOutputMode,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub cycle_progress: f32,
 }
 
 /// Persistent snapshot of all player-built structures, stationed garrison units, and active sweep ops in a single open sector.
@@ -1461,6 +1588,81 @@ mod tests {
         assert_eq!(
             calculate_structure_repair_cost(0.0, 10_000.0, 10_000, 40),
             (3_500, 14)
+        );
+    }
+
+    #[test]
+    fn step_factory_cycle_freezes_when_blocked_and_preserves_overshoot() {
+        // Paused or starved freezes progress without banking 0.99
+        let paused = step_factory_cycle(
+            FactoryKind::ScrapSmelter,
+            ForgeRecipe::default(),
+            ShipyardRecipe::default(),
+            0.40,
+            10.0,
+            true,
+            true,
+            100,
+            true,
+        );
+        assert_eq!(paused.completed_cycles, 0);
+        assert_eq!(paused.ore_consumed, 0);
+        assert!((paused.next_progress - 0.40).abs() < 1e-6);
+
+        let starved = step_factory_cycle(
+            FactoryKind::ScrapSmelter,
+            ForgeRecipe::default(),
+            ShipyardRecipe::default(),
+            0.25,
+            20.0,
+            true,
+            false,
+            10,
+            true,
+        );
+        assert_eq!(starved.completed_cycles, 0);
+        assert!((starved.next_progress - 0.25).abs() < 1e-6);
+
+        // Supplied Smelter (8s cycle, 25 Ore) stepped for 20s with 100 Ore -> 2 cycles + 0.5 overshoot
+        let supplied = step_factory_cycle(
+            FactoryKind::ScrapSmelter,
+            ForgeRecipe::default(),
+            ShipyardRecipe::default(),
+            0.0,
+            20.0,
+            true,
+            false,
+            100,
+            true,
+        );
+        assert_eq!(supplied.completed_cycles, 2);
+        assert_eq!(supplied.ore_consumed, 50);
+        assert!((supplied.next_progress - 0.5).abs() < 1e-5);
+
+        // Supplied for exactly 1 cycle (25 Ore) stepped for 20s -> 1 cycle, no banked progress while starved
+        let exact = step_factory_cycle(
+            FactoryKind::ScrapSmelter,
+            ForgeRecipe::default(),
+            ShipyardRecipe::default(),
+            0.0,
+            20.0,
+            true,
+            false,
+            25,
+            true,
+        );
+        assert_eq!(exact.completed_cycles, 1);
+        assert_eq!(exact.ore_consumed, 25);
+        assert_eq!(exact.next_progress, 0.0);
+
+        // Power & pool helpers
+        assert!(factory_has_power(5, &[3, 5, 8]));
+        assert!(!factory_has_power(5, &[3, 8]));
+        assert!(factory_has_power(0, &[3]));
+        assert!(!factory_has_power(0, &[]));
+        assert_eq!(
+            structure_max_pools(StructureKind::MiningHub, 2),
+            (MINING_HUB_MAX_HP * 1.5, MINING_HUB_MAX_SHIELD * 1.5)
         );
     }
 }

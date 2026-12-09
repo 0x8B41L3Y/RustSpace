@@ -774,7 +774,7 @@ pub fn sync_npc_nameplates(
             transform.translation.y = pos.0.y - plate.y_offset;
             transform.rotation = Quat::IDENTITY;
         } else if let Ok((unit, pos)) = fleet_q.get(plate.target) {
-            let is_selected = fleet_selection.selected_unit_ids.contains(&unit.id);
+            let is_selected = fleet_selection.is_selected(unit.id);
             let desired_vis = if hide_mass_fleet_plates && !is_selected {
                 Visibility::Hidden
             } else {

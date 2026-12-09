@@ -82,6 +82,12 @@ impl Plugin for DisplaySettingsPlugin {
             .add_systems(Startup, spawn_fps_overlay_pill)
             .add_systems(
                 Update,
+                sync_camera_zoom_from_settings_system
+                    .before(crate::camera::handle_camera_zoom_and_pan_system)
+                    .in_set(AppSet::Camera),
+            )
+            .add_systems(
+                Update,
                 (
                     apply_display_settings_system,
                     persist_settings_on_change_system,
@@ -131,11 +137,19 @@ fn spawn_fps_overlay_pill(mut commands: Commands, settings: Res<AppSettings>) {
         });
 }
 
+fn sync_camera_zoom_from_settings_system(
+    settings: Res<AppSettings>,
+    mut live_cam: ResMut<LiveCameraState>,
+) {
+    if settings.is_changed() {
+        live_cam.pilot_zoom = settings.0.sanitized().camera_zoom;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_display_settings_system(
     mut commands: Commands,
     settings: Res<AppSettings>,
-    mut live_cam: ResMut<LiveCameraState>,
     mut ui_scale: ResMut<UiScale>,
     mut window_q: Query<&mut Window, With<PrimaryWindow>>,
     mut camera_q: Query<(Entity, &mut Projection, Option<&mut Bloom>), With<Camera2d>>,
@@ -146,9 +160,6 @@ fn apply_display_settings_system(
     }
 
     let clean = settings.0.sanitized();
-
-    // Reset live pilot zoom whenever the persisted Settings preset changes
-    live_cam.pilot_zoom = clean.camera_zoom;
 
     // Live UI scaling
     if (ui_scale.0 - clean.ui_scale).abs() > f32::EPSILON {

@@ -134,6 +134,14 @@ pub enum LaserAmmoType {
     Sab,
 }
 
+impl LaserAmmoType {
+    /// Returns `true` when `self` is the default (`Plasma`) ammo type.
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Plasma)
+    }
+}
+
 /// Static properties for a [`LaserAmmoType`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LaserAmmoStats {

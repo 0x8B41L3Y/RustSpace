@@ -1,58 +1,31 @@
 //! Headless integration tests for Save / Load snapshot extraction, validated round-trip
 //! restoration, and full progress reset.
 
-use std::time::Duration;
+mod common;
 
-use bevy::ecs::schedule::{LogLevel, ScheduleBuildSettings, SingleThreadedExecutor};
 use bevy::prelude::*;
-use bevy::time::TimeUpdateStrategy;
-use domain::config::PLAYER_SPAWN_POSITION;
-use domain::fleet::{EmpireReservePool, FleetAssignment, FleetUnitKind};
+use common::{build_headless_sim_app, step_ticks, warp_to_sector};
+use domain::config::{BASE_SAFE_ZONE, PLAYER_SPAWN_POSITION};
+use domain::fleet::{EmpireReservePool, FleetAssignment, FleetStance, FleetUnitKind};
 use domain::industry::{
     FactoryKind, ForgeRecipe, ShipyardOutputMode, StructureKind, sector_asteroid_nodes,
 };
+use domain::models::LaserAmmoType;
 use domain::progression::{ShipHullId, ShipUpgradeKind};
 use domain::save::{decode_and_validate_save, encode_save};
 use domain::sector::SectorId;
 use sim::{
-    ActiveSector, AmmoStock, AssignFleetToGarrisonMessage, DefenseWaveState,
-    DispatchCrossSectorTransitMessage, EmpireReserveState, FleetTransitRegistry, FleetUnit, Health,
-    JumpGate, LaunchSectorSweepMessage, LoadSaveDataMessage, MiningHub, OutpostFactory,
-    PlaceOutpostStructureMessage, Player, PlayerInput, PlayerLoadout, PlayerProgression,
-    Position2D, PurchaseItemMessage, PurchaseReactorMessage, PurchaseShipHullMessage,
-    PurchaseSystemUpgradeMessage, RecruitFleetUnitMessage, ResetProgressMessage, SIM_FIXED_HZ,
-    SectorChangedMessage, SectorRaidEntry, SectorRaidState, SectorRegistry,
-    SetFactoryPausedMessage, SetFactoryRecipeMessage, SetGlobalShipyardPauseMessage, Shield,
-    ShipHullChangedMessage, SimPlugin, UpgradeMiningHubMessage, extract_save_data_from_world,
-    to_bevy_vec2,
+    ActiveOffscreenRaid, ActiveSector, AmmoStock, AssignFleetToGarrisonMessage, DefenseWaveState,
+    DispatchCrossSectorTransitMessage, EmpireReserveState, FleetCommandState, FleetTransitRegistry,
+    FleetUnit, Health, LaunchSectorSweepMessage, LoadSaveDataMessage, MiningHub, NextAlienId,
+    OutpostFactory, PlaceOutpostStructureMessage, Player, PlayerInput, PlayerLoadout,
+    PlayerProgression, Position2D, PurchaseItemMessage, PurchaseReactorMessage,
+    PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, RecruitFleetUnitMessage,
+    ResetProgressMessage, SectorChangedMessage, SectorRaidEntry, SectorRaidState, SectorRegistry,
+    SetFactoryPausedMessage, SetFactoryRecipeMessage, SetFleetStanceMessage,
+    SetGlobalShipyardPauseMessage, Shield, ShipHullChangedMessage, SimClockTimers, SimTickCounter,
+    UpgradeMiningHubMessage, extract_save_data_from_world, to_bevy_vec2,
 };
-
-fn build_headless_sim_app(shuffle_seed: u64) -> App {
-    let mut app = App::new();
-    app.add_plugins(MinimalPlugins)
-        .add_plugins(SimPlugin)
-        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
-            1.0 / SIM_FIXED_HZ,
-        )));
-
-    app.edit_schedule(FixedUpdate, |schedule| {
-        schedule.set_executor(SingleThreadedExecutor::new());
-        schedule.set_build_settings(ScheduleBuildSettings {
-            ambiguity_detection: LogLevel::Error,
-            shuffle_seed: Some(shuffle_seed),
-            ..default()
-        });
-    });
-
-    app.update();
-    app
-}
-
-fn step_ticks(app: &mut App, ticks: usize) {
-    for _ in 0..ticks {
-        app.update();
-    }
-}
 
 #[test]
 fn save_encode_decode_reset_and_restore_full_state() {
@@ -119,29 +92,7 @@ fn save_encode_decode_reset_and_restore_full_state() {
     }
 
     // 3. Warp to AmberBelt via FrontierBay Jump Gate
-    let gate_pos = {
-        let mut q = app.world_mut().query::<(&Position2D, &JumpGate)>();
-        q.iter(app.world())
-            .find(|(_, g)| g.destination == SectorId::AmberBelt)
-            .expect("FrontierBay must have gate to AmberBelt")
-            .0
-            .0
-    };
-    {
-        let mut q = app
-            .world_mut()
-            .query_filtered::<&mut Position2D, With<Player>>();
-        q.single_mut(app.world_mut()).unwrap().0 = gate_pos;
-    }
-    app.world_mut()
-        .resource_mut::<PlayerInput>()
-        .jump_gate_pressed = true;
-    step_ticks(&mut app, 2);
-
-    assert_eq!(
-        app.world().resource::<ActiveSector>().current,
-        SectorId::AmberBelt
-    );
+    warp_to_sector(&mut app, SectorId::AmberBelt);
 
     // Place a MiningHub near an AmberBelt asteroid and upgrade it to Tier 2 to verify tier persistence
     let amber_asteroid = sector_asteroid_nodes(SectorId::AmberBelt)[0].position;
@@ -243,7 +194,29 @@ fn save_encode_decode_reset_and_restore_full_state() {
         structure_id: forge_id,
         paused: true,
     });
+    app.world_mut().write_message(SetFleetStanceMessage {
+        stance: FleetStance::Engage,
+    });
+    app.world_mut().resource_mut::<PlayerInput>().selected_ammo = LaserAmmoType::Arc;
     step_ticks(&mut app, 2);
+
+    // Set fractional factory cycle_progress and an active off-screen raid to verify round-trip persistence
+    {
+        let mut fq = app.world_mut().query::<&mut OutpostFactory>();
+        fq.single_mut(app.world_mut()).unwrap().cycle_progress = 0.55;
+    }
+    app.world_mut()
+        .resource_mut::<SectorRaidState>()
+        .offscreen_raids
+        .push(ActiveOffscreenRaid {
+            sector: SectorId::CrimsonRift,
+            target_hub_id: 99,
+            raider_power: 140.0,
+            initial_raider_power: 200.0,
+            remaining_raiders: 4,
+            alert_cooldown: 0.0,
+            low_hp_alerted: false,
+        });
 
     // 4. Extract SaveData, encode -> decode -> validate
     let snapshot = extract_save_data_from_world(app.world_mut()).expect("player must exist");
@@ -254,9 +227,21 @@ fn save_encode_decode_reset_and_restore_full_state() {
     assert_eq!(validated.fleet_units.len(), 2);
     assert_eq!(validated.highest_defense_wave, 7);
     assert_eq!(validated.ore, 1_250);
+    assert_eq!(validated.default_stance, FleetStance::Engage);
+    assert_eq!(validated.selected_ammo, LaserAmmoType::Arc);
+    assert_eq!(validated.offscreen_raids.len(), 1);
+    assert_eq!(validated.offscreen_raids[0].sector, SectorId::CrimsonRift);
+    assert_eq!(validated.offscreen_raids[0].target_hub_id, 99);
+    assert_eq!(validated.offscreen_raids[0].remaining_raiders, 4);
     assert_eq!(validated.sector_outposts.len(), 1);
     assert_eq!(validated.sector_outposts[0].structures.len(), 2);
     assert_eq!(validated.sector_outposts[0].structures[0].tier, 2);
+    let saved_forge = validated.sector_outposts[0]
+        .structures
+        .iter()
+        .find(|s| s.kind == StructureKind::Factory(FactoryKind::MunitionsForge))
+        .expect("MunitionsForge must be in saved structures");
+    assert!((saved_forge.cycle_progress - 0.55).abs() < 1e-4);
     assert_eq!(validated.sector_outposts[0].garrison_units.len(), 1);
     assert!(validated.sector_outposts[0].sweep_order.enabled);
     assert!(validated.sector_outposts[0].sweep_order.auto_reinforce);
@@ -296,6 +281,28 @@ fn save_encode_decode_reset_and_restore_full_state() {
         assert_eq!(prog.aliens_defeated, 0);
     }
     assert!(app.world().resource::<SectorRegistry>().sectors.is_empty());
+    assert!(
+        app.world()
+            .resource::<SimClockTimers>()
+            .background_prod_accumulator
+            < 0.5
+    );
+    assert_eq!(
+        app.world().resource::<PlayerInput>().selected_ammo,
+        LaserAmmoType::Plasma
+    );
+    assert_eq!(
+        app.world().resource::<FleetCommandState>().default_stance,
+        FleetStance::Escort
+    );
+    assert!(
+        app.world()
+            .resource::<SectorRaidState>()
+            .offscreen_raids
+            .is_empty()
+    );
+    assert!(app.world().resource::<SimTickCounter>().ticks <= 4);
+    assert!(app.world().resource::<NextAlienId>().0 < 50);
     assert!(
         app.world()
             .resource::<FleetTransitRegistry>()
@@ -465,8 +472,24 @@ fn save_encode_decode_reset_and_restore_full_state() {
         assert_eq!(factory.kind, FactoryKind::MunitionsForge);
         assert_eq!(factory.forge_recipe, ForgeRecipe::AcidX3);
         assert!(factory.paused);
+        assert!((factory.cycle_progress - 0.55).abs() < 1e-4);
         assert_eq!(factory.output_mode, ShipyardOutputMode::Reserve);
         assert!(fpos.0.distance(forge_pos) < 1.0);
+    }
+    assert_eq!(
+        app.world().resource::<FleetCommandState>().default_stance,
+        FleetStance::Engage
+    );
+    assert_eq!(
+        app.world().resource::<PlayerInput>().selected_ammo,
+        LaserAmmoType::Arc
+    );
+    {
+        let raids = &app.world().resource::<SectorRaidState>().offscreen_raids;
+        assert_eq!(raids.len(), 1);
+        assert_eq!(raids[0].sector, SectorId::CrimsonRift);
+        assert_eq!(raids[0].target_hub_id, 99);
+        assert_eq!(raids[0].remaining_raiders, 4);
     }
     {
         let reserve = app.world().resource::<EmpireReserveState>();
@@ -487,5 +510,57 @@ fn save_encode_decode_reset_and_restore_full_state() {
             - 62.5)
             .abs()
             < 2.0
+    );
+}
+
+#[test]
+fn save_inside_defense_gate_redirects_safely_to_frontier_bay() {
+    let mut app = build_headless_sim_app(0xDEF0_5A1E);
+
+    {
+        let mut prog = app.world_mut().resource_mut::<PlayerProgression>();
+        prog.credits = 120_000;
+        prog.scrap = 85;
+        prog.ore = 420;
+    }
+    app.world_mut().write_message(RecruitFleetUnitMessage {
+        kind: FleetUnitKind::VanguardInterceptor,
+    });
+    step_ticks(&mut app, 2);
+
+    // Warp into DefenseGate arena and record wave progress
+    warp_to_sector(&mut app, SectorId::DefenseGate);
+    app.world_mut()
+        .resource_mut::<DefenseWaveState>()
+        .highest_wave_cleared = 5;
+
+    // Extract save while inside DefenseGate
+    let snapshot = extract_save_data_from_world(app.world_mut()).expect("player must exist");
+    let encoded = encode_save(&snapshot, 1_733_600_123).expect("encode must succeed");
+    let validated = decode_and_validate_save(&encoded).expect("decode must succeed");
+
+    // Must redirect cleanly to FrontierBay Base Safe Zone while keeping all earned progress
+    assert_eq!(validated.sector, SectorId::FrontierBay);
+    let safe_center = BASE_SAFE_ZONE.center();
+    assert!((validated.player_pos.x - safe_center.x).abs() < 1e-3);
+    assert!((validated.player_pos.y - safe_center.y).abs() < 1e-3);
+    assert_eq!(validated.highest_defense_wave, 5);
+    assert_eq!(validated.ore, 420);
+    assert_eq!(validated.fleet_units.len(), 1);
+
+    // Reloading this save must spawn cleanly in FrontierBay (not a wiped empty DefenseGate)
+    app.world_mut().write_message(LoadSaveDataMessage {
+        data: validated.clone(),
+    });
+    step_ticks(&mut app, 3);
+    assert_eq!(
+        app.world().resource::<ActiveSector>().current,
+        SectorId::FrontierBay
+    );
+    assert_eq!(
+        app.world()
+            .resource::<DefenseWaveState>()
+            .highest_wave_cleared,
+        5
     );
 }

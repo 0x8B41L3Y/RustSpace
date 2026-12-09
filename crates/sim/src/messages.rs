@@ -180,13 +180,6 @@ pub struct MineDetonatedMessage {
     pub radius: f32,
 }
 
-/// Emitted whenever a `HiveCarrier` deploys a `Mite` swarm drone.
-#[derive(Message, Debug, Clone, Copy, PartialEq)]
-pub struct MiteSpawnedMessage {
-    pub carrier_pos: Vec2,
-    pub mite_pos: Vec2,
-}
-
 /// Request to purchase a new playable Ship Hull (auto-equips upon purchase).
 #[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PurchaseShipHullMessage {

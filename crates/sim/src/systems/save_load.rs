@@ -3,23 +3,22 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use domain::combat::is_destroyed;
-use domain::config::{PLAYER_SPAWN_POSITION, reactor_core_catalog};
+use domain::config::{BASE_SAFE_ZONE, PLAYER_SPAWN_POSITION, reactor_core_catalog};
 use domain::equipment::trim_loadout_for_hull;
 use domain::fleet::{
-    EmpireReservePool, FleetAssignment, TransitSquad, calculate_escort_slot_position,
+    EmpireReservePool, FleetAssignment, FleetStance, TransitSquad, calculate_escort_slot_position,
     fleet_unit_stats, hull_command_capacity,
 };
-use domain::industry::{SavedSectorRaidState, SavedSectorState};
+use domain::industry::{SavedOffscreenRaid, SavedSectorRaidState, SavedSectorState};
+use domain::models::LaserAmmoType;
 use domain::movement::clamp_to_world_bounds;
 use domain::progression::ShipHullId;
 use domain::save::{SaveData, SavedFleetUnit};
 use domain::sector::{SectorId, sector_definition};
 
 use crate::components::{
-    AbilityCooldowns, Alien, AmbientShip, AsteroidNode, BaseSafeZone, Combatant, DashState,
-    DefenseTurret, FireCooldown, FleetOrder, FleetUnit, Health, HomingRocket, JumpGate,
-    LaserProjectile, LastHitTime, LootPickup, MiningBot, MiningHub, OutpostFactory, Player,
-    Position2D, ProximityMine, Shield, WarpCore,
+    AbilityCooldowns, Combatant, DashState, DefenseTurret, FireCooldown, FleetUnit, Health,
+    LastHitTime, MiningHub, OutpostFactory, Player, Position2D, SectorScoped, Shield,
 };
 use crate::messages::{
     LoadSaveDataMessage, ResetProgressMessage, SectorChangedMessage, ShipHullChangedMessage,
@@ -28,63 +27,84 @@ use crate::resources::{
     ActiveSector, AmmoStock, DefenseWaveState, EmpireOverviewCache, EmpireReserveState,
     FleetCommandState, FleetTransitRegistry, NextAlienId, PendingAlienRespawns,
     PendingBonusBoxRespawns, PlayerInput, PlayerLoadout, PlayerProgression, SectorRaidState,
-    SectorRegistry, SimRng, WorldConfig,
+    SectorRegistry, SimClockTimers, SimRng, SimTickCounter, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
-use super::fleet::spawn_fleet_unit;
+use super::fleet::{FleetSpawnParams, default_order_for_stance, spawn_fleet_unit};
 use super::industry::collect_sector_outposts_for_save;
-use super::sectors::populate_sector_entities;
+use super::sectors::{despawn_sector_scoped, populate_sector_entities};
+
+/// Grouped snapshot inputs for [`extract_save_data`].
+pub struct SaveSnapshotInput<'a> {
+    pub active_sector: &'a ActiveSector,
+    pub player_pos: Vec2,
+    pub player_hp: &'a Health,
+    pub player_shield: &'a Shield,
+    pub progression: &'a PlayerProgression,
+    pub loadout: &'a PlayerLoadout,
+    pub ammo: &'a AmmoStock,
+    pub fleet_units: Vec<SavedFleetUnit>,
+    pub highest_defense_wave: u32,
+    pub sector_outposts: Vec<SavedSectorState>,
+    pub raid_states: Vec<SavedSectorRaidState>,
+    pub transit_squads: Vec<TransitSquad>,
+    pub reserve_pool: EmpireReservePool,
+    pub shipyards_globally_paused: bool,
+    pub default_stance: FleetStance,
+    pub selected_ammo: LaserAmmoType,
+    pub offscreen_raids: Vec<SavedOffscreenRaid>,
+}
 
 /// Captures a complete, serializable [`SaveData`] snapshot from live simulation resources and player state.
-#[allow(clippy::too_many_arguments)]
+///
+/// Safe `DefenseGate` save policy: if the player is currently inside `SectorId::DefenseGate`,
+/// saves a clean return state at `SectorId::FrontierBay`'s Base Safe Zone while preserving all
+/// earned progression, loadout, ammo, fleet, outposts, and `highest_defense_wave`.
 #[must_use]
-pub fn extract_save_data(
-    active_sector: &ActiveSector,
-    player_pos: Vec2,
-    player_hp: &Health,
-    player_shield: &Shield,
-    progression: &PlayerProgression,
-    loadout: &PlayerLoadout,
-    ammo: &AmmoStock,
-    fleet_units: Vec<SavedFleetUnit>,
-    highest_defense_wave: u32,
-    sector_outposts: Vec<SavedSectorState>,
-    raid_states: Vec<SavedSectorRaidState>,
-    transit_squads: Vec<TransitSquad>,
-    reserve_pool: EmpireReservePool,
-    shipyards_globally_paused: bool,
-) -> SaveData {
+pub fn extract_save_data(input: SaveSnapshotInput<'_>) -> SaveData {
+    let (saved_sector, saved_pos) = if input.active_sector.current == SectorId::DefenseGate {
+        (SectorId::FrontierBay, BASE_SAFE_ZONE.center())
+    } else {
+        (
+            input.active_sector.current,
+            from_bevy_vec2(input.player_pos),
+        )
+    };
+
     SaveData {
-        sector: active_sector.current,
-        player_pos: from_bevy_vec2(player_pos),
-        player_hp: player_hp.current.max(0.0),
-        player_shield: player_shield.current.max(0.0),
-        xp: progression.xp,
-        credits: progression.credits,
-        scrap: progression.scrap,
-        aliens_defeated: progression.aliens_defeated,
-        active_hull: loadout.active_hull,
-        owned_hulls: loadout.owned_hulls.clone(),
-        inventory: loadout.inventory.clone(),
-        equipped_lasers: loadout.equipped_lasers.clone(),
-        equipped_generators: loadout.equipped_generators.clone(),
-        purchased_reactors: loadout.purchased_reactors.clone(),
-        system_upgrades: loadout.system_upgrades,
-        ammo_plasma: ammo.plasma,
-        ammo_cryo: ammo.cryo,
-        ammo_acid: ammo.acid,
-        ammo_arc: ammo.arc,
-        ammo_sab: ammo.sab,
-        ammo_rockets: ammo.rockets,
-        fleet_units,
-        highest_defense_wave,
-        ore: progression.ore,
-        sector_outposts,
-        raid_states,
-        transit_squads,
-        reserve_pool,
-        shipyards_globally_paused,
+        sector: saved_sector,
+        player_pos: saved_pos,
+        player_hp: input.player_hp.current.max(1.0),
+        player_shield: input.player_shield.current.max(0.0),
+        xp: input.progression.xp,
+        credits: input.progression.credits,
+        scrap: input.progression.scrap,
+        aliens_defeated: input.progression.aliens_defeated,
+        active_hull: input.loadout.active_hull,
+        owned_hulls: input.loadout.owned_hulls.clone(),
+        inventory: input.loadout.inventory.clone(),
+        equipped_lasers: input.loadout.equipped_lasers.clone(),
+        equipped_generators: input.loadout.equipped_generators.clone(),
+        purchased_reactors: input.loadout.purchased_reactors.clone(),
+        system_upgrades: input.loadout.system_upgrades,
+        ammo_plasma: input.ammo.plasma,
+        ammo_cryo: input.ammo.cryo,
+        ammo_acid: input.ammo.acid,
+        ammo_arc: input.ammo.arc,
+        ammo_sab: input.ammo.sab,
+        ammo_rockets: input.ammo.rockets,
+        fleet_units: input.fleet_units,
+        highest_defense_wave: input.highest_defense_wave,
+        ore: input.progression.ore,
+        sector_outposts: input.sector_outposts,
+        raid_states: input.raid_states,
+        transit_squads: input.transit_squads,
+        reserve_pool: input.reserve_pool,
+        shipyards_globally_paused: input.shipyards_globally_paused,
+        default_stance: input.default_stance,
+        selected_ammo: input.selected_ammo,
+        offscreen_raids: input.offscreen_raids,
     }
 }
 
@@ -146,11 +166,15 @@ pub fn extract_save_data_from_world(world: &mut World) -> Option<SaveData> {
     let ammo = world.resource::<AmmoStock>();
     let defense_state = world.resource::<DefenseWaveState>();
     let sector_registry = world.resource::<SectorRegistry>();
+    let clock_timers = world.resource::<SimClockTimers>();
     let raid_state = world.resource::<SectorRaidState>();
     let transit_registry = world.resource::<FleetTransitRegistry>();
     let reserve_state = world.resource::<EmpireReserveState>();
+    let fleet_state = world.resource::<FleetCommandState>();
+    let player_input = world.resource::<PlayerInput>();
     let sector_outposts = collect_sector_outposts_for_save(
         active_sector.current,
+        clock_timers.sim_elapsed_secs,
         sector_registry,
         live_hubs.iter().map(|(h, p, hp, sh)| (h, p, hp, sh)),
         live_turrets.iter().map(|(t, p, hp, sh)| (t, p, hp, sh)),
@@ -158,23 +182,27 @@ pub fn extract_save_data_from_world(world: &mut World) -> Option<SaveData> {
         live_fleet.iter().map(|(u, hp, sh)| (u, hp, sh)),
     );
     let raid_states = raid_state.to_saved_raid_states();
+    let offscreen_raids = raid_state.to_saved_offscreen_raids();
     let transit_squads = transit_registry.squads.clone();
-    Some(extract_save_data(
+    Some(extract_save_data(SaveSnapshotInput {
         active_sector,
         player_pos,
-        &player_hp,
-        &player_shield,
+        player_hp: &player_hp,
+        player_shield: &player_shield,
         progression,
         loadout,
         ammo,
         fleet_units,
-        defense_state.highest_wave_cleared,
+        highest_defense_wave: defense_state.highest_wave_cleared,
         sector_outposts,
         raid_states,
         transit_squads,
-        reserve_state.pool,
-        reserve_state.shipyards_globally_paused,
-    ))
+        reserve_pool: reserve_state.pool,
+        shipyards_globally_paused: reserve_state.shipyards_globally_paused,
+        default_stance: fleet_state.default_stance,
+        selected_ammo: player_input.selected_ammo,
+        offscreen_raids,
+    }))
 }
 
 #[derive(SystemParam)]
@@ -191,9 +219,11 @@ pub struct SectorWorldResources<'w> {
     config: ResMut<'w, WorldConfig>,
     rng: ResMut<'w, SimRng>,
     next_alien_id: ResMut<'w, NextAlienId>,
+    sim_tick_counter: ResMut<'w, SimTickCounter>,
     alien_respawns: ResMut<'w, PendingAlienRespawns>,
     box_respawns: ResMut<'w, PendingBonusBoxRespawns>,
     sector_registry: ResMut<'w, SectorRegistry>,
+    clock_timers: ResMut<'w, SimClockTimers>,
     raid_state: ResMut<'w, SectorRaidState>,
     transit_registry: ResMut<'w, FleetTransitRegistry>,
     reserve_state: ResMut<'w, EmpireReserveState>,
@@ -217,23 +247,7 @@ type PlayerRestoreQuery<'w, 's> = Query<
     With<Player>,
 >;
 
-type SectorEntityFilter = Or<(
-    With<Alien>,
-    With<WarpCore>,
-    With<DefenseTurret>,
-    With<MiningHub>,
-    With<OutpostFactory>,
-    With<MiningBot>,
-    With<AsteroidNode>,
-    With<FleetUnit>,
-    With<LaserProjectile>,
-    With<HomingRocket>,
-    With<JumpGate>,
-    With<LootPickup>,
-    With<BaseSafeZone>,
-    With<ProximityMine>,
-    With<AmbientShip>,
-)>;
+type WorldResetEntityFilter = Or<(With<SectorScoped>, With<FleetUnit>)>;
 
 /// Handles [`LoadSaveDataMessage`] and [`ResetProgressMessage`] in `Update` (even while paused).
 #[allow(clippy::too_many_arguments)]
@@ -248,7 +262,7 @@ pub fn save_load_system(
     mut sector_res: SectorWorldResources,
     mut msgs: SaveLoadMessages,
     mut player_q: PlayerRestoreQuery,
-    old_entities_q: Query<Entity, SectorEntityFilter>,
+    old_entities_q: Query<Entity, WorldResetEntityFilter>,
 ) {
     let pending_load = msgs.load_msgs.read().last().cloned();
     let mut pending_reset = false;
@@ -264,14 +278,16 @@ pub fn save_load_system(
         *ammo = AmmoStock::default();
         *fleet_state = FleetCommandState::default();
         *defense_state = DefenseWaveState::default();
-        player_input.weapon_archetype_override = None;
+        *player_input = PlayerInput::default();
 
-        for entity in &old_entities_q {
-            commands.entity(entity).despawn();
-        }
+        despawn_sector_scoped(&mut commands, old_entities_q.iter());
         sector_res.alien_respawns.timers.clear();
         sector_res.box_respawns.timers.clear();
+        *sector_res.rng = SimRng::default();
+        *sector_res.next_alien_id = NextAlienId::default();
+        *sector_res.sim_tick_counter = SimTickCounter::default();
         *sector_res.sector_registry = SectorRegistry::default();
+        *sector_res.clock_timers = SimClockTimers::default();
         *sector_res.raid_state = SectorRaidState::default();
         *sector_res.transit_registry = FleetTransitRegistry::default();
         *sector_res.reserve_state = EmpireReserveState::default();
@@ -374,6 +390,7 @@ pub fn save_load_system(
         max_mw,
     );
     loadout.recalculate_stats();
+    player_input.selected_ammo = data.selected_ammo;
     player_input.weapon_archetype_override = None;
 
     // 3. Restore ammo capacities and clamped reserves
@@ -386,17 +403,19 @@ pub fn save_load_system(
     ammo.rockets = data.ammo_rockets.min(ammo.rockets_capacity);
 
     // 4. Transition and cleanly repopulate target sector
-    for entity in &old_entities_q {
-        commands.entity(entity).despawn();
-    }
+    despawn_sector_scoped(&mut commands, old_entities_q.iter());
     sector_res.alien_respawns.timers.clear();
     sector_res.box_respawns.timers.clear();
-    sector_res
+    let restored_elapsed = sector_res
         .sector_registry
         .load_from_saved_states(data.sector_outposts);
+    *sector_res.clock_timers = SimClockTimers {
+        sim_elapsed_secs: restored_elapsed,
+        ..Default::default()
+    };
     sector_res
         .raid_state
-        .load_from_saved_states(data.raid_states);
+        .load_from_saved_states(data.raid_states, data.offscreen_raids);
     sector_res
         .transit_registry
         .load_from_saved(data.transit_squads);
@@ -405,8 +424,11 @@ pub fn save_load_system(
     *sector_res.empire_cache = EmpireOverviewCache::default();
 
     // Reset fleet command state before populate_sector_entities so restored garrisons
-    // and FlagshipWing units allocate distinct monotonic unit IDs.
-    *fleet_state = FleetCommandState::default();
+    // and FlagshipWing units allocate distinct monotonic unit IDs, preserving saved default_stance.
+    *fleet_state = FleetCommandState {
+        default_stance: data.default_stance,
+        next_unit_id: 0,
+    };
 
     let prev_sector = sector_res.active_sector.current;
     sector_res.active_sector.current = data.sector;
@@ -475,17 +497,20 @@ pub fn save_load_system(
         let raw_slot =
             calculate_escort_slot_position(from_bevy_vec2(arrival_pos), 0.0, slot, total_saved);
         let clamped_slot = to_bevy_vec2(clamp_to_world_bounds(raw_slot, sector_def.world_bounds));
+        let restored_order = default_order_for_stance(data.default_stance, clamped_slot);
         spawn_fleet_unit(
             &mut commands,
             &mut fleet_state,
-            saved.kind,
-            clamped_slot,
-            0.0,
-            slot,
-            FleetOrder::EscortFlagship,
-            FleetAssignment::FlagshipWing,
-            Some(saved.hp),
-            Some(saved.shield),
+            FleetSpawnParams {
+                kind: saved.kind,
+                pos: clamped_slot,
+                heading: 0.0,
+                slot_index: slot,
+                order: restored_order,
+                assignment: FleetAssignment::FlagshipWing,
+                hp_override: Some(saved.hp),
+                shield_override: Some(saved.shield),
+            },
         );
         slot += 1;
     }

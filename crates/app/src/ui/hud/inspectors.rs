@@ -1,0 +1,432 @@
+//! Tactical Mining Hub Inspector and Outpost Factory Inspector + Base Raid Warning Banner systems.
+
+use bevy::ecs::system::SystemParam;
+use bevy::prelude::*;
+use domain::combat::is_destroyed;
+use domain::economy::format_credits_short;
+use domain::fleet::{FleetAssignment, FleetUnitKind};
+use domain::industry::{
+    FactoryKind, MAX_MINING_HUB_TIER, MINING_HUB_CREDIT_COST, MINING_HUB_SCRAP_COST,
+    calculate_structure_repair_cost, factory_stats, hub_bot_cap, mining_hub_upgrade_cost,
+};
+use sim::{
+    EmpireOverviewCache, EmpireReserveState, FleetUnit, Health, MiningBot, MiningHub,
+    OutpostFactory, OutpostRaidStartedMessage, PlayerProgression, Shield,
+};
+
+use crate::input::{ControlMode, FleetSelection};
+
+use super::super::theme::UiButtonStyle;
+use super::*;
+
+#[derive(SystemParam)]
+pub(in super::super) struct FactoryInspectorRes<'w> {
+    time: Res<'w, Time>,
+    control_mode: Res<'w, ControlMode>,
+    progression: Res<'w, PlayerProgression>,
+    fleet_selection: Res<'w, FleetSelection>,
+    empire_cache: Res<'w, EmpireOverviewCache>,
+    reserve_state: Res<'w, EmpireReserveState>,
+    anim: ResMut<'w, HudAnimationState>,
+}
+
+/// Keeps the Tactical Factory Inspector card and pulsing Base Raid Warning Banner synced.
+#[allow(clippy::type_complexity)]
+pub(in super::super) fn update_factory_inspector_and_raid_banner_system(
+    mut res: FactoryInspectorRes,
+    mut raid_msgs: MessageReader<OutpostRaidStartedMessage>,
+    factories_q: Query<(&OutpostFactory, &Health, &Shield)>,
+    mut nodes_q: ParamSet<(
+        Query<&mut Node, With<FactoryInspectorCard>>,
+        Query<&mut Node, With<FactoryForgeRecipeRow>>,
+        Query<&mut Node, With<FactoryShipyardRecipeRow>>,
+        Query<&mut Node, With<FactoryShipyardControlsRow>>,
+        Query<&mut Node, With<FactoryInspectorStatusPill>>,
+        Query<&mut Node, With<RaidAlertBanner>>,
+        Query<&mut Node, With<FactoryInspectorRepairButton>>,
+    )>,
+    mut text_q: ParamSet<(
+        Query<&mut Text, With<FactoryInspectorTitleText>>,
+        Query<&mut Text, With<FactoryInspectorStatsText>>,
+        Query<&mut Text, With<FactoryInspectorStatusPillText>>,
+        Query<&mut Text, With<FactoryPauseButtonText>>,
+        Query<&mut Text, With<FactoryOutputModeButtonText>>,
+        Query<&mut Text, With<FactoryInspectorRepairText>>,
+    )>,
+    mut btns_q: ParamSet<(
+        Query<(&FactoryForgeRecipeBtn, &mut UiButtonStyle)>,
+        Query<(&FactoryShipyardRecipeBtn, &mut UiButtonStyle)>,
+        Query<&mut UiButtonStyle, With<FactoryPauseButton>>,
+        Query<&mut UiButtonStyle, With<FactoryOutputModeButton>>,
+        Query<&mut UiButtonStyle, With<FactoryInspectorRepairButton>>,
+    )>,
+) {
+    if raid_msgs.read().next().is_some() {
+        res.anim.raid_banner_timer = 6.0;
+    }
+    if res.anim.raid_banner_timer > 0.0 {
+        res.anim.raid_banner_timer = (res.anim.raid_banner_timer - res.time.delta_secs()).max(0.0);
+    }
+    if let Ok(mut bnode) = nodes_q.p5().single_mut() {
+        bnode.display = if res.anim.raid_banner_timer > 0.0 {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+
+    let selected_factory = if *res.control_mode == ControlMode::TacticalCommand {
+        res.fleet_selection.selected_factory_id.and_then(|id| {
+            factories_q
+                .iter()
+                .find(|(f, hp, _)| f.structure_id == id && !is_destroyed(hp.current))
+        })
+    } else {
+        None
+    };
+
+    let Some((factory, hp, sh)) = selected_factory else {
+        if let Ok(mut card_node) = nodes_q.p0().single_mut() {
+            card_node.display = Display::None;
+        }
+        return;
+    };
+
+    if let Ok(mut card_node) = nodes_q.p0().single_mut() {
+        card_node.display = Display::Flex;
+    }
+    let fstats = factory_stats(factory.kind);
+
+    if let Ok(mut title) = text_q.p0().single_mut() {
+        set_text_if_changed(&mut title, fstats.display_name);
+    }
+    if let Ok(mut stats) = text_q.p1().single_mut() {
+        let pct = (factory.cycle_progress * 100.0).clamp(0.0, 100.0);
+        let recipe_str = match factory.kind {
+            FactoryKind::ScrapSmelter => "25 Ore → +1.8K C / +12 Scrap".to_string(),
+            FactoryKind::MunitionsForge => {
+                format!("Recipe: {}", factory.forge_recipe.short_label())
+            }
+            FactoryKind::FleetShipyard => {
+                format!("Recipe: {}", factory.shipyard_recipe.short_label())
+            }
+        };
+        let next = format!(
+            "Progress: {:.0}%  •  {}\nHP: {:.0}/{:.0}  •  SHD: {:.0}/{:.0}",
+            pct, recipe_str, hp.current, hp.max, sh.current, sh.max
+        );
+        set_text_if_changed(&mut stats, &next);
+    }
+
+    let eco = &res.empire_cache.economy;
+    let supply_cap = eco.global_supply_cap;
+    let total_supply = eco
+        .total_fleet_ships
+        .saturating_add(res.reserve_state.pool.total());
+    let status_pill_label: Option<&'static str> = if factory.paused {
+        Some("PAUSED")
+    } else if factory.kind == FactoryKind::FleetShipyard
+        && res.reserve_state.shipyards_globally_paused
+    {
+        Some("ALL SHIPYARDS PAUSED")
+    } else if factory.kind == FactoryKind::FleetShipyard && total_supply >= supply_cap {
+        Some("GLOBAL SUPPLY CAP REACHED")
+    } else {
+        None
+    };
+
+    if let Ok(mut pill_node) = nodes_q.p4().single_mut() {
+        pill_node.display = if status_pill_label.is_some() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+    if let Some(label) = status_pill_label
+        && let Ok(mut ptext) = text_q.p2().single_mut()
+    {
+        set_text_if_changed(&mut ptext, label);
+    }
+
+    if let Ok(mut frow) = nodes_q.p1().single_mut() {
+        frow.display = if factory.kind == FactoryKind::MunitionsForge {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+    if let Ok(mut srow) = nodes_q.p2().single_mut() {
+        srow.display = if factory.kind == FactoryKind::FleetShipyard {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+    if let Ok(mut crow) = nodes_q.p3().single_mut() {
+        crow.display = if factory.kind == FactoryKind::FleetShipyard {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+
+    if factory.kind == FactoryKind::FleetShipyard {
+        let pause_label = if factory.paused {
+            "[RESUME]"
+        } else {
+            "[PAUSE]"
+        };
+        if let Ok(mut t) = text_q.p3().single_mut() {
+            set_text_if_changed(&mut t, pause_label);
+        }
+        let out_label = format!("[OUTPUT: {}]", factory.output_mode.short_label());
+        if let Ok(mut t) = text_q.p4().single_mut() {
+            set_text_if_changed(&mut t, &out_label);
+        }
+        if let Ok(mut style) = btns_q.p2().single_mut() {
+            *style = if factory.paused {
+                UiButtonStyle::amber()
+            } else {
+                UiButtonStyle::subtle()
+            };
+        }
+        if let Ok(mut style) = btns_q.p3().single_mut() {
+            *style = UiButtonStyle::primary();
+        }
+    }
+
+    for (btn, mut style) in &mut btns_q.p0() {
+        *style = if btn.0 == factory.forge_recipe {
+            UiButtonStyle::active()
+        } else {
+            UiButtonStyle::subtle()
+        };
+    }
+    for (btn, mut style) in &mut btns_q.p1() {
+        *style = if btn.0 == factory.shipyard_recipe {
+            UiButtonStyle::emerald()
+        } else {
+            UiButtonStyle::subtle()
+        };
+    }
+
+    let damaged = hp.current < hp.max - 1.0;
+    if let Ok(mut rnode) = nodes_q.p6().single_mut() {
+        rnode.display = if damaged {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+    if damaged {
+        let (r_credits, r_scrap) = calculate_structure_repair_cost(
+            hp.current,
+            hp.max,
+            fstats.credit_cost,
+            fstats.scrap_cost,
+        );
+        let affordable = res.progression.credits >= r_credits && res.progression.scrap >= r_scrap;
+        let label = format!(
+            "REPAIR ({} C + {} Scrap)",
+            format_credits_short(r_credits),
+            r_scrap
+        );
+        if let Ok(mut rtext) = text_q.p5().single_mut() {
+            set_text_if_changed(&mut rtext, &label);
+        }
+        if let Ok(mut rstyle) = btns_q.p4().single_mut() {
+            *rstyle = if affordable {
+                UiButtonStyle::emerald()
+            } else {
+                UiButtonStyle::disabled()
+            };
+        }
+    }
+}
+
+/// Keeps the Tactical Mining Hub Inspector card synced to the currently selected [`MiningHub`].
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(in super::super) fn update_hub_inspector_system(
+    control_mode: Res<ControlMode>,
+    progression: Res<PlayerProgression>,
+    fleet_selection: Res<FleetSelection>,
+    hubs_q: Query<(&MiningHub, &Health, &Shield)>,
+    bots_q: Query<(&MiningBot, &Health), Without<MiningHub>>,
+    fleet_q: Query<(&FleetUnit, &Health), (Without<MiningHub>, Without<MiningBot>)>,
+    mut card_q: Query<
+        &mut Node,
+        (
+            With<HubInspectorCard>,
+            Without<HubInspectorAssignButton>,
+            Without<HubInspectorRepairButton>,
+        ),
+    >,
+    mut text_q: ParamSet<(
+        Query<&mut Text, With<HubInspectorTitleText>>,
+        Query<&mut Text, With<HubInspectorStatsText>>,
+        Query<&mut Text, With<HubInspectorGarrisonText>>,
+        Query<&mut Text, With<HubInspectorUpgradeText>>,
+        Query<&mut Text, With<HubInspectorRepairText>>,
+    )>,
+    mut btn_q: ParamSet<(
+        Query<&mut UiButtonStyle, With<HubInspectorUpgradeButton>>,
+        Query<(&mut UiButtonStyle, &mut Node), With<HubInspectorAssignButton>>,
+        Query<&mut UiButtonStyle, With<HubInspectorRecallButton>>,
+        Query<
+            (&mut UiButtonStyle, &mut Node),
+            (
+                With<HubInspectorRepairButton>,
+                Without<HubInspectorCard>,
+                Without<HubInspectorAssignButton>,
+            ),
+        >,
+    )>,
+) {
+    let selected_hub = if *control_mode == ControlMode::TacticalCommand {
+        fleet_selection.selected_hub_id.and_then(|id| {
+            hubs_q
+                .iter()
+                .find(|(h, hp, _)| h.structure_id == id && !is_destroyed(hp.current))
+        })
+    } else {
+        None
+    };
+
+    let Ok(mut card_node) = card_q.single_mut() else {
+        return;
+    };
+
+    let Some((hub, hp, sh)) = selected_hub else {
+        card_node.display = Display::None;
+        return;
+    };
+
+    card_node.display = Display::Flex;
+
+    let bot_cap = hub_bot_cap(hub.tier);
+    let active_bots = bots_q
+        .iter()
+        .filter(|(b, bhp)| b.hub_structure_id == hub.structure_id && !is_destroyed(bhp.current))
+        .count();
+
+    let (mut gar_v, mut gar_a, mut gar_f) = (0u32, 0u32, 0u32);
+    for (unit, uhp) in &fleet_q {
+        if is_destroyed(uhp.current) {
+            continue;
+        }
+        if matches!(
+            unit.assignment,
+            FleetAssignment::Garrison { hub_id, .. } if hub_id == hub.structure_id
+        ) {
+            match unit.kind {
+                FleetUnitKind::VanguardInterceptor => gar_v += 1,
+                FleetUnitKind::AegisSupportDrone => gar_a += 1,
+                FleetUnitKind::SiegeFrigate => gar_f += 1,
+            }
+        }
+    }
+    let gar_total = gar_v + gar_a + gar_f;
+
+    if let Ok(mut title) = text_q.p0().single_mut() {
+        let next = format!("MINING HUB (TIER {} / {})", hub.tier, MAX_MINING_HUB_TIER);
+        set_text_if_changed(&mut title, &next);
+    }
+    if let Ok(mut stats) = text_q.p1().single_mut() {
+        let next = format!(
+            "Bots: {} / {}  •  HP: {:.0}/{:.0}  •  SHD: {:.0}/{:.0}",
+            active_bots, bot_cap, hp.current, hp.max, sh.current, sh.max
+        );
+        set_text_if_changed(&mut stats, &next);
+    }
+    if let Ok(mut gtext) = text_q.p2().single_mut() {
+        let noun = if gar_total == 1 { "ship" } else { "ships" };
+        let next = format!("Garrison: {gar_total} {noun} ({gar_v}V / {gar_a}A / {gar_f}F)");
+        set_text_if_changed(&mut gtext, &next);
+    }
+
+    let (upg_label, can_upgrade) = if hub.tier >= MAX_MINING_HUB_TIER {
+        ("MAX TIER".to_string(), false)
+    } else if let Some(cost) = mining_hub_upgrade_cost(hub.tier + 1) {
+        let affordable = progression.credits >= cost.credits
+            && progression.scrap >= cost.scrap
+            && progression.ore >= cost.ore;
+        (
+            format!(
+                "UPGRADE TO TIER {} ({}C / {}S / {} Ore)",
+                hub.tier + 1,
+                format_credits_short(cost.credits),
+                cost.scrap,
+                cost.ore
+            ),
+            affordable,
+        )
+    } else {
+        ("MAX TIER".to_string(), false)
+    };
+
+    if let Ok(mut utext) = text_q.p3().single_mut() {
+        set_text_if_changed(&mut utext, &upg_label);
+    }
+    if let Ok(mut style) = btn_q.p0().single_mut() {
+        *style = if can_upgrade {
+            UiButtonStyle::amber()
+        } else {
+            UiButtonStyle::disabled()
+        };
+    }
+    if let Ok((mut style, mut node)) = btn_q.p1().single_mut() {
+        let has_selected = !fleet_selection.selected_unit_ids.is_empty();
+        node.display = if has_selected {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        *style = if has_selected {
+            UiButtonStyle::primary()
+        } else {
+            UiButtonStyle::disabled()
+        };
+    }
+    if let Ok(mut style) = btn_q.p2().single_mut() {
+        *style = if gar_total > 0 {
+            UiButtonStyle::subtle()
+        } else {
+            UiButtonStyle::disabled()
+        };
+    }
+
+    let damaged = hp.current < hp.max - 1.0;
+    let (r_credits, r_scrap) = if damaged {
+        calculate_structure_repair_cost(
+            hp.current,
+            hp.max,
+            MINING_HUB_CREDIT_COST,
+            MINING_HUB_SCRAP_COST,
+        )
+    } else {
+        (0, 0)
+    };
+    if let Ok((mut rstyle, mut rnode)) = btn_q.p3().single_mut() {
+        rnode.display = if damaged {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        let affordable = progression.credits >= r_credits && progression.scrap >= r_scrap;
+        *rstyle = if affordable {
+            UiButtonStyle::emerald()
+        } else {
+            UiButtonStyle::disabled()
+        };
+    }
+    if damaged {
+        let label = format!(
+            "REPAIR ({} C + {} Scrap)",
+            format_credits_short(r_credits),
+            r_scrap
+        );
+        if let Ok(mut rtext) = text_q.p4().single_mut() {
+            set_text_if_changed(&mut rtext, &label);
+        }
+    }
+}

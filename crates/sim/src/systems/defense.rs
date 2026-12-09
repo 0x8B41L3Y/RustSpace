@@ -10,7 +10,6 @@ use domain::defense::{
     WARP_CORE_MAX_SHIELD, WARP_CORE_POSITION, can_place_turret, generate_defense_wave,
     turret_sell_refund, turret_stats, wave_clear_reward,
 };
-use domain::fleet::calculate_escort_slot_position;
 use domain::industry::StructureKind;
 use domain::models::{Faction, LaserAmmoType, Position};
 use domain::movement::clamp_to_world_bounds;
@@ -18,10 +17,8 @@ use domain::projectile::calculate_spread_angle;
 use domain::sector::SectorId;
 
 use crate::components::{
-    Alien, AlliedShieldTether, AmbientShip, AsteroidNode, BaseSafeZone, CombatDamageTimer,
-    Combatant, DashState, DefenseTurret, FireCooldown, FleetOrder, FleetUnit, Health, HomingRocket,
-    JumpGate, LaserProjectile, LastHitTime, LootPickup, MiningBot, MiningHub, OutpostFactory,
-    Player, Position2D, ProximityMine, Shield, WarpCore,
+    Alien, CombatDamageTimer, Combatant, DashState, DefenseTurret, FireCooldown, FleetUnit, Health,
+    LaserProjectile, LastHitTime, Player, Position2D, SectorScoped, Shield, WarpCore,
 };
 use crate::messages::{
     DefenseCoreDestroyedMessage, DefenseWaveClearedMessage, DefenseWaveStartedMessage,
@@ -36,7 +33,8 @@ use crate::resources::{
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::combat::{CombatHitMessages, CombatantHitQuery, apply_combat_hit};
-use super::sectors::populate_sector_entities;
+use super::industry::spawn_outpost_turret;
+use super::sectors::{despawn_sector_scoped, populate_sector_entities, reposition_flagship_wing};
 use super::spawn_alien_entity;
 
 const FLAK_BOLT_COUNT: usize = 4;
@@ -55,6 +53,7 @@ const PERIMETER_RIFTS: [Vec2; 4] = [
 pub(super) fn spawn_warp_core(commands: &mut Commands) {
     let pos = to_bevy_vec2(WARP_CORE_POSITION);
     commands.spawn((
+        SectorScoped,
         WarpCore,
         Combatant {
             faction: Faction::Player,
@@ -166,31 +165,7 @@ pub fn process_defense_commands_system(
         progression.scrap -= stats.scrap_cost;
         existing_positions.push(candidate);
 
-        commands.spawn((
-            DefenseTurret {
-                structure_id: 0,
-                kind: msg.kind,
-                aim_angle: 0.0,
-                pulse_timer: 0.0,
-            },
-            Combatant {
-                faction: Faction::Player,
-                hit_radius: stats.hit_radius,
-                is_targetable: true,
-            },
-            Position2D(msg.position),
-            Transform::from_xyz(msg.position.x, msg.position.y, 6.5),
-            Health {
-                current: stats.hp,
-                max: stats.hp,
-            },
-            Shield {
-                current: stats.shield,
-                max: stats.shield,
-            },
-            CombatDamageTimer::default(),
-            FireCooldown(0.0),
-        ));
+        spawn_outpost_turret(&mut commands, 0, msg.kind, msg.position, None, None);
     }
 
     // 3. Start Defense Wave Early
@@ -275,6 +250,7 @@ pub fn defense_turret_system(
                             let muzzle = snap.pos
                                 + Vec2::new(bolt_angle.cos(), bolt_angle.sin()) * stats.hit_radius;
                             commands.spawn((
+                                SectorScoped,
                                 LaserProjectile {
                                     faction: Faction::Player,
                                     owner_entity: Some(snap.entity),
@@ -528,25 +504,7 @@ pub fn defense_wave_director_system(
         ),
         Without<Player>,
     >,
-    arena_entities_q: Query<
-        Entity,
-        Or<(
-            With<Alien>,
-            With<WarpCore>,
-            With<DefenseTurret>,
-            With<MiningHub>,
-            With<OutpostFactory>,
-            With<MiningBot>,
-            With<AsteroidNode>,
-            With<LaserProjectile>,
-            With<HomingRocket>,
-            With<JumpGate>,
-            With<LootPickup>,
-            With<BaseSafeZone>,
-            With<ProximityMine>,
-            With<AmbientShip>,
-        )>,
-    >,
+    arena_entities_q: Query<Entity, With<SectorScoped>>,
 ) {
     if res.active_sector.current != SectorId::DefenseGate {
         if res.defense_state.active {
@@ -579,9 +537,7 @@ pub fn defense_wave_director_system(
         msgs.core_destroyed
             .write(DefenseCoreDestroyedMessage { wave_reached });
 
-        for entity in &arena_entities_q {
-            commands.entity(entity).despawn();
-        }
+        despawn_sector_scoped(&mut commands, arena_entities_q.iter());
         res.alien_respawns.timers.clear();
         res.box_respawns.timers.clear();
 
@@ -608,28 +564,14 @@ pub fn defense_wave_director_system(
             shield.current = shield.max;
         }
 
-        let bounds = res.config.world_bounds();
-        let total_fleet = fleet_q
-            .iter()
-            .filter(|(_, _, _, _, _, hp)| !is_destroyed(hp.current))
-            .count();
-        let mut slot = 0usize;
-        for (entity, mut unit, mut fpos, mut ftf, mut fshield, fhp) in &mut fleet_q {
-            if is_destroyed(fhp.current) {
-                continue;
-            }
-            unit.slot_index = slot;
-            unit.order = FleetOrder::EscortFlagship;
-            let raw_slot =
-                calculate_escort_slot_position(from_bevy_vec2(respawn_pos), 0.0, slot, total_fleet);
-            let clamped = to_bevy_vec2(clamp_to_world_bounds(raw_slot, bounds));
-            fpos.0 = clamped;
-            ftf.translation.x = clamped.x;
-            ftf.translation.y = clamped.y;
-            fshield.current = fshield.max;
-            commands.entity(entity).remove::<AlliedShieldTether>();
-            slot += 1;
-        }
+        reposition_flagship_wing(
+            &mut commands,
+            respawn_pos,
+            0.0,
+            res.config.world_bounds(),
+            true,
+            fleet_q.iter_mut(),
+        );
 
         msgs.sector_changed.write(SectorChangedMessage {
             from: SectorId::DefenseGate,

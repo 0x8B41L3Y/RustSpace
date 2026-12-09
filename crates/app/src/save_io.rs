@@ -12,16 +12,18 @@ use domain::fleet::FleetAssignment;
 use domain::save::{SaveData, SavedFleetUnit, decode_and_validate_save, encode_save};
 use sim::{
     ActiveSector, AmmoStock, DefenseTurret, DefenseWaveState, EmpireReserveState,
-    FleetTransitRegistry, FleetUnit, Health, LoadSaveDataMessage, MiningHub, OutpostFactory,
-    Player, PlayerLoadout, PlayerProgression, Position2D, ResetProgressMessage,
-    SectorChangedMessage, SectorRaidState, SectorRegistry, Shield, ShipHullChangedMessage,
-    SimPaused, collect_sector_outposts_for_save, extract_save_data,
+    FleetCommandState, FleetTransitRegistry, FleetUnit, Health, LoadSaveDataMessage, MiningHub,
+    OutpostFactory, Player, PlayerInput, PlayerLoadout, PlayerProgression, Position2D,
+    ResetProgressMessage, SaveSnapshotInput, SectorChangedMessage, SectorRaidState, SectorRegistry,
+    Shield, ShipHullChangedMessage, SimClockTimers, SimPaused, SimUpdateSet,
+    collect_sector_outposts_for_save, extract_save_data,
 };
 
 use crate::AppSet;
 use crate::audio::UiSoundEvent;
+use crate::input::FleetSelection;
 use crate::ui::toast::{ToastKind, UiToastMessage};
-use crate::ui::{ActiveModal, UiState};
+use crate::ui::{ActiveModal, HudAlertFeed, UiState};
 
 pub const SAVES_DIR: &str = "saves";
 pub const AUTOSAVE_PATH: &str = "saves/autosave.json";
@@ -73,16 +75,12 @@ impl Plugin for SavePersistencePlugin {
             .add_systems(
                 Update,
                 handle_save_ui_commands_system
-                    .after(sim::systems::process_economy_and_loadout_system)
+                    .after(AppSet::Input)
+                    .after(sim::systems::process_outpost_commands_system)
                     .before(sim::systems::save_load_system)
-                    .in_set(AppSet::Ui),
+                    .in_set(SimUpdateSet),
             )
-            .add_systems(
-                Update,
-                autosave_system
-                    .after(sim::systems::save_load_system)
-                    .in_set(AppSet::Ui),
-            );
+            .add_systems(Update, autosave_system.in_set(AppSet::Ui));
     }
 }
 
@@ -273,9 +271,12 @@ struct SaveSnapshotQueries<'w, 's> {
     ammo: Res<'w, AmmoStock>,
     defense_state: Res<'w, DefenseWaveState>,
     sector_registry: Res<'w, SectorRegistry>,
+    clock_timers: Res<'w, SimClockTimers>,
     raid_state: Res<'w, SectorRaidState>,
     transit_registry: Res<'w, FleetTransitRegistry>,
     reserve_state: Res<'w, EmpireReserveState>,
+    fleet_state: Res<'w, FleetCommandState>,
+    player_input: Res<'w, PlayerInput>,
     player_q: Query<'w, 's, (&'static Position2D, &'static Health, &'static Shield), With<Player>>,
     fleet_q: Query<'w, 's, (&'static FleetUnit, &'static Health, &'static Shield), Without<Player>>,
     hubs_q: HubSaveQuery<'w, 's>,
@@ -308,6 +309,7 @@ impl SaveSnapshotQueries<'_, '_> {
         let fleet_units = fleet_items.into_iter().map(|(_, _, s)| s).collect();
         let sector_outposts = collect_sector_outposts_for_save(
             self.active_sector.current,
+            self.clock_timers.sim_elapsed_secs,
             &self.sector_registry,
             self.hubs_q.iter(),
             self.turrets_q.iter(),
@@ -315,23 +317,27 @@ impl SaveSnapshotQueries<'_, '_> {
             self.fleet_q.iter(),
         );
         let raid_states = self.raid_state.to_saved_raid_states();
+        let offscreen_raids = self.raid_state.to_saved_offscreen_raids();
         let transit_squads = self.transit_registry.squads.clone();
-        Some(extract_save_data(
-            &self.active_sector,
-            pos.0,
-            hp,
-            sh,
-            &self.progression,
-            &self.loadout,
-            &self.ammo,
+        Some(extract_save_data(SaveSnapshotInput {
+            active_sector: &self.active_sector,
+            player_pos: pos.0,
+            player_hp: hp,
+            player_shield: sh,
+            progression: &self.progression,
+            loadout: &self.loadout,
+            ammo: &self.ammo,
             fleet_units,
-            self.defense_state.highest_wave_cleared,
+            highest_defense_wave: self.defense_state.highest_wave_cleared,
             sector_outposts,
             raid_states,
             transit_squads,
-            self.reserve_state.pool,
-            self.reserve_state.shipyards_globally_paused,
-        ))
+            reserve_pool: self.reserve_state.pool,
+            shipyards_globally_paused: self.reserve_state.shipyards_globally_paused,
+            default_stance: self.fleet_state.default_stance,
+            selected_ammo: self.player_input.selected_ammo,
+            offscreen_raids,
+        }))
     }
 }
 
@@ -340,6 +346,8 @@ fn handle_save_ui_commands_system(
     mut commands_reader: MessageReader<SaveUiCommand>,
     mut save_state: ResMut<SaveRuntimeState>,
     mut ui_state: ResMut<UiState>,
+    mut alert_feed: ResMut<HudAlertFeed>,
+    mut fleet_selection: ResMut<FleetSelection>,
     snap_q: SaveSnapshotQueries,
     mut load_msgs: MessageWriter<LoadSaveDataMessage>,
     mut reset_msgs: MessageWriter<ResetProgressMessage>,
@@ -406,13 +414,15 @@ fn handle_save_ui_commands_system(
                     Ok(data) => {
                         save_state.suppress_next_autosave = true;
                         save_state.reset_confirm_armed = false;
+                        alert_feed.clear();
+                        *fleet_selection = FleetSelection::default();
+                        ui_state.clear_transient_state();
                         load_msgs.write(LoadSaveDataMessage { data });
                         toasts.write(UiToastMessage {
                             kind: ToastKind::Info,
                             text: format!("Imported: {filename}"),
                         });
                         ui_sound.write(UiSoundEvent::Success);
-                        ui_state.modal_dirty = true;
                     }
                     Err(err) => {
                         toasts.write(UiToastMessage {
@@ -431,12 +441,14 @@ fn handle_save_ui_commands_system(
                 save_state.reset_confirm_armed = false;
                 save_state.autosave_after_reset = true;
                 save_state.suppress_next_autosave = false;
+                alert_feed.clear();
+                *fleet_selection = FleetSelection::default();
+                ui_state.clear_transient_state();
                 reset_msgs.write(ResetProgressMessage);
                 toasts.write(UiToastMessage {
                     kind: ToastKind::Warning,
                     text: "Progress Reset — Starting Fresh in Frontier Bay".to_string(),
                 });
-                ui_state.modal_dirty = true;
             }
         }
     }

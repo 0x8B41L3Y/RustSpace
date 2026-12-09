@@ -9,19 +9,18 @@ use serde::{Deserialize, Serialize};
 use crate::config::{MAX_UPGRADE_TIER, item_catalog, reactor_core_catalog};
 use crate::equipment::{calculate_equipment_bonuses, trim_loadout_for_hull};
 use crate::fleet::{
-    EmpireReservePool, FleetUnitKind, MAX_SECTOR_FLEET_UNITS, SavedGarrisonUnit, TransitSquad,
-    calculate_transit_duration, fleet_unit_stats, hull_command_capacity,
+    EmpireReservePool, FleetStance, FleetUnitKind, MAX_SECTOR_FLEET_UNITS, SavedGarrisonUnit,
+    TransitSquad, calculate_transit_duration, fleet_unit_stats, hull_command_capacity,
 };
 use crate::industry::{
-    MAX_MINING_HUB_TIER, SavedSectorRaidState, SavedSectorState, StructureKind,
-    mining_hub_tier_stats, sector_is_contested_for_raids, sector_supports_outposts,
-    structure_stats,
+    MAX_MINING_HUB_TIER, SavedOffscreenRaid, SavedSectorRaidState, SavedSectorState,
+    sector_is_contested_for_raids, sector_supports_outposts, structure_max_pools,
 };
-use crate::models::{InventoryItem, Position};
+use crate::models::{InventoryItem, ItemType, LaserAmmoType, Position};
 use crate::movement::clamp_to_world_bounds;
 use crate::progression::{
-    MAX_SHIP_UPGRADE_TIER, ShipHullId, ShipSystemUpgrades, calculate_hull_and_perk_stats,
-    ship_hull_def,
+    MAX_SHIP_UPGRADE_TIER, ShipHullId, ShipSystemUpgrades, calculate_effective_ammo_capacities,
+    calculate_hull_and_perk_stats, ship_hull_def,
 };
 use crate::sector::{SectorId, sector_definition};
 
@@ -30,6 +29,12 @@ pub const SAVE_FORMAT_VERSION: u32 = 1;
 
 /// Maximum accepted raw JSON size (1 MiB) to guard against oversized/corrupt inputs.
 pub const MAX_SAVE_JSON_BYTES: usize = 1024 * 1024;
+
+/// Sanity ceiling for persisted outpost structures per sector.
+pub const MAX_STRUCTURES_PER_SECTOR: usize = 128;
+
+/// Sanity ceiling for docked ships per class in [`EmpireReservePool`].
+pub const MAX_RESERVE_UNITS_PER_CLASS: u32 = 10_000;
 
 const FNV1A_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV1A_PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -99,20 +104,39 @@ pub struct SaveData {
     pub reserve_pool: EmpireReservePool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub shipyards_globally_paused: bool,
+    #[serde(default, skip_serializing_if = "FleetStance::is_default")]
+    pub default_stance: FleetStance,
+    #[serde(default, skip_serializing_if = "LaserAmmoType::is_default")]
+    pub selected_ammo: LaserAmmoType,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offscreen_raids: Vec<SavedOffscreenRaid>,
 }
 
 /// Strict validation error returned when decoding or verifying a save file fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SaveValidationError {
     MalformedJson(String),
-    UnsupportedVersion { found: u32, expected: u32 },
+    UnsupportedVersion {
+        found: u32,
+        expected: u32,
+    },
     ChecksumMismatch,
     NonFiniteOrNegativeStat(&'static str),
     UnknownItemId(String),
+    DuplicateItemId(String),
+    InvalidEquipmentSlot {
+        item_id: String,
+        expected_slot: &'static str,
+    },
     UnknownReactorId(String),
-    InvalidUpgradeTier { item_or_system: String, tier: u8 },
+    InvalidUpgradeTier {
+        item_or_system: String,
+        tier: u8,
+    },
     ActiveHullNotOwned,
     EquippedItemNotInInventory(String),
+    DuplicateSectorOutpost(SectorId),
+    InvalidTransitDestination(SectorId),
 }
 
 impl fmt::Display for SaveValidationError {
@@ -127,6 +151,14 @@ impl fmt::Display for SaveValidationError {
                 write!(f, "Invalid non-finite or negative stat: {field}")
             }
             Self::UnknownItemId(id) => write!(f, "Unknown equipment item ID: {id}"),
+            Self::DuplicateItemId(id) => write!(f, "Duplicate equipment item ID: {id}"),
+            Self::InvalidEquipmentSlot {
+                item_id,
+                expected_slot,
+            } => write!(
+                f,
+                "Equipment item '{item_id}' does not match {expected_slot} slot type"
+            ),
             Self::UnknownReactorId(id) => write!(f, "Unknown reactor core ID: {id}"),
             Self::InvalidUpgradeTier {
                 item_or_system,
@@ -135,6 +167,12 @@ impl fmt::Display for SaveValidationError {
             Self::ActiveHullNotOwned => write!(f, "Active ship hull is not in owned hulls list"),
             Self::EquippedItemNotInInventory(id) => {
                 write!(f, "Equipped item '{id}' is missing from inventory")
+            }
+            Self::DuplicateSectorOutpost(sector) => {
+                write!(f, "Duplicate sector outpost entry for {sector:?}")
+            }
+            Self::InvalidTransitDestination(sector) => {
+                write!(f, "Invalid transit squad destination sector: {sector:?}")
             }
         }
     }
@@ -234,6 +272,7 @@ pub fn validate_and_normalize_save_data(
             check_non_negative_finite(structure.position.y, "sector_outposts.position.y")?;
             check_non_negative_finite(structure.hp, "sector_outposts.hp")?;
             check_non_negative_finite(structure.shield, "sector_outposts.shield")?;
+            check_non_negative_finite(structure.cycle_progress, "sector_outposts.cycle_progress")?;
         }
         for unit in &sector_state.garrison_units {
             check_non_negative_finite(unit.hp, "sector_outposts.garrison_units.hp")?;
@@ -251,7 +290,19 @@ pub fn validate_and_normalize_save_data(
     for raid in &data.raid_states {
         check_non_negative_finite(raid.threat, "raid_states.threat")?;
     }
+    for raid in &data.offscreen_raids {
+        check_non_negative_finite(raid.raider_power, "offscreen_raids.raider_power")?;
+        check_non_negative_finite(
+            raid.initial_raider_power,
+            "offscreen_raids.initial_raider_power",
+        )?;
+    }
     for squad in &data.transit_squads {
+        if !sector_supports_outposts(squad.to_sector) {
+            return Err(SaveValidationError::InvalidTransitDestination(
+                squad.to_sector,
+            ));
+        }
         check_non_negative_finite(squad.remaining_secs, "transit_squads.remaining_secs")?;
         check_non_negative_finite(squad.total_secs, "transit_squads.total_secs")?;
         for unit in &squad.units {
@@ -260,11 +311,25 @@ pub fn validate_and_normalize_save_data(
         }
     }
 
-    // 2. Validate catalog item IDs, item tiers, and item stats
+    // 2. Validate catalog item IDs, uniqueness, item tiers, and item stats
     let catalog = item_catalog();
+    let mut seen_inventory_ids: Vec<&str> = Vec::with_capacity(data.inventory.len());
     for item in &data.inventory {
-        if !catalog.iter().any(|c| c.id == item.id) {
+        let Some(cat_item) = catalog.iter().find(|c| c.id == item.id) else {
             return Err(SaveValidationError::UnknownItemId(item.id.clone()));
+        };
+        if seen_inventory_ids.contains(&item.id.as_str()) {
+            return Err(SaveValidationError::DuplicateItemId(item.id.clone()));
+        }
+        seen_inventory_ids.push(item.id.as_str());
+        if item.item_type != cat_item.item_type {
+            return Err(SaveValidationError::InvalidEquipmentSlot {
+                item_id: item.id.clone(),
+                expected_slot: match cat_item.item_type {
+                    ItemType::Laser => "laser",
+                    ItemType::ShieldGenerator | ItemType::SpeedGenerator => "generator",
+                },
+            });
         }
         if item.tier < 1 || item.tier > MAX_UPGRADE_TIER {
             return Err(SaveValidationError::InvalidUpgradeTier {
@@ -320,14 +385,40 @@ pub fn validate_and_normalize_save_data(
         return Err(SaveValidationError::ActiveHullNotOwned);
     }
 
-    // 6. Validate every equipped laser/generator exists in inventory
-    for id in data
-        .equipped_lasers
-        .iter()
-        .chain(data.equipped_generators.iter())
-    {
-        if !data.inventory.iter().any(|item| item.id == *id) {
+    // 6. Validate every equipped laser/generator exists in inventory, is unique, and matches slot type
+    let mut seen_equipped_lasers: Vec<&str> = Vec::with_capacity(data.equipped_lasers.len());
+    for id in &data.equipped_lasers {
+        if seen_equipped_lasers.contains(&id.as_str()) {
+            return Err(SaveValidationError::DuplicateItemId(id.clone()));
+        }
+        seen_equipped_lasers.push(id.as_str());
+        let Some(item) = data.inventory.iter().find(|item| item.id == *id) else {
             return Err(SaveValidationError::EquippedItemNotInInventory(id.clone()));
+        };
+        if item.item_type != ItemType::Laser {
+            return Err(SaveValidationError::InvalidEquipmentSlot {
+                item_id: id.clone(),
+                expected_slot: "laser",
+            });
+        }
+    }
+    let mut seen_equipped_gens: Vec<&str> = Vec::with_capacity(data.equipped_generators.len());
+    for id in &data.equipped_generators {
+        if seen_equipped_gens.contains(&id.as_str()) {
+            return Err(SaveValidationError::DuplicateItemId(id.clone()));
+        }
+        seen_equipped_gens.push(id.as_str());
+        let Some(item) = data.inventory.iter().find(|item| item.id == *id) else {
+            return Err(SaveValidationError::EquippedItemNotInInventory(id.clone()));
+        };
+        if !matches!(
+            item.item_type,
+            ItemType::ShieldGenerator | ItemType::SpeedGenerator
+        ) {
+            return Err(SaveValidationError::InvalidEquipmentSlot {
+                item_id: id.clone(),
+                expected_slot: "generator",
+            });
         }
     }
 
@@ -378,10 +469,26 @@ pub fn validate_and_normalize_save_data(
         &data.equipped_generators,
         max_power_mw,
     );
-    data.player_hp = data.player_hp.min(hull_stats.max_hp);
+    data.player_hp = data.player_hp.clamp(1.0, hull_stats.max_hp);
     data.player_shield = data
         .player_shield
         .min(hull_stats.base_shield + eq_stats.total_shield_bonus);
+
+    // Clamp ammo & rocket stocks to effective upgraded capacities and reserve pool to sanity ceiling
+    let ammo_caps = calculate_effective_ammo_capacities(&data.system_upgrades);
+    data.ammo_plasma = data.ammo_plasma.min(ammo_caps.plasma);
+    data.ammo_cryo = data.ammo_cryo.min(ammo_caps.cryo);
+    data.ammo_acid = data.ammo_acid.min(ammo_caps.acid);
+    data.ammo_arc = data.ammo_arc.min(ammo_caps.arc);
+    data.ammo_sab = data.ammo_sab.min(ammo_caps.sab);
+    data.ammo_rockets = data.ammo_rockets.min(ammo_caps.rockets);
+
+    data.reserve_pool.vanguards = data.reserve_pool.vanguards.min(MAX_RESERVE_UNITS_PER_CLASS);
+    data.reserve_pool.aegis_drones = data
+        .reserve_pool
+        .aegis_drones
+        .min(MAX_RESERVE_UNITS_PER_CLASS);
+    data.reserve_pool.frigates = data.reserve_pool.frigates.min(MAX_RESERVE_UNITS_PER_CLASS);
 
     // 8. Normalize fleet units: drop destroyed units, clamp HP/shield, enforce hull command capacity
     let max_cmd = hull_command_capacity(data.active_hull);
@@ -402,35 +509,39 @@ pub fn validate_and_normalize_save_data(
     }
     data.fleet_units = normalized_fleet;
 
-    // 9. Normalize persistent sector outposts: keep only open sectors, deduplicate IDs, clamp coords/HP/shield
+    // 9. Normalize persistent sector outposts: reject duplicate sectors, keep only open sectors,
+    // deduplicate IDs, cap structures & combined garrison+sweep units, clamp coords/HP/shield/progress
+    let mut seen_outpost_sectors: Vec<SectorId> = Vec::with_capacity(data.sector_outposts.len());
     let mut seen_structure_ids: Vec<u64> = Vec::new();
     let mut normalized_outposts: Vec<SavedSectorState> =
         Vec::with_capacity(data.sector_outposts.len());
     for mut sector_state in data.sector_outposts {
+        if seen_outpost_sectors.contains(&sector_state.sector) {
+            return Err(SaveValidationError::DuplicateSectorOutpost(
+                sector_state.sector,
+            ));
+        }
+        seen_outpost_sectors.push(sector_state.sector);
         if !sector_supports_outposts(sector_state.sector) {
             continue;
         }
         let sec_bounds = sector_definition(sector_state.sector).world_bounds;
-        let mut valid_structures = Vec::with_capacity(sector_state.structures.len());
+        let mut valid_structures =
+            Vec::with_capacity(sector_state.structures.len().min(MAX_STRUCTURES_PER_SECTOR));
         for mut st in sector_state.structures {
+            if valid_structures.len() >= MAX_STRUCTURES_PER_SECTOR {
+                break;
+            }
             if st.structure_id == 0 || st.hp <= 0.0 || seen_structure_ids.contains(&st.structure_id)
             {
                 continue;
             }
             st.tier = st.tier.clamp(1, MAX_MINING_HUB_TIER);
-            let (max_hp, max_shield) = match st.kind {
-                StructureKind::MiningHub => {
-                    let tier_stats = mining_hub_tier_stats(st.tier);
-                    (tier_stats.max_hp, tier_stats.max_shield)
-                }
-                StructureKind::Turret(_) | StructureKind::Factory(_) => {
-                    let stats = structure_stats(st.kind);
-                    (stats.hp, stats.shield)
-                }
-            };
+            let (max_hp, max_shield) = structure_max_pools(st.kind, st.tier);
             st.position = clamp_to_world_bounds(st.position, sec_bounds);
             st.hp = st.hp.min(max_hp);
             st.shield = st.shield.min(max_shield);
+            st.cycle_progress = st.cycle_progress.clamp(0.0, 0.999_999);
             seen_structure_ids.push(st.structure_id);
             valid_structures.push(st);
         }
@@ -449,10 +560,11 @@ pub fn validate_and_normalize_save_data(
             unit.shield = unit.shield.min(stats.shield);
             valid_garrison.push(unit);
         }
+        let remaining_sector_slots = MAX_SECTOR_FLEET_UNITS.saturating_sub(valid_garrison.len());
         let mut valid_sweep: Vec<SavedFleetUnit> =
-            Vec::with_capacity(sector_state.sweep_units.len().min(MAX_SECTOR_FLEET_UNITS));
+            Vec::with_capacity(sector_state.sweep_units.len().min(remaining_sector_slots));
         for mut unit in sector_state.sweep_units {
-            if unit.hp <= 0.0 || valid_sweep.len() >= MAX_SECTOR_FLEET_UNITS {
+            if unit.hp <= 0.0 || valid_sweep.len() >= remaining_sector_slots {
                 continue;
             }
             let stats = fleet_unit_stats(unit.kind);
@@ -477,7 +589,7 @@ pub fn validate_and_normalize_save_data(
     }
     data.sector_outposts = normalized_outposts;
 
-    // 10. Normalize contested-sector raid threat states
+    // 10. Normalize contested-sector raid threat states and active off-screen raids
     let mut normalized_raids: Vec<SavedSectorRaidState> =
         Vec::with_capacity(data.raid_states.len());
     for mut raid in data.raid_states {
@@ -491,6 +603,24 @@ pub fn validate_and_normalize_save_data(
         normalized_raids.push(raid);
     }
     data.raid_states = normalized_raids;
+
+    let mut normalized_offscreen_raids: Vec<SavedOffscreenRaid> =
+        Vec::with_capacity(data.offscreen_raids.len());
+    for mut raid in data.offscreen_raids {
+        if !sector_is_contested_for_raids(raid.sector)
+            || raid.target_hub_id == 0
+            || raid.raider_power <= 0.0
+            || normalized_offscreen_raids
+                .iter()
+                .any(|r| r.sector == raid.sector)
+        {
+            continue;
+        }
+        raid.initial_raider_power = raid.initial_raider_power.max(raid.raider_power);
+        raid.remaining_raiders = raid.remaining_raiders.max(1);
+        normalized_offscreen_raids.push(raid);
+    }
+    data.offscreen_raids = normalized_offscreen_raids;
 
     // 11. Normalize cross-sector troop transit squads
     let mut seen_transit_ids: Vec<u64> = Vec::new();
@@ -591,6 +721,7 @@ mod tests {
                     shipyard_recipe: crate::industry::ShipyardRecipe::default(),
                     paused: false,
                     output_mode: crate::industry::ShipyardOutputMode::default(),
+                    cycle_progress: 0.35,
                 }],
                 last_sim_elapsed_secs: 42.5,
                 garrison_units: vec![SavedGarrisonUnit {
@@ -626,6 +757,16 @@ mod tests {
                 frigates: 1,
             },
             shipyards_globally_paused: true,
+            default_stance: FleetStance::Engage,
+            selected_ammo: LaserAmmoType::Arc,
+            offscreen_raids: vec![SavedOffscreenRaid {
+                sector: SectorId::CrimsonRift,
+                target_hub_id: 9,
+                raider_power: 75.0,
+                initial_raider_power: 120.0,
+                remaining_raiders: 4,
+                low_hp_alerted: true,
+            }],
         }
     }
 
@@ -823,6 +964,9 @@ mod tests {
             transit_squads: vec![],
             reserve_pool: EmpireReservePool::default(),
             shipyards_globally_paused: false,
+            default_stance: FleetStance::default(),
+            selected_ammo: LaserAmmoType::default(),
+            offscreen_raids: vec![],
         };
 
         let encoded = encode_save(&data, 123).unwrap();
@@ -913,5 +1057,132 @@ mod tests {
         assert_eq!(decoded.purchased_reactors, vec!["reactor_1".to_string()]);
         assert_eq!(decoded.system_upgrades.munitions_bay, 2);
         assert_eq!(decoded.ammo_rockets, 45);
+        assert_eq!(decoded.default_stance, FleetStance::Escort);
+        assert_eq!(decoded.selected_ammo, LaserAmmoType::Plasma);
+        assert!(decoded.offscreen_raids.is_empty());
+    }
+
+    #[test]
+    fn hardened_validator_rejects_duplicate_sectors_bad_transit_duplicate_items_and_slot_mismatch()
+    {
+        // 1. Duplicate SectorId in sector_outposts
+        let mut dup_sec = sample_save_data();
+        let clone_sec = dup_sec.sector_outposts[0].clone();
+        dup_sec.sector_outposts.push(clone_sec);
+        let encoded = encode_save(&dup_sec, 200).unwrap();
+        assert_eq!(
+            decode_and_validate_save(&encoded),
+            Err(SaveValidationError::DuplicateSectorOutpost(
+                SectorId::AmberBelt
+            ))
+        );
+
+        // 2. TransitSquad targeting DefenseGate
+        let mut bad_transit = sample_save_data();
+        bad_transit.transit_squads[0].to_sector = SectorId::DefenseGate;
+        let encoded = encode_save(&bad_transit, 200).unwrap();
+        assert_eq!(
+            decode_and_validate_save(&encoded),
+            Err(SaveValidationError::InvalidTransitDestination(
+                SectorId::DefenseGate
+            ))
+        );
+
+        // 3. Duplicate equipment item ID in inventory
+        let mut dup_item = sample_save_data();
+        let dup = dup_item.inventory[0].clone();
+        dup_item.inventory.push(dup);
+        let encoded = encode_save(&dup_item, 200).unwrap();
+        assert_eq!(
+            decode_and_validate_save(&encoded),
+            Err(SaveValidationError::DuplicateItemId("las_1".to_string()))
+        );
+
+        // 4. Slot-type mismatch: shield generator placed in equipped_lasers
+        let mut bad_slot = sample_save_data();
+        bad_slot.equipped_lasers = vec!["shd_1".to_string()];
+        let encoded = encode_save(&bad_slot, 200).unwrap();
+        assert_eq!(
+            decode_and_validate_save(&encoded),
+            Err(SaveValidationError::InvalidEquipmentSlot {
+                item_id: "shd_1".to_string(),
+                expected_slot: "laser",
+            })
+        );
+    }
+
+    #[test]
+    fn hardened_validator_clamps_combined_sector_fleet_structures_reserve_ammo_and_hp() {
+        let mut data = sample_save_data();
+        data.player_hp = 0.0;
+        data.ammo_plasma = u32::MAX;
+        data.ammo_rockets = u32::MAX;
+        data.reserve_pool = EmpireReservePool {
+            vanguards: u32::MAX,
+            aegis_drones: u32::MAX,
+            frigates: u32::MAX,
+        };
+
+        // >200 combined garrison + sweep units in AmberBelt
+        data.sector_outposts[0].garrison_units = vec![
+            SavedGarrisonUnit {
+                kind: FleetUnitKind::VanguardInterceptor,
+                hp: 3_200.0,
+                shield: 2_400.0,
+                hub_id: 1,
+            };
+            150
+        ];
+        data.sector_outposts[0].sweep_units = vec![
+            SavedFleetUnit {
+                kind: FleetUnitKind::VanguardInterceptor,
+                hp: 3_200.0,
+                shield: 2_400.0,
+            };
+            120
+        ];
+
+        // >128 structures in AmberBelt
+        data.sector_outposts[0].structures = (1..=160u64)
+            .map(|id| crate::industry::SavedSectorStructure {
+                structure_id: id,
+                kind: crate::industry::StructureKind::MiningHub,
+                position: Position::new(1_000.0, 1_000.0),
+                hp: 10_000.0,
+                shield: 5_000.0,
+                tier: 1,
+                parent_hub_id: 0,
+                forge_recipe: crate::industry::ForgeRecipe::default(),
+                shipyard_recipe: crate::industry::ShipyardRecipe::default(),
+                paused: false,
+                output_mode: crate::industry::ShipyardOutputMode::default(),
+                cycle_progress: 0.0,
+            })
+            .collect();
+
+        let encoded = encode_save(&data, 200).unwrap();
+        let decoded = decode_and_validate_save(&encoded).expect("clamped save must succeed");
+
+        assert!(decoded.player_hp >= 1.0);
+        let caps = calculate_effective_ammo_capacities(&decoded.system_upgrades);
+        assert_eq!(decoded.ammo_plasma, caps.plasma);
+        assert_eq!(decoded.ammo_rockets, caps.rockets);
+        assert_eq!(decoded.reserve_pool.vanguards, MAX_RESERVE_UNITS_PER_CLASS);
+        assert_eq!(
+            decoded.reserve_pool.aegis_drones,
+            MAX_RESERVE_UNITS_PER_CLASS
+        );
+        assert_eq!(decoded.reserve_pool.frigates, MAX_RESERVE_UNITS_PER_CLASS);
+        assert_eq!(
+            decoded.sector_outposts[0].garrison_units.len()
+                + decoded.sector_outposts[0].sweep_units.len(),
+            MAX_SECTOR_FLEET_UNITS
+        );
+        assert_eq!(decoded.sector_outposts[0].garrison_units.len(), 150);
+        assert_eq!(decoded.sector_outposts[0].sweep_units.len(), 50);
+        assert_eq!(
+            decoded.sector_outposts[0].structures.len(),
+            MAX_STRUCTURES_PER_SECTOR
+        );
     }
 }

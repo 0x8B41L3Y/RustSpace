@@ -2,6 +2,7 @@
 
 use bevy::prelude::*;
 use domain::defense::TurretKind;
+pub use domain::fleet::FleetStance;
 use domain::fleet::{FleetAssignment, FleetUnitKind};
 use domain::industry::{
     AsteroidGrade, FactoryKind, ForgeRecipe, ShipyardOutputMode, ShipyardRecipe,
@@ -15,6 +16,12 @@ use domain::status_effects::ActiveStatusEffect;
 #[derive(Component, Debug, Default, Clone, Copy, Reflect)]
 #[reflect(Component)]
 pub struct Player;
+
+/// Unified marker component attached to all non-player sector-scoped entities so sector transitions,
+/// respawns, evacuations, and save/load resets share a single teardown query.
+#[derive(Component, Debug, Default, Clone, Copy, Reflect)]
+#[reflect(Component)]
+pub struct SectorScoped;
 
 /// Unified multi-faction combatant metadata for ships, allies, aliens, turrets, and structures.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
@@ -300,15 +307,6 @@ pub enum FleetOrder {
     AttackMove(Vec2),
     FocusTarget(Entity),
     HoldPosition(Vec2),
-}
-
-/// Global stance applied to newly recruited or re-commanded Personal Fleet units.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Reflect)]
-pub enum FleetStance {
-    #[default]
-    Escort,
-    Engage,
-    Hold,
 }
 
 /// Recruitable allied Personal Fleet ship entity (`Faction::Player` combatant).

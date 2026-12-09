@@ -10,20 +10,21 @@ use domain::ai::{
 };
 use domain::combat::is_destroyed;
 use domain::config::{BASE_SAFE_ZONE, PLAYER_HIT_RADIUS, alien_hit_radius, alien_stats};
-use domain::models::{AlienBehavior, AlienType, Faction, LaserAmmoType, Position};
+use domain::models::{AlienType, Faction, LaserAmmoType, Position};
 use domain::movement::clamp_to_world_bounds;
 use domain::sector::{SectorId, sector_definition};
 
 use crate::components::{
-    Alien, AlienWander, AmbientShip, AmbientShipKind, CarrierSpawner, CombatDamageTimer, Combatant,
-    DashState, FireCooldown, Health, MineLayerCooldown, MiteOwner, Position2D, ProximityMine,
-    Shield, ShieldTether, StatusEffects,
+    Alien, AmbientShip, AmbientShipKind, CarrierSpawner, Combatant, DashState, FireCooldown,
+    Health, MineLayerCooldown, MiteOwner, Position2D, ProximityMine, SectorScoped, Shield,
+    ShieldTether,
 };
-use crate::messages::{MineDetonatedMessage, MiteSpawnedMessage};
+use crate::messages::MineDetonatedMessage;
 use crate::resources::{NextAlienId, PlayerLoadout, SimRng, SpatialIndex, WorldConfig};
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::combat::{CombatHitMessages, CombatantHitQuery, apply_combat_hit};
+use super::spawn_alien_entity;
 
 pub const WEAVER_HEAL_RANGE: f32 = 360.0;
 pub const WEAVER_HEAL_PER_SEC: f32 = 450.0;
@@ -58,6 +59,7 @@ pub(super) fn spawn_frontier_ambient_ships(commands: &mut Commands) {
         let delta = target - start_pos;
         let heading = delta.y.atan2(delta.x);
         commands.spawn((
+            SectorScoped,
             AmbientShip {
                 kind: AmbientShipKind::CargoFreighter,
                 waypoint_a: base_center,
@@ -79,6 +81,7 @@ pub(super) fn spawn_frontier_ambient_ships(commands: &mut Commands) {
         let pos = base_center + offset;
         let heading = angle + FRAC_PI_2;
         commands.spawn((
+            SectorScoped,
             AmbientShip {
                 kind: AmbientShipKind::BasePatrolDrone,
                 waypoint_a: base_center,
@@ -110,7 +113,7 @@ pub fn aegis_weaver_support_system(
         &Health,
         &mut Shield,
         Option<&mut Alien>,
-        Option<&ShieldTether>,
+        Option<&mut ShieldTether>,
     )>,
 ) {
     let dt = time.delta_secs();
@@ -214,10 +217,15 @@ pub fn aegis_weaver_support_system(
 
     for (weaver_entity, maybe_tether) in tether_updates {
         if let Some((target_entity, target_pos)) = maybe_tether {
-            commands.entity(weaver_entity).insert(ShieldTether {
-                target_entity,
-                target_pos,
-            });
+            if let Ok((_, _, _, _, _, _, Some(mut existing))) = combatant_q.get_mut(weaver_entity) {
+                existing.target_entity = target_entity;
+                existing.target_pos = target_pos;
+            } else {
+                commands.entity(weaver_entity).insert(ShieldTether {
+                    target_entity,
+                    target_pos,
+                });
+            }
         } else {
             commands.entity(weaver_entity).remove::<ShieldTether>();
         }
@@ -234,7 +242,6 @@ pub fn hive_carrier_spawn_system(
     spatial_index: Res<SpatialIndex>,
     mut rng: ResMut<SimRng>,
     mut next_id: ResMut<NextAlienId>,
-    mut mite_msgs: MessageWriter<MiteSpawnedMessage>,
     target_q: Query<(&Combatant, &Position2D, &Health), Without<CarrierSpawner>>,
     mut carrier_q: Query<(
         Entity,
@@ -246,7 +253,6 @@ pub fn hive_carrier_spawn_system(
 ) {
     let dt = time.delta_secs();
     let bounds = config.world_bounds();
-    let mite_stats = alien_stats(AlienType::Mite);
     let mut nearby: Vec<Entity> = Vec::with_capacity(16);
 
     for (carrier_entity, carrier_combatant, carrier_pos, hp, mut spawner) in &mut carrier_q {
@@ -282,47 +288,27 @@ pub fn hive_carrier_spawn_system(
             let angle = rng.next_f32() * TAU;
             let raw_pos = carrier_pos.0 + Vec2::new(angle.cos(), angle.sin()) * 46.0;
             let clamped = to_bevy_vec2(clamp_to_world_bounds(from_bevy_vec2(raw_pos), bounds));
-            let id = next_id.allocate();
 
-            commands.spawn((
-                Alien {
-                    id,
-                    alien_type: AlienType::Mite,
-                    behavior: AlienBehavior::Chasing,
-                    orbit_direction: 1.0,
-                    heading: angle,
-                },
+            let mite_entity = spawn_alien_entity(
+                &mut commands,
+                AlienType::Mite,
+                clamped,
+                &mut next_id,
+                &mut rng,
+            );
+            commands.entity(mite_entity).insert((
+                MiteOwner(carrier_entity),
                 Combatant {
                     faction: carrier_combatant.faction,
                     hit_radius: alien_hit_radius(AlienType::Mite),
                     is_targetable: true,
                 },
-                MiteOwner(carrier_entity),
-                Position2D(clamped),
                 Transform::from_xyz(clamped.x, clamped.y, 5.5)
                     .with_rotation(Quat::from_rotation_z(angle)),
-                Health {
-                    current: mite_stats.hp,
-                    max: mite_stats.hp,
-                },
-                Shield {
-                    current: mite_stats.shield,
-                    max: mite_stats.shield,
-                },
-                CombatDamageTimer::default(),
                 FireCooldown(0.4 + rng.next_f32() * 0.5),
-                StatusEffects::default(),
-                AlienWander {
-                    heading: angle,
-                    retarget_timer: 2.0,
-                },
             ));
 
             spawner.active_mites = spawner.active_mites.saturating_add(1);
-            mite_msgs.write(MiteSpawnedMessage {
-                carrier_pos: carrier_pos.0,
-                mite_pos: clamped,
-            });
         }
 
         spawner.cooldown = CARRIER_SPAWN_COOLDOWN_SECS;
@@ -381,6 +367,7 @@ pub fn sapper_mine_system(
 
         if has_hostile {
             commands.spawn((
+                SectorScoped,
                 ProximityMine {
                     faction: sapper_faction,
                     arm_timer: MINE_ARM_TIME_SECS,

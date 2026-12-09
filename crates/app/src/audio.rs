@@ -300,6 +300,7 @@ impl Plugin for ProceduralAudioPlugin {
                     play_raid_alert_audio_system,
                     play_ui_audio_system,
                 )
+                    .chain()
                     .in_set(AppSet::Audio),
             );
     }

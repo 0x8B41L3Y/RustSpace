@@ -22,7 +22,7 @@ use domain::status_effects::{
 
 use crate::components::{
     Alien, AlienWander, CombatDamageTimer, Combatant, FireCooldown, Health, LaserProjectile,
-    Position2D, RaiderTarget, Shield, SniperTelegraph, StatusEffects,
+    Position2D, RaiderTarget, SectorScoped, Shield, SniperTelegraph, StatusEffects,
 };
 use crate::messages::AlienHitMessage;
 use crate::resources::{
@@ -296,6 +296,7 @@ pub fn alien_ai_system(
                 let spawn_pos =
                     alien_pos_comp.0 + Vec2::new(shot_angle.cos(), shot_angle.sin()) * 24.0;
                 commands.spawn((
+                    SectorScoped,
                     LaserProjectile {
                         faction: alien_combatant.faction,
                         owner_entity: Some(entity),
@@ -343,6 +344,7 @@ pub fn alien_ai_system(
                             + forward * 28.0
                             + perp * (JUGGERNAUT_BOLT_OFFSET_PX * sign);
                         commands.spawn((
+                            SectorScoped,
                             LaserProjectile {
                                 faction: alien_combatant.faction,
                                 owner_entity: Some(entity),
@@ -367,6 +369,7 @@ pub fn alien_ai_system(
                     let spawn_pos =
                         alien_pos_comp.0 + Vec2::new(shot_angle.cos(), shot_angle.sin()) * 14.0;
                     commands.spawn((
+                        SectorScoped,
                         LaserProjectile {
                             faction: alien_combatant.faction,
                             owner_entity: Some(entity),
@@ -393,6 +396,7 @@ pub fn alien_ai_system(
                     let spawn_pos =
                         alien_pos_comp.0 + Vec2::new(shot_angle.cos(), shot_angle.sin()) * 24.0;
                     commands.spawn((
+                        SectorScoped,
                         LaserProjectile {
                             faction: alien_combatant.faction,
                             owner_entity: Some(entity),

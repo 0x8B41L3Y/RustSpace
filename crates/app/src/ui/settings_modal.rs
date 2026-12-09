@@ -13,11 +13,12 @@ use domain::settings::{
 use crate::audio::AudioCategory;
 use crate::save_io::{AUTOSAVE_PATH, SAVES_DIR, SaveRuntimeState};
 
-use super::theme::{
-    BACKDROP_BG, CARD_BG, CYAN_BORDER, DIM_BORDER, FLASH_RED, MODAL_BG, UiButtonStyle,
-    active_glow_shadow, modal_shadow,
+use super::theme::{CARD_BG, CYAN_BORDER, DIM_BORDER, FLASH_RED, UiButtonStyle};
+use super::widgets::{
+    ModalShellConfig, spawn_label, spawn_modal_shell, spawn_small_button, spawn_styled_button_with,
+    spawn_tab_pill,
 };
-use super::{ModalRoot, SettingsTab, UiAction, spawn_small_button};
+use super::{SettingsTab, UiAction};
 
 pub(super) fn spawn_settings_modal(
     commands: &mut Commands,
@@ -25,98 +26,42 @@ pub(super) fn spawn_settings_modal(
     settings: &DisplaySettings,
     save_state: &SaveRuntimeState,
 ) {
-    commands
-        .spawn((
-            ModalRoot,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(0.0),
-                right: Val::Px(0.0),
-                top: Val::Px(0.0),
-                bottom: Val::Px(0.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                padding: UiRect::all(Val::Px(24.0)),
+    spawn_modal_shell(
+        commands,
+        ModalShellConfig::medium("SETTINGS & DATA", 88.0, 780.0),
+        |hdr| {
+            spawn_small_button(hdr, "CLOSE [ESC]", UiAction::CloseModal);
+        },
+        |root| {
+            // Clean tab bar: DISPLAY | AUDIO | SAVE / DATA
+            root.spawn(Node {
+                flex_direction: FlexDirection::Row,
+                column_gap: Val::Px(8.0),
                 ..default()
-            },
-            BackgroundColor(BACKDROP_BG),
-            GlobalZIndex(20),
-        ))
-        .with_children(|backdrop| {
-            backdrop
-                .spawn((
-                    Node {
-                        width: Val::Percent(88.0),
-                        max_width: Val::Px(780.0),
-                        max_height: Val::Percent(92.0),
-                        flex_direction: FlexDirection::Column,
-                        padding: UiRect::all(Val::Px(18.0)),
-                        row_gap: Val::Px(12.0),
-                        border: UiRect::all(Val::Px(2.0)),
-                        border_radius: BorderRadius::all(Val::Px(8.0)),
-                        ..default()
-                    },
-                    BackgroundColor(MODAL_BG),
-                    BorderColor::all(CYAN_BORDER),
-                    modal_shadow(),
-                ))
-                .with_children(|root| {
-                    // Header bar
-                    root.spawn((
-                        Node {
-                            justify_content: JustifyContent::SpaceBetween,
-                            align_items: AlignItems::Center,
-                            padding: UiRect::bottom(Val::Px(10.0)),
-                            border: UiRect::bottom(Val::Px(1.0)),
-                            ..default()
-                        },
-                        BorderColor {
-                            bottom: DIM_BORDER,
-                            ..default()
-                        },
-                    ))
-                    .with_children(|hdr| {
-                        hdr.spawn((
-                            Text::new("SETTINGS & DATA"),
-                            TextFont {
-                                font_size: FontSize::Px(16.0),
-                                ..default()
-                            },
-                            TextColor(Color::srgb(0.45, 0.96, 1.0)),
-                        ));
+            })
+            .with_children(|tabs| {
+                let tab_defs = [
+                    (SettingsTab::Display, "DISPLAY"),
+                    (SettingsTab::Audio, "AUDIO"),
+                    (SettingsTab::SaveData, "SAVE / DATA"),
+                ];
+                for (tab, label) in tab_defs {
+                    spawn_tab_pill(
+                        tabs,
+                        label,
+                        active_tab == tab,
+                        UiAction::SelectSettingsTab(tab),
+                    );
+                }
+            });
 
-                        spawn_small_button(hdr, "CLOSE [ESC]", UiAction::CloseModal);
-                    });
-
-                    // Clean tab bar: DISPLAY | AUDIO | SAVE / DATA
-                    root.spawn(Node {
-                        flex_direction: FlexDirection::Row,
-                        column_gap: Val::Px(8.0),
-                        ..default()
-                    })
-                    .with_children(|tabs| {
-                        let tab_defs = [
-                            (SettingsTab::Display, "DISPLAY"),
-                            (SettingsTab::Audio, "AUDIO"),
-                            (SettingsTab::SaveData, "SAVE / DATA"),
-                        ];
-                        for (tab, label) in tab_defs {
-                            spawn_preset_pill(
-                                tabs,
-                                label,
-                                active_tab == tab,
-                                UiAction::SelectSettingsTab(tab),
-                            );
-                        }
-                    });
-
-                    match active_tab {
-                        SettingsTab::Display => spawn_display_tab(root, settings),
-                        SettingsTab::Audio => spawn_audio_tab(root, settings),
-                        SettingsTab::SaveData => spawn_save_data_tab(root, save_state),
-                    }
-                });
-        });
+            match active_tab {
+                SettingsTab::Display => spawn_display_tab(root, settings),
+                SettingsTab::Audio => spawn_audio_tab(root, settings),
+                SettingsTab::SaveData => spawn_save_data_tab(root, save_state),
+            }
+        },
+    );
 }
 
 fn spawn_display_tab(root: &mut ChildSpawnerCommands, settings: &DisplaySettings) {
@@ -701,32 +646,15 @@ fn spawn_action_button(
     text_color: Color,
     action: UiAction,
 ) {
-    parent
-        .spawn((
-            UiButton,
-            Hovered::default(),
-            action,
-            style,
-            UiTransform::IDENTITY,
-            Node {
-                padding: UiRect::axes(Val::Px(12.0), Val::Px(6.0)),
-                border: UiRect::all(Val::Px(1.5)),
-                border_radius: BorderRadius::all(Val::Px(4.0)),
-                ..default()
-            },
-            BackgroundColor(style.normal_bg),
-            BorderColor::all(style.normal_border),
-        ))
-        .with_children(|btn| {
-            btn.spawn((
-                Text::new(label),
-                TextFont {
-                    font_size: FontSize::Px(12.0),
-                    ..default()
-                },
-                TextColor(text_color),
-            ));
-        });
+    spawn_styled_button_with(
+        parent,
+        label,
+        style,
+        12.0,
+        UiRect::axes(Val::Px(12.0), Val::Px(6.0)),
+        Some(text_color),
+        action,
+    );
 }
 
 fn spawn_setting_row(
@@ -758,22 +686,8 @@ fn spawn_setting_row(
                 ..default()
             })
             .with_children(|left| {
-                left.spawn((
-                    Text::new(title),
-                    TextFont {
-                        font_size: FontSize::Px(13.0),
-                        ..default()
-                    },
-                    TextColor(Color::srgb(0.92, 0.97, 1.0)),
-                ));
-                left.spawn((
-                    Text::new(subtitle),
-                    TextFont {
-                        font_size: FontSize::Px(10.5),
-                        ..default()
-                    },
-                    TextColor(Color::srgb(0.60, 0.72, 0.84)),
-                ));
+                spawn_label(left, title, 13.0, Color::srgb(0.92, 0.97, 1.0));
+                spawn_label(left, subtitle, 10.5, Color::srgb(0.60, 0.72, 0.84));
             });
 
             row.spawn(Node {
@@ -794,43 +708,7 @@ fn spawn_preset_pill(
     selected: bool,
     action: UiAction,
 ) {
-    let style = if selected {
-        UiButtonStyle::active()
-    } else {
-        UiButtonStyle::subtle()
-    };
-    let mut cmd = parent.spawn((
-        UiButton,
-        Hovered::default(),
-        action,
-        style,
-        UiTransform::IDENTITY,
-        Node {
-            padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
-            border: UiRect::all(Val::Px(if selected { 1.5 } else { 1.0 })),
-            border_radius: BorderRadius::all(Val::Px(4.0)),
-            ..default()
-        },
-        BackgroundColor(style.normal_bg),
-        BorderColor::all(style.normal_border),
-    ));
-    if selected {
-        cmd.insert(active_glow_shadow(CYAN_BORDER));
-    }
-    cmd.with_children(|btn| {
-        btn.spawn((
-            Text::new(label),
-            TextFont {
-                font_size: FontSize::Px(11.5),
-                ..default()
-            },
-            TextColor(if selected {
-                Color::srgb(0.95, 1.0, 1.0)
-            } else {
-                Color::srgb(0.78, 0.88, 0.96)
-            }),
-        ));
-    });
+    spawn_tab_pill(parent, label, selected, action);
 }
 
 fn spawn_stepper_button(

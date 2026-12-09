@@ -1,0 +1,199 @@
+//! Cross-sector troop transit timer tick, arrival deployment, and overflow-to-reserve routing.
+
+use std::f32::consts::TAU;
+
+use bevy::ecs::system::SystemParam;
+use bevy::prelude::*;
+use domain::combat::is_destroyed;
+use domain::empire::AlertSeverity;
+use domain::fleet::{
+    FleetAssignment, MAX_SECTOR_FLEET_UNITS, SavedGarrisonUnit, TransitSquad,
+    calculate_garrison_patrol_position,
+};
+use domain::industry::sector_supports_outposts;
+use domain::movement::clamp_to_world_bounds;
+use domain::sector::sector_definition;
+
+use crate::components::{FleetOrder, FleetUnit, Health, MiningHub, Position2D};
+use crate::messages::{EmpireAlertMessage, TransitSquadArrivedMessage};
+use crate::resources::{
+    ActiveSector, EmpireReserveState, FleetCommandState, FleetTransitRegistry, SectorRegistry,
+};
+use crate::{from_bevy_vec2, to_bevy_vec2};
+
+use super::{FleetSpawnParams, spawn_fleet_unit};
+
+#[derive(SystemParam)]
+pub struct TransitResources<'w> {
+    active_sector: Res<'w, ActiveSector>,
+    fleet_state: ResMut<'w, FleetCommandState>,
+    sector_registry: ResMut<'w, SectorRegistry>,
+    transit_registry: ResMut<'w, FleetTransitRegistry>,
+    reserve_state: ResMut<'w, EmpireReserveState>,
+}
+
+#[derive(SystemParam)]
+pub struct TransitMessages<'w> {
+    arrived: MessageWriter<'w, TransitSquadArrivedMessage>,
+    alerts: MessageWriter<'w, EmpireAlertMessage>,
+}
+
+type TransitHubQuery<'w, 's> =
+    Query<'w, 's, (&'static MiningHub, &'static Position2D, &'static Health), Without<FleetUnit>>;
+
+/// Ticks all active cross-sector troop transit squads in `SimSet::Ai`, deploying arrived units
+/// into the active sector or destination sector's persisted garrison (routing any overflow over
+/// `MAX_SECTOR_FLEET_UNITS` safely into [`EmpireReserveState`]) and emitting [`TransitSquadArrivedMessage`].
+pub fn fleet_transit_system(
+    mut commands: Commands,
+    time: Res<Time<Fixed>>,
+    mut res: TransitResources,
+    mut msgs: TransitMessages,
+    fleet_q: Query<&Health, With<FleetUnit>>,
+    hubs_q: TransitHubQuery,
+) {
+    if res.transit_registry.squads.is_empty() {
+        return;
+    }
+
+    let dt = time.delta_secs();
+    let mut arrived: Vec<TransitSquad> = Vec::new();
+    let mut remaining: Vec<TransitSquad> = Vec::with_capacity(res.transit_registry.squads.len());
+
+    for mut squad in res.transit_registry.squads.drain(..) {
+        squad.remaining_secs -= dt;
+        if squad.remaining_secs <= 0.0 {
+            arrived.push(squad);
+        } else {
+            remaining.push(squad);
+        }
+    }
+    res.transit_registry.squads = remaining;
+
+    if arrived.is_empty() {
+        return;
+    }
+
+    let mut active_fleet_count = fleet_q
+        .iter()
+        .filter(|hp| !is_destroyed(hp.current))
+        .count();
+
+    for squad in arrived {
+        let target_hub_id = squad.target_hub_id.unwrap_or(0);
+        let mut deployed_count = 0usize;
+        let mut overflow_to_reserve = 0usize;
+
+        if !sector_supports_outposts(squad.to_sector) {
+            for u in squad.units {
+                res.reserve_state.pool.add(u.kind, 1);
+                overflow_to_reserve += 1;
+            }
+        } else if squad.to_sector == res.active_sector.current {
+            let bounds = sector_definition(squad.to_sector).world_bounds;
+            let anchor = hubs_q
+                .iter()
+                .find(|(h, _, hp)| h.structure_id == target_hub_id && !is_destroyed(hp.current))
+                .map(|(_, p, _)| p.0)
+                .unwrap_or_else(|| {
+                    Vec2::new(
+                        (bounds.min_x + bounds.max_x) * 0.5,
+                        (bounds.min_y + bounds.max_y) * 0.5,
+                    )
+                });
+            let unit_total = squad.units.len().max(1);
+            for (idx, u) in squad.units.into_iter().enumerate() {
+                if active_fleet_count >= MAX_SECTOR_FLEET_UNITS {
+                    res.reserve_state.pool.add(u.kind, 1);
+                    overflow_to_reserve += 1;
+                    continue;
+                }
+                let angle = (idx as f32 / unit_total as f32) * TAU;
+                let radius = 190.0 + ((idx % 4) as f32) * 24.0;
+                let raw_pos =
+                    calculate_garrison_patrol_position(from_bevy_vec2(anchor), angle, radius);
+                let clamped = to_bevy_vec2(clamp_to_world_bounds(raw_pos, bounds));
+                spawn_fleet_unit(
+                    &mut commands,
+                    &mut res.fleet_state,
+                    FleetSpawnParams {
+                        kind: u.kind,
+                        pos: clamped,
+                        heading: angle,
+                        slot_index: active_fleet_count,
+                        order: FleetOrder::EscortFlagship,
+                        assignment: FleetAssignment::Garrison {
+                            sector: squad.to_sector,
+                            hub_id: target_hub_id,
+                        },
+                        hp_override: Some(u.hp),
+                        shield_override: Some(u.shield),
+                    },
+                );
+                active_fleet_count += 1;
+                deployed_count += 1;
+            }
+        } else {
+            let entry = res
+                .sector_registry
+                .sectors
+                .entry(squad.to_sector)
+                .or_default();
+            for u in squad.units {
+                if entry.garrison_units.len() + entry.sweep_units.len() >= MAX_SECTOR_FLEET_UNITS {
+                    res.reserve_state.pool.add(u.kind, 1);
+                    overflow_to_reserve += 1;
+                    continue;
+                }
+                entry.garrison_units.push(SavedGarrisonUnit {
+                    kind: u.kind,
+                    hp: u.hp,
+                    shield: u.shield,
+                    hub_id: target_hub_id,
+                });
+                deployed_count += 1;
+            }
+        }
+
+        let def = sector_definition(squad.to_sector);
+        if deployed_count > 0 {
+            msgs.arrived.write(TransitSquadArrivedMessage {
+                to_sector: squad.to_sector,
+                hub_id: squad.target_hub_id,
+                unit_count: deployed_count,
+            });
+            let noun = if deployed_count == 1 { "ship" } else { "ships" };
+            let detail = if overflow_to_reserve > 0 {
+                format!(
+                    "{deployed_count} {noun} arrived in {} ({overflow_to_reserve} overflow routed to Reserves)",
+                    def.name
+                )
+            } else {
+                format!("{deployed_count} {noun} arrived in {}", def.name)
+            };
+            msgs.alerts.write(EmpireAlertMessage {
+                severity: AlertSeverity::Logistics,
+                sector: squad.to_sector,
+                hub_id: squad.target_hub_id,
+                title: "REINFORCEMENTS ARRIVED".to_string(),
+                detail,
+            });
+        } else if overflow_to_reserve > 0 {
+            let noun = if overflow_to_reserve == 1 {
+                "ship"
+            } else {
+                "ships"
+            };
+            msgs.alerts.write(EmpireAlertMessage {
+                severity: AlertSeverity::Logistics,
+                sector: squad.to_sector,
+                hub_id: squad.target_hub_id,
+                title: "TRANSIT OVERFLOW TO RESERVES".to_string(),
+                detail: format!(
+                    "{} at {} ship cap — {overflow_to_reserve} {noun} docked into Empire Reserves",
+                    def.name, MAX_SECTOR_FLEET_UNITS
+                ),
+            });
+        }
+    }
+}

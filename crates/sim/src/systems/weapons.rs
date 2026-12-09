@@ -13,6 +13,7 @@ use domain::projectile::{EmpTarget, calculate_emp_effects, calculate_spread_angl
 
 use crate::components::{
     AbilityCooldowns, AimState, FireCooldown, HomingRocket, LaserProjectile, Player, Position2D,
+    SectorScoped,
 };
 use crate::messages::{
     AlienHitMessage, EmpBurstMessage, PlayerHitMessage, PlayerShotMessage, RailgunFiredMessage,
@@ -94,6 +95,7 @@ pub fn player_weapons_and_abilities_system(
             match archetype {
                 WeaponArchetype::Pulse => {
                     commands.spawn((
+                        SectorScoped,
                         LaserProjectile {
                             faction: Faction::Player,
                             owner_entity: Some(player_entity),
@@ -117,6 +119,7 @@ pub fn player_weapons_and_abilities_system(
                         let angle =
                             calculate_spread_angle(aim.angle, i, FLAK_BOLT_COUNT, spread_rad);
                         commands.spawn((
+                            SectorScoped,
                             LaserProjectile {
                                 faction: Faction::Player,
                                 owner_entity: Some(player_entity),
@@ -203,6 +206,7 @@ pub fn player_weapons_and_abilities_system(
                 }
                 WeaponArchetype::Mortar => {
                     commands.spawn((
+                        SectorScoped,
                         LaserProjectile {
                             faction: Faction::Player,
                             owner_entity: Some(player_entity),
@@ -247,6 +251,7 @@ pub fn player_weapons_and_abilities_system(
                     let angle = calculate_spread_angle(aim.angle, i, count, spread_rad);
                     let spawn_pos = player_pos + Vec2::new(angle.cos(), angle.sin()) * 22.0;
                     commands.spawn((
+                        SectorScoped,
                         HomingRocket {
                             faction: Faction::Player,
                             angle,

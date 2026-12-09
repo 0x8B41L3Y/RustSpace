@@ -17,7 +17,7 @@ pub use components::{
     DashState, DefenseTurret, FireCooldown, FleetOrder, FleetStance, FleetUnit, Health,
     HomingRocket, JumpGate, LaserProjectile, LastHitTime, LootPickup, MineLayerCooldown, MiningBot,
     MiningBotState, MiningHub, MiteOwner, OutpostFactory, Player, Position2D, ProximityMine,
-    RaiderTarget, Shield, ShieldTether, SniperTelegraph, StatusEffects, WarpCore,
+    RaiderTarget, SectorScoped, Shield, ShieldTether, SniperTelegraph, StatusEffects, WarpCore,
 };
 pub use messages::{
     AlienDestroyedMessage, AlienHitMessage, AssignFleetToGarrisonMessage,
@@ -27,18 +27,18 @@ pub use messages::{
     DispatchCrossSectorTransitMessage, EmpBurstMessage, EmpireAlertMessage,
     FactoryCycleCompletedMessage, FleetOrderCommand, FleetOrderIssuedMessage,
     FleetUnitDestroyedMessage, IssueFleetOrderMessage, LaunchSectorSweepMessage,
-    LoadSaveDataMessage, LootCollectedMessage, MineDetonatedMessage, MiteSpawnedMessage,
-    MortarExplodedMessage, OreDepositedMessage, OutpostRaidStartedMessage,
-    OutpostStructureDestroyedMessage, OutpostStructurePlacedMessage, PlaceOutpostStructureMessage,
-    PlaceTurretMessage, PlayerDashMessage, PlayerDestroyedMessage, PlayerHitMessage,
-    PlayerShotMessage, PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage,
-    PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, RailgunFiredMessage,
-    RecallGarrisonToWingMessage, RecallToReserveMessage, RecruitFleetUnitMessage,
-    RepairOutpostAllMessage, RepairStructureMessage, ResetProgressMessage, RocketExplodedMessage,
-    SectorChangedMessage, SelectShipHullMessage, SellOutpostStructureMessage, SellTurretMessage,
-    SetFactoryPausedMessage, SetFactoryRecipeMessage, SetFleetStanceMessage,
-    SetGlobalShipyardPauseMessage, SetShipyardOutputModeMessage, ShieldDrainMessage,
-    ShipHullChangedMessage, StartDefenseWaveEarlyMessage, ThornsArcMessage, ToggleEquipMessage,
+    LoadSaveDataMessage, LootCollectedMessage, MineDetonatedMessage, MortarExplodedMessage,
+    OreDepositedMessage, OutpostRaidStartedMessage, OutpostStructureDestroyedMessage,
+    OutpostStructurePlacedMessage, PlaceOutpostStructureMessage, PlaceTurretMessage,
+    PlayerDashMessage, PlayerDestroyedMessage, PlayerHitMessage, PlayerShotMessage,
+    PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage, PurchaseShipHullMessage,
+    PurchaseSystemUpgradeMessage, RailgunFiredMessage, RecallGarrisonToWingMessage,
+    RecallToReserveMessage, RecruitFleetUnitMessage, RepairOutpostAllMessage,
+    RepairStructureMessage, ResetProgressMessage, RocketExplodedMessage, SectorChangedMessage,
+    SelectShipHullMessage, SellOutpostStructureMessage, SellTurretMessage, SetFactoryPausedMessage,
+    SetFactoryRecipeMessage, SetFleetStanceMessage, SetGlobalShipyardPauseMessage,
+    SetShipyardOutputModeMessage, ShieldDrainMessage, ShipHullChangedMessage,
+    StartDefenseWaveEarlyMessage, ThornsArcMessage, ToggleEquipMessage,
     ToggleSectorAutoReinforceMessage, TransitSquadArrivedMessage, UpgradeItemMessage,
     UpgradeMiningHubMessage,
 };
@@ -46,11 +46,12 @@ pub use resources::{
     ActiveOffscreenRaid, ActiveSector, AmmoStock, DefensePhase, DefenseWaveState,
     EmpireOverviewCache, EmpireReserveState, FleetCommandState, FleetTransitRegistry, NextAlienId,
     PendingAlienRespawns, PendingBonusBoxRespawns, PersistentSectorData, PlayerInput,
-    PlayerLoadout, PlayerProgression, SectorRaidEntry, SectorRaidState, SectorRegistry, SimPaused,
-    SimRng, SimTickCounter, SpatialIndex, WorldConfig,
+    PlayerLoadout, PlayerProgression, SectorRaidEntry, SectorRaidState, SectorRegistry,
+    SimClockTimers, SimPaused, SimRng, SimTickCounter, SpatialIndex, WorldConfig,
 };
 pub use systems::{
-    SimSet, collect_sector_outposts_for_save, extract_save_data, extract_save_data_from_world,
+    SaveSnapshotInput, SimSet, SimUpdateSet, collect_sector_outposts_for_save, extract_save_data,
+    extract_save_data_from_world,
 };
 
 /// Fixed simulation timestep rate (60 Hz).
@@ -82,6 +83,7 @@ impl Plugin for SimPlugin {
             .init_resource::<SectorRegistry>()
             .init_resource::<SectorRaidState>()
             .init_resource::<EmpireOverviewCache>()
+            .init_resource::<SimClockTimers>()
             // Register reflected types for Bevy Remote Protocol (BRP) inspection
             .register_type::<Player>()
             .register_type::<Combatant>()
@@ -97,7 +99,7 @@ impl Plugin for SimPlugin {
             .register_type::<ProximityMine>()
             .register_type::<AmbientShipKind>()
             .register_type::<AmbientShip>()
-            .register_type::<FleetStance>()
+            .register_type::<SectorScoped>()
             .register_type::<FleetUnit>()
             .register_type::<AlliedShieldTether>()
             .register_type::<FleetCommandState>()
@@ -114,6 +116,7 @@ impl Plugin for SimPlugin {
             .register_type::<SectorRegistry>()
             .register_type::<SectorRaidState>()
             .register_type::<EmpireOverviewCache>()
+            .register_type::<SimClockTimers>()
             .register_type::<Position2D>()
             .register_type::<AimState>()
             .register_type::<Health>()
@@ -162,7 +165,6 @@ impl Plugin for SimPlugin {
             .add_message::<SectorChangedMessage>()
             .add_message::<LootCollectedMessage>()
             .add_message::<MineDetonatedMessage>()
-            .add_message::<MiteSpawnedMessage>()
             .add_message::<PurchaseShipHullMessage>()
             .add_message::<SelectShipHullMessage>()
             .add_message::<PurchaseSystemUpgradeMessage>()
@@ -233,7 +235,8 @@ impl Plugin for SimPlugin {
                     systems::process_outpost_commands_system,
                     systems::save_load_system,
                 )
-                    .chain(),
+                    .chain()
+                    .in_set(SimUpdateSet),
             )
             .add_systems(
                 FixedUpdate,

@@ -26,10 +26,10 @@ pub(super) struct HudAlertEntry {
 }
 
 #[derive(Resource, Default)]
-pub(super) struct HudAlertFeed {
-    pub entries: Vec<HudAlertEntry>,
-    pub next_id: u64,
-    pub dirty: bool,
+pub(crate) struct HudAlertFeed {
+    pub(super) entries: Vec<HudAlertEntry>,
+    pub(super) next_id: u64,
+    pub(super) dirty: bool,
 }
 
 impl HudAlertFeed {
@@ -64,6 +64,12 @@ impl HudAlertFeed {
         if self.entries.len() != before {
             self.dirty = true;
         }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.next_id = 0;
+        self.dirty = true;
     }
 }
 

@@ -4,12 +4,15 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::fleet::{EmpireReservePool, SectorSweepOrder, calculate_global_supply_cap};
-use crate::industry::{
-    ALL_FORGE_RECIPES, AsteroidGrade, FactoryKind, ForgeRecipe, ShipyardRecipe, factory_stats,
-    hub_ore_per_second,
+use crate::fleet::{
+    BASE_EMPIRE_SUPPLY_CAP, EmpireReservePool, SectorSweepOrder, calculate_global_supply_cap,
 };
-use crate::models::AlienType;
+use crate::industry::{
+    ALL_FORGE_RECIPES, AsteroidGrade, FactoryKind, ForgeRecipe, MINING_HUB_TURRET_PERIMETER_RADIUS,
+    ShipyardRecipe, StructureKind, factory_stats, hub_ore_per_second,
+};
+use crate::math::distance;
+use crate::models::{AlienType, Position};
 use crate::sector::SectorId;
 
 /// Strategic defense assessment for a player-built Mining Hub outpost.
@@ -88,7 +91,7 @@ impl SectorSweepSnapshot {
 }
 
 /// Empire-wide industrial production, consumption, bottleneck, and asset summary.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EconomyTelemetry {
     pub ore_produced_per_min: f32,
     pub ore_consumed_per_min: f32,
@@ -107,6 +110,66 @@ pub struct EconomyTelemetry {
     pub total_empire_ships: usize,
     pub global_supply_cap: usize,
     pub shipyards_globally_paused: bool,
+}
+
+impl Default for EconomyTelemetry {
+    fn default() -> Self {
+        Self {
+            ore_produced_per_min: 0.0,
+            ore_consumed_per_min: 0.0,
+            net_ore_per_min: 0.0,
+            credits_per_min: 0.0,
+            scrap_per_min: 0.0,
+            ammo_per_min: Vec::new(),
+            active_shipyards: 0,
+            has_ore_bottleneck: false,
+            total_hubs: 0,
+            total_turrets: 0,
+            total_factories: 0,
+            total_fleet_ships: 0,
+            ships_in_transit: 0,
+            reserve_pool: EmpireReservePool::default(),
+            total_empire_ships: 0,
+            global_supply_cap: BASE_EMPIRE_SUPPLY_CAP,
+            shipyards_globally_paused: false,
+        }
+    }
+}
+
+/// Returns `true` if a factory belongs to the outpost anchored at `hub_id`
+/// (either explicitly linked or orphaned `parent_hub_id == 0` when `live_hub_count == 1`).
+#[must_use]
+pub const fn factory_belongs_to_hub(
+    parent_hub_id: u64,
+    hub_id: u64,
+    live_hub_count: usize,
+) -> bool {
+    parent_hub_id == hub_id || (parent_hub_id == 0 && live_hub_count == 1)
+}
+
+/// Returns `true` if an open-sector turret at `turret_pos` falls within the defense perimeter of `hub_pos`.
+#[must_use]
+pub fn turret_belongs_to_hub(turret_pos: Position, hub_pos: Position) -> bool {
+    distance(turret_pos, hub_pos) <= MINING_HUB_TURRET_PERIMETER_RADIUS
+}
+
+/// Unified single source of truth determining whether a structure belongs to the outpost
+/// anchored at `(hub_id, hub_pos)` across active/off-screen repair and overview queries.
+#[must_use]
+pub fn structure_belongs_to_outpost(
+    kind: StructureKind,
+    structure_id: u64,
+    parent_hub_id: u64,
+    pos: Position,
+    hub_id: u64,
+    hub_pos: Position,
+    live_hub_count: usize,
+) -> bool {
+    match kind {
+        StructureKind::MiningHub => structure_id == hub_id,
+        StructureKind::Factory(_) => factory_belongs_to_hub(parent_hub_id, hub_id, live_hub_count),
+        StructureKind::Turret(_) => structure_id > 0 && turret_belongs_to_hub(pos, hub_pos),
+    }
 }
 
 /// Lightweight input record for a single live or off-screen Mining Hub.
@@ -314,7 +377,8 @@ pub fn calculate_economy_telemetry(
     let has_ore_bottleneck = ore_consumed_per_min > ore_produced_per_min + 0.1;
 
     let total_empire_ships = total_fleet_ships.saturating_add(reserve_pool.total());
-    let global_supply_cap = calculate_global_supply_cap(hubs.len(), conquered_strongholds);
+    let global_supply_cap =
+        calculate_global_supply_cap(hubs.len(), conquered_strongholds).max(BASE_EMPIRE_SUPPLY_CAP);
 
     EconomyTelemetry {
         ore_produced_per_min,
@@ -502,5 +566,67 @@ mod tests {
         assert_eq!(tele_ok.total_empire_ships, 28);
         assert_eq!(tele_ok.global_supply_cap, 55);
         assert!(tele_ok.shipyards_globally_paused);
+    }
+
+    #[test]
+    fn default_economy_telemetry_uses_base_supply_cap_and_outpost_grouping() {
+        let def = EconomyTelemetry::default();
+        assert_eq!(def.global_supply_cap, BASE_EMPIRE_SUPPLY_CAP);
+
+        let hub_pos = Position::new(1_000.0, 1_000.0);
+        assert!(structure_belongs_to_outpost(
+            StructureKind::MiningHub,
+            10,
+            0,
+            hub_pos,
+            10,
+            hub_pos,
+            2,
+        ));
+        assert!(!structure_belongs_to_outpost(
+            StructureKind::MiningHub,
+            11,
+            0,
+            hub_pos,
+            10,
+            hub_pos,
+            2,
+        ));
+        assert!(structure_belongs_to_outpost(
+            StructureKind::Factory(FactoryKind::ScrapSmelter),
+            20,
+            0,
+            hub_pos,
+            10,
+            hub_pos,
+            1,
+        ));
+        assert!(!structure_belongs_to_outpost(
+            StructureKind::Factory(FactoryKind::ScrapSmelter),
+            20,
+            0,
+            hub_pos,
+            10,
+            hub_pos,
+            2,
+        ));
+        assert!(structure_belongs_to_outpost(
+            StructureKind::Turret(crate::defense::TurretKind::FlakBattery),
+            30,
+            0,
+            Position::new(1_400.0, 1_000.0),
+            10,
+            hub_pos,
+            2,
+        ));
+        assert!(!structure_belongs_to_outpost(
+            StructureKind::Turret(crate::defense::TurretKind::FlakBattery),
+            30,
+            0,
+            Position::new(1_800.0, 1_000.0),
+            10,
+            hub_pos,
+            2,
+        ));
     }
 }

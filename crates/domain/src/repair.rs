@@ -1,5 +1,16 @@
 //! Pure auto-repair logic for hull HP and shield regeneration.
 
+/// Shared out-of-combat shield regeneration delay (seconds) for ships, aliens, bots, and structures.
+pub const ENTITY_SHIELD_REGEN_DELAY_SECS: f32 = 6.0;
+/// Shared out-of-combat shield regeneration rate (fraction of `max_shield` per second) for mobile ships/aliens/bots.
+pub const SHIP_SHIELD_REGEN_RATE_PER_SEC: f32 = 0.08;
+/// Shared out-of-combat shield regeneration rate (fraction of `max_shield` per second) for structures.
+pub const STRUCTURE_SHIELD_REGEN_RATE_PER_SEC: f32 = 0.06;
+/// Shared out-of-combat hull auto-repair delay (seconds) for allied fleet units.
+pub const FLEET_HULL_REPAIR_DELAY_SECS: f32 = 8.0;
+/// Shared out-of-combat hull auto-repair rate (fraction of `max_hp` per second) for allied fleet units.
+pub const FLEET_HULL_REPAIR_RATE_PER_SEC: f32 = 0.05;
+
 /// Output of a single auto-repair tick.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RepairState {

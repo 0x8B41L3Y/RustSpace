@@ -19,7 +19,7 @@ mod visuals;
 use bevy::prelude::*;
 use bevy::remote::{RemotePlugin, http::RemoteHttpPlugin};
 use bevy::window::WindowResolution;
-use sim::SimPlugin;
+use sim::{SimPlugin, SimUpdateSet};
 
 use camera::LiveCameraState;
 use input::{ControlMode, FleetSelection};
@@ -62,11 +62,12 @@ fn main() {
             Update,
             (
                 AppSet::Input,
+                SimUpdateSet,
                 AppSet::Camera,
                 AppSet::VisualSync,
                 AppSet::Vfx,
-                AppSet::Audio,
                 AppSet::Ui,
+                AppSet::Audio,
             )
                 .chain(),
         )

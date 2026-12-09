@@ -19,7 +19,9 @@ use domain::equipment::{calculate_equipment_bonuses, can_equip_item};
 use domain::fleet::{
     EmpireReservePool, SavedGarrisonUnit, SectorSweepOrder, TransitSquad, hull_command_capacity,
 };
-use domain::industry::{SavedSectorRaidState, SavedSectorState, SavedSectorStructure};
+use domain::industry::{
+    SavedOffscreenRaid, SavedSectorRaidState, SavedSectorState, SavedSectorStructure,
+};
 use domain::models::{
     AlienType, AmmoPackKind, CalculatedStats, InventoryItem, LaserAmmoType, Position, Rect,
     WeaponArchetype, WorldBounds,
@@ -605,6 +607,7 @@ pub struct ActiveSector {
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq, Reflect)]
 #[reflect(Resource)]
 pub struct FleetCommandState {
+    #[reflect(ignore)]
     pub default_stance: FleetStance,
     pub next_unit_id: u64,
 }
@@ -661,11 +664,6 @@ pub struct PersistentSectorData {
 pub struct SectorRegistry {
     #[reflect(ignore)]
     pub sectors: HashMap<SectorId, PersistentSectorData>,
-    #[reflect(ignore)]
-    pub offscreen_factory_progress: HashMap<u64, f32>,
-    pub sim_elapsed_secs: f32,
-    pub background_prod_accumulator: f32,
-    pub sweep_reinforce_accumulator: f32,
     pub next_structure_id: u64,
 }
 
@@ -681,7 +679,6 @@ impl SectorRegistry {
         if let Some(entry) = self.sectors.get_mut(&sector) {
             entry.structures.retain(|s| s.structure_id != structure_id);
         }
-        self.offscreen_factory_progress.remove(&structure_id);
     }
 
     /// Converts all non-empty sectors into a deterministically ordered `Vec<SavedSectorState>`.
@@ -713,9 +710,10 @@ impl SectorRegistry {
         states
     }
 
-    /// Replaces the registry contents from a validated list of [`SavedSectorState`]s
-    /// and advances `next_structure_id` past the highest restored structure ID.
-    pub fn load_from_saved_states(&mut self, states: Vec<SavedSectorState>) {
+    /// Replaces the registry contents from a validated list of [`SavedSectorState`]s,
+    /// advances `next_structure_id` past the highest restored structure ID, and returns
+    /// the highest restored `last_sim_elapsed_secs` for [`SimClockTimers`].
+    pub fn load_from_saved_states(&mut self, states: Vec<SavedSectorState>) -> f32 {
         self.sectors.clear();
         let mut max_id = 0u64;
         let mut max_elapsed = 0.0_f32;
@@ -738,9 +736,7 @@ impl SectorRegistry {
             );
         }
         self.next_structure_id = max_id;
-        self.sim_elapsed_secs = max_elapsed;
-        self.offscreen_factory_progress.clear();
-        self.sweep_reinforce_accumulator = 0.0;
+        max_elapsed
     }
 }
 
@@ -804,8 +800,6 @@ pub struct SectorRaidState {
     pub active_raid_sector: Option<SectorId>,
     #[reflect(ignore)]
     pub offscreen_raids: Vec<ActiveOffscreenRaid>,
-    pub offscreen_raid_step_accumulator: f32,
-    pub bottleneck_alert_cooldown: f32,
 }
 
 impl SectorRaidState {
@@ -830,12 +824,45 @@ impl SectorRaidState {
         out
     }
 
-    pub fn load_from_saved_states(&mut self, states: Vec<SavedSectorRaidState>) {
+    #[must_use]
+    pub fn to_saved_offscreen_raids(&self) -> Vec<SavedOffscreenRaid> {
+        let mut out: Vec<SavedOffscreenRaid> = self
+            .offscreen_raids
+            .iter()
+            .filter(|r| r.raider_power > 0.0 && r.target_hub_id > 0)
+            .map(|r| SavedOffscreenRaid {
+                sector: r.sector,
+                target_hub_id: r.target_hub_id,
+                raider_power: r.raider_power,
+                initial_raider_power: r.initial_raider_power.max(r.raider_power),
+                remaining_raiders: r.remaining_raiders.max(1),
+                low_hp_alerted: r.low_hp_alerted,
+            })
+            .collect();
+        out.sort_by_key(|r| r.sector.number());
+        out
+    }
+
+    pub fn load_from_saved_states(
+        &mut self,
+        states: Vec<SavedSectorRaidState>,
+        offscreen_raids: Vec<SavedOffscreenRaid>,
+    ) {
         self.sectors.clear();
         self.active_raid_sector = None;
-        self.offscreen_raids.clear();
-        self.offscreen_raid_step_accumulator = 0.0;
-        self.bottleneck_alert_cooldown = 0.0;
+        self.offscreen_raids = offscreen_raids
+            .into_iter()
+            .filter(|r| r.raider_power > 0.0 && r.target_hub_id > 0)
+            .map(|r| ActiveOffscreenRaid {
+                sector: r.sector,
+                target_hub_id: r.target_hub_id,
+                raider_power: r.raider_power,
+                initial_raider_power: r.initial_raider_power.max(r.raider_power),
+                remaining_raiders: r.remaining_raiders.max(1),
+                alert_cooldown: 10.0,
+                low_hp_alerted: r.low_hp_alerted,
+            })
+            .collect();
         for st in states {
             self.sectors.insert(
                 st.sector,
@@ -858,7 +885,21 @@ pub struct EmpireOverviewCache {
     pub economy: EconomyTelemetry,
     #[reflect(ignore)]
     pub sweep_snapshots: Vec<SectorSweepSnapshot>,
-    pub refresh_timer: f32,
+    /// Monotonically incremented only when snapshot contents are actually refreshed.
+    pub revision: u64,
+}
+
+/// High-frequency tick accumulators & cooldown timers isolated from strategic resources
+/// (`SectorRegistry`, `SectorRaidState`, `EmpireOverviewCache`) so 60 Hz ticks do not trigger
+/// spurious `is_changed()` notifications on gameplay state.
+#[derive(Resource, Debug, Default, Clone, Reflect)]
+#[reflect(Resource)]
+pub struct SimClockTimers {
+    pub sim_elapsed_secs: f32,
+    pub background_prod_accumulator: f32,
+    pub offscreen_raid_step_accumulator: f32,
+    pub bottleneck_alert_cooldown: f32,
+    pub overview_refresh_timer: f32,
 }
 
 /// Counts how many simulation `FixedUpdate` ticks have elapsed.

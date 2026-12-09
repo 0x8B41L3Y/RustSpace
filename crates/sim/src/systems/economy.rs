@@ -33,7 +33,7 @@ use crate::resources::{
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
-use super::fleet::{default_order_for_stance, spawn_fleet_unit};
+use super::fleet::{FleetSpawnParams, default_order_for_stance, spawn_fleet_unit};
 use super::spawn_alien_entity;
 
 /// Grouped message readers/writers for `process_economy_and_loadout_system` (keeps parameter count <= 16).
@@ -166,14 +166,16 @@ pub fn process_economy_and_loadout_system(
                         spawn_fleet_unit(
                             &mut commands,
                             &mut fleet_state,
-                            kind,
-                            spawn_pos,
-                            aim.angle,
-                            slot,
-                            order,
-                            FleetAssignment::FlagshipWing,
-                            None,
-                            None,
+                            FleetSpawnParams {
+                                kind,
+                                pos: spawn_pos,
+                                heading: aim.angle,
+                                slot_index: slot,
+                                order,
+                                assignment: FleetAssignment::FlagshipWing,
+                                hp_override: None,
+                                shield_override: None,
+                            },
                         );
                     }
                 }
@@ -216,17 +218,19 @@ pub fn process_economy_and_loadout_system(
                             spawn_fleet_unit(
                                 &mut commands,
                                 &mut fleet_state,
-                                kind,
-                                spawn_pos,
-                                angle,
-                                total_count,
-                                FleetOrder::EscortFlagship,
-                                FleetAssignment::Garrison {
-                                    sector: active_sector.current,
-                                    hub_id,
+                                FleetSpawnParams {
+                                    kind,
+                                    pos: spawn_pos,
+                                    heading: angle,
+                                    slot_index: total_count,
+                                    order: FleetOrder::EscortFlagship,
+                                    assignment: FleetAssignment::Garrison {
+                                        sector: active_sector.current,
+                                        hub_id,
+                                    },
+                                    hp_override: None,
+                                    shield_override: None,
                                 },
-                                None,
-                                None,
                             );
                             total_count += 1;
                             spawned_idx += 1;

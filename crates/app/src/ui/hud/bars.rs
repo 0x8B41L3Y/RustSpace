@@ -1,0 +1,403 @@
+//! Control mode pill, fleet stance strip, Defense Gate wave banner & turret build bar,
+//! and open-sector Outpost build bar update systems.
+
+use bevy::prelude::*;
+use bevy::text::FontSize;
+use domain::combat::is_destroyed;
+use domain::defense::turret_stats;
+use domain::fleet::FleetAssignment;
+use domain::industry::{StructureKind, sector_supports_outposts, structure_stats};
+use domain::sector::SectorId;
+use sim::{
+    ActiveSector, Alien, DefensePhase, DefenseWaveState, FleetCommandState, FleetStance, FleetUnit,
+    Health, PlayerProgression, SectorRegistry, WarpCore,
+};
+
+use crate::input::{ControlMode, FleetSelection};
+
+use super::super::theme::{
+    CYAN_BORDER, EMERALD_BORDER, PANEL_BG, UiButtonStyle, active_glow_shadow, panel_shadow,
+};
+use super::super::{UiAction, UiState};
+use super::spawn_panels::spawn_marked_hud_btn;
+use super::*;
+
+pub(super) fn spawn_fleet_stance_strip(commands: &mut Commands) {
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(12.0),
+                bottom: Val::Px(12.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(4.0),
+                padding: UiRect::all(Val::Px(6.0)),
+                border: UiRect::all(Val::Px(1.2)),
+                border_radius: BorderRadius::all(Val::Px(6.0)),
+                ..default()
+            },
+            BackgroundColor(PANEL_BG),
+            BorderColor::all(CYAN_BORDER),
+            panel_shadow(),
+        ))
+        .with_children(|strip| {
+            strip.spawn((
+                FleetSelectedBadgeText,
+                Text::new("FLEET: 0  |  SELECTED: 0"),
+                TextFont {
+                    font_size: FontSize::Px(10.5),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.45, 0.96, 1.0)),
+            ));
+
+            strip
+                .spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    column_gap: Val::Px(4.0),
+                    ..default()
+                })
+                .with_children(|row| {
+                    for (stance, label) in [
+                        (FleetStance::Escort, "[Z] ESCORT"),
+                        (FleetStance::Engage, "[X] ENGAGE"),
+                        (FleetStance::Hold, "[V] HOLD"),
+                    ] {
+                        spawn_marked_hud_btn(
+                            row,
+                            FleetStanceButton(stance),
+                            UiAction::SetFleetStance(stance),
+                            UiButtonStyle::subtle(),
+                            label,
+                            10.5,
+                            UiRect::axes(Val::Px(7.0), Val::Px(4.0)),
+                            Color::srgb(0.92, 0.96, 1.0),
+                            Display::Flex,
+                        );
+                    }
+                    spawn_marked_hud_btn(
+                        row,
+                        FleetSweepButton,
+                        UiAction::AssignSelectedToSweep,
+                        UiButtonStyle::primary(),
+                        "[Q] CLEAR SECTOR",
+                        10.5,
+                        UiRect::axes(Val::Px(7.0), Val::Px(4.0)),
+                        Color::srgb(0.45, 0.96, 1.0),
+                        Display::None,
+                    );
+                });
+        });
+}
+
+/// Syncs the top-center clickable Control Mode pill whenever `ControlMode` changes.
+#[allow(clippy::type_complexity)]
+pub(in super::super) fn update_control_mode_pill_system(
+    control_mode: Res<ControlMode>,
+    mut btn_q: Query<
+        (&mut UiButtonStyle, &mut BackgroundColor, &mut BorderColor),
+        With<ControlModePillButton>,
+    >,
+    mut text_q: Query<(&mut Text, &mut TextColor), With<ControlModePillText>>,
+) {
+    if !control_mode.is_changed() {
+        return;
+    }
+
+    let (label, text_color, style, border_color) = match *control_mode {
+        ControlMode::Pilot => (
+            "[PILOT • TAB]",
+            Color::srgb(0.45, 0.96, 1.0),
+            UiButtonStyle::primary(),
+            CYAN_BORDER,
+        ),
+        ControlMode::TacticalCommand => (
+            "[TACTICAL COMMAND • TAB]",
+            Color::srgb(1.0, 0.88, 0.35),
+            UiButtonStyle::amber(),
+            Color::srgba(1.0, 0.78, 0.22, 0.95),
+        ),
+    };
+
+    if let Ok((mut btn_style, mut bg, mut border)) = btn_q.single_mut() {
+        *btn_style = style;
+        bg.0 = style.normal_bg;
+        *border = BorderColor::all(border_color);
+    }
+
+    if let Ok((mut text, mut color)) = text_q.single_mut() {
+        set_text_if_changed(&mut text, label);
+        color.0 = text_color;
+    }
+}
+
+/// Keeps the bottom-left Fleet Stance strip active highlight, `[Q] CLEAR SECTOR` tactical button,
+/// top-left HUD Sweep Status Badge, and `SELECTED: N` badge in sync.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(in super::super) fn update_fleet_stance_bar_system(
+    active_sector: Res<ActiveSector>,
+    control_mode: Res<ControlMode>,
+    fleet_state: Res<FleetCommandState>,
+    fleet_selection: Res<FleetSelection>,
+    sector_registry: Res<SectorRegistry>,
+    fleet_q: Query<(&FleetUnit, &Health)>,
+    mut text_q: ParamSet<(
+        Query<&mut Text, With<FleetSelectedBadgeText>>,
+        Query<&mut Text, With<HudSweepBadgeText>>,
+    )>,
+    mut btn_q: Query<(&FleetStanceButton, &mut UiButtonStyle, &mut BoxShadow)>,
+    mut sweep_nodes_q: ParamSet<(
+        Query<&mut Node, With<FleetSweepButton>>,
+        Query<&mut Node, With<HudSweepBadge>>,
+    )>,
+) {
+    let mut total_units = 0usize;
+    let mut live_sweepers = 0u32;
+    for (u, hp) in &fleet_q {
+        if !is_destroyed(hp.current) {
+            total_units += 1;
+            if matches!(u.assignment, FleetAssignment::SectorSweep { .. }) {
+                live_sweepers += 1;
+            }
+        }
+    }
+    let selected = fleet_selection.selected_unit_ids.len();
+
+    if let Ok(mut text) = text_q.p0().single_mut() {
+        let next = if fleet_selection.attack_move_armed {
+            format!("FLEET: {total_units}  |  SELECTED: {selected}  |  [A-MOVE]")
+        } else {
+            format!("FLEET: {total_units}  |  SELECTED: {selected}")
+        };
+        set_text_if_changed(&mut text, &next);
+    }
+
+    if let Ok(mut sweep_btn_node) = sweep_nodes_q.p0().single_mut() {
+        sweep_btn_node.display = if *control_mode == ControlMode::TacticalCommand {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+
+    let active_order = sector_registry
+        .sectors
+        .get(&active_sector.current)
+        .map(|d| d.sweep_order)
+        .filter(|o| o.enabled);
+    if let Ok(mut badge_node) = sweep_nodes_q.p1().single_mut() {
+        badge_node.display = if active_order.is_some() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+    if let Some(order) = active_order
+        && let Ok(mut badge_text) = text_q.p1().single_mut()
+    {
+        let next = format!(
+            "SWEEP: {}/{} • AUTO-REINFORCE {}",
+            live_sweepers,
+            order.target_total(),
+            if order.auto_reinforce { "ON" } else { "OFF" }
+        );
+        set_text_if_changed(&mut badge_text, &next);
+    }
+
+    for (btn, mut style, mut shadow) in &mut btn_q {
+        let is_active = btn.0 == fleet_state.default_stance;
+        if is_active {
+            let active_style = match btn.0 {
+                FleetStance::Escort => UiButtonStyle::active(),
+                FleetStance::Engage => UiButtonStyle::amber(),
+                FleetStance::Hold => UiButtonStyle::emerald(),
+            };
+            let glow = match btn.0 {
+                FleetStance::Escort => CYAN_BORDER,
+                FleetStance::Engage => Color::srgba(1.0, 0.72, 0.20, 0.85),
+                FleetStance::Hold => EMERALD_BORDER,
+            };
+            *style = active_style;
+            *shadow = active_glow_shadow(glow);
+        } else {
+            *style = UiButtonStyle::subtle();
+            *shadow = BoxShadow::default();
+        }
+    }
+}
+
+/// Shows/hides the Galaxy Gate Defense Wave Banner & Turret Build Bar and keeps their live text/highlights updated.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(in super::super) fn update_defense_hud_system(
+    active_sector: Res<ActiveSector>,
+    defense_state: Res<DefenseWaveState>,
+    progression: Res<PlayerProgression>,
+    fleet_selection: Res<FleetSelection>,
+    core_q: Query<&Health, With<WarpCore>>,
+    aliens_q: Query<&Health, (With<Alien>, Without<WarpCore>)>,
+    mut banner_q: Query<
+        &mut Node,
+        (
+            With<DefenseWaveBanner>,
+            Without<DefenseBuildBar>,
+            Without<StartWaveEarlyButton>,
+        ),
+    >,
+    mut banner_text_q: Query<&mut Text, With<DefenseWaveBannerText>>,
+    mut build_bar_q: Query<
+        &mut Node,
+        (
+            With<DefenseBuildBar>,
+            Without<DefenseWaveBanner>,
+            Without<StartWaveEarlyButton>,
+        ),
+    >,
+    mut start_btn_q: Query<
+        &mut Node,
+        (
+            With<StartWaveEarlyButton>,
+            Without<DefenseWaveBanner>,
+            Without<DefenseBuildBar>,
+        ),
+    >,
+    mut turret_btns_q: Query<(&DefenseTurretButton, &mut UiButtonStyle, &mut BoxShadow)>,
+) {
+    let in_defense = active_sector.current == SectorId::DefenseGate;
+    let display = if in_defense {
+        Display::Flex
+    } else {
+        Display::None
+    };
+
+    if let Ok(mut node) = banner_q.single_mut() {
+        node.display = display;
+    }
+    if let Ok(mut node) = build_bar_q.single_mut() {
+        node.display = display;
+    }
+
+    if !in_defense {
+        return;
+    }
+
+    let core_pct = core_q.single().ok().map_or(0.0, |hp| {
+        if hp.max > 0.0 {
+            ((hp.current / hp.max) * 100.0).clamp(0.0, 100.0)
+        } else {
+            0.0
+        }
+    });
+
+    if let Ok(mut text) = banner_text_q.single_mut() {
+        let next = match defense_state.phase {
+            DefensePhase::Prep { remaining_secs } => format!(
+                "PREP PHASE: {:.0}s — PLACE TURRETS  •  NEXT: WAVE {}  •  CORE: {:.0}%",
+                remaining_secs.ceil(),
+                defense_state.wave_number.max(1),
+                core_pct
+            ),
+            DefensePhase::Combat => {
+                let live_aliens = aliens_q
+                    .iter()
+                    .filter(|hp| !is_destroyed(hp.current))
+                    .count();
+                let remaining = live_aliens + defense_state.enemies_remaining_to_spawn.len();
+                format!(
+                    "WAVE {}  •  HOSTILES: {}  •  CORE: {:.0}%  •  BEST: W{}",
+                    defense_state.wave_number,
+                    remaining,
+                    core_pct,
+                    defense_state.highest_wave_cleared
+                )
+            }
+            DefensePhase::Inactive | DefensePhase::Defeated => {
+                format!("GALAXY DEFENSE GATE  •  CORE: {:.0}%", core_pct)
+            }
+        };
+        set_text_if_changed(&mut text, &next);
+    }
+
+    if let Ok(mut start_node) = start_btn_q.single_mut() {
+        start_node.display = if matches!(defense_state.phase, DefensePhase::Prep { .. }) {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+
+    for (btn, mut style, mut shadow) in &mut turret_btns_q {
+        let stats = turret_stats(btn.0);
+        let affordable =
+            progression.credits >= stats.credit_cost && progression.scrap >= stats.scrap_cost;
+        let armed = fleet_selection.pending_turret == Some(btn.0);
+        if armed {
+            *style = UiButtonStyle::emerald();
+            *shadow = active_glow_shadow(EMERALD_BORDER);
+        } else if affordable {
+            *style = UiButtonStyle::primary();
+            *shadow = BoxShadow::default();
+        } else {
+            *style = UiButtonStyle::disabled();
+            *shadow = BoxShadow::default();
+        }
+    }
+}
+
+/// Shows/hides the open-sector `[OUTPOST BUILD]` toggle and Mining Hub / Turret Build Bar.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(in super::super) fn update_outpost_hud_system(
+    active_sector: Res<ActiveSector>,
+    control_mode: Res<ControlMode>,
+    ui_state: Res<UiState>,
+    progression: Res<PlayerProgression>,
+    fleet_selection: Res<FleetSelection>,
+    mut toggle_q: Query<&mut Node, (With<OutpostBuildToggleWrap>, Without<OutpostBuildBar>)>,
+    mut bar_q: Query<&mut Node, (With<OutpostBuildBar>, Without<OutpostBuildToggleWrap>)>,
+    mut btns_q: Query<(&OutpostStructureButton, &mut UiButtonStyle, &mut BoxShadow)>,
+) {
+    let supports_outposts = sector_supports_outposts(active_sector.current);
+
+    if let Ok(mut toggle_node) = toggle_q.single_mut() {
+        toggle_node.display = if supports_outposts {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+
+    let show_bar = supports_outposts
+        && (*control_mode == ControlMode::TacticalCommand || ui_state.show_outpost_bar);
+    if let Ok(mut bar_node) = bar_q.single_mut() {
+        bar_node.display = if show_bar {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+
+    if !show_bar {
+        return;
+    }
+
+    for (btn, mut style, mut shadow) in &mut btns_q {
+        let stats = structure_stats(btn.0);
+        let affordable = progression.credits >= stats.credit_cost
+            && progression.scrap >= stats.scrap_cost
+            && progression.ore >= stats.ore_cost;
+        let armed = fleet_selection.pending_outpost_structure == Some(btn.0);
+        if armed {
+            *style = UiButtonStyle::emerald();
+            *shadow = active_glow_shadow(EMERALD_BORDER);
+        } else if affordable {
+            *style = match btn.0 {
+                StructureKind::MiningHub => UiButtonStyle::amber(),
+                StructureKind::Factory(_) => UiButtonStyle::emerald(),
+                StructureKind::Turret(_) => UiButtonStyle::primary(),
+            };
+            *shadow = BoxShadow::default();
+        } else {
+            *style = UiButtonStyle::disabled();
+            *shadow = BoxShadow::default();
+        }
+    }
+}

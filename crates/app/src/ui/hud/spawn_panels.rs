@@ -1,0 +1,633 @@
+//! HUD build bars (Defense Gate turrets, Open-Sector Outpost structures) and tactical
+//! structure inspector card spawners (Mining Hub & Outpost Factory).
+
+use bevy::picking::Pickable;
+use bevy::picking::hover::Hovered;
+use bevy::prelude::*;
+use bevy::text::FontSize;
+use bevy::ui_widgets::Button as UiButton;
+use domain::defense::{ALL_TURRET_KINDS, TurretKind, turret_stats};
+use domain::economy::format_credits_short;
+use domain::industry::{
+    ALL_FORGE_RECIPES, ALL_SHIPYARD_RECIPES, FactoryKind, StructureKind, structure_stats,
+};
+
+use super::super::UiAction;
+use super::super::theme::{EMERALD_BORDER, PANEL_BG, UiButtonStyle, panel_shadow};
+use super::super::widgets::{spawn_label, spawn_styled_button_with};
+use super::*;
+
+pub(super) fn spawn_build_bars(commands: &mut Commands) {
+    commands
+        .spawn((
+            DefenseBuildBar,
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                display: Display::None,
+                bottom: Val::Px(74.0),
+                left: Val::Px(0.0),
+                right: Val::Px(0.0),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+        ))
+        .with_children(|center| {
+            center
+                .spawn((
+                    Node {
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(6.0),
+                        padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+                        border: UiRect::all(Val::Px(1.5)),
+                        border_radius: BorderRadius::all(Val::Px(6.0)),
+                        ..default()
+                    },
+                    BackgroundColor(PANEL_BG),
+                    BorderColor::all(Color::srgba(1.0, 0.76, 0.25, 0.85)),
+                    panel_shadow(),
+                ))
+                .with_children(|bar| {
+                    for kind in ALL_TURRET_KINDS {
+                        let stats = turret_stats(kind);
+                        let label = format!(
+                            "{} ({}C/{}S)",
+                            stats.short_label,
+                            format_credits_short(stats.credit_cost),
+                            stats.scrap_cost
+                        );
+                        spawn_marked_hud_btn(
+                            bar,
+                            DefenseTurretButton(kind),
+                            UiAction::ArmTurretPlacement(kind),
+                            UiButtonStyle::primary(),
+                            &label,
+                            11.0,
+                            UiRect::axes(Val::Px(9.0), Val::Px(5.0)),
+                            Color::srgb(0.92, 0.97, 1.0),
+                            Display::Flex,
+                        );
+                    }
+                    spawn_marked_hud_btn(
+                        bar,
+                        StartWaveEarlyButton,
+                        UiAction::StartDefenseWaveEarly,
+                        UiButtonStyle::amber(),
+                        "START WAVE NOW",
+                        11.0,
+                        UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
+                        Color::srgb(1.0, 0.92, 0.55),
+                        Display::Flex,
+                    );
+                });
+        });
+
+    commands
+        .spawn((
+            OutpostBuildToggleWrap,
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                bottom: Val::Px(74.0),
+                left: Val::Px(12.0),
+                display: Display::None,
+                ..default()
+            },
+        ))
+        .with_children(|wrap| {
+            spawn_styled_button_with(
+                wrap,
+                "[OUTPOST BUILD]",
+                UiButtonStyle::amber(),
+                11.0,
+                UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                Some(Color::srgb(1.0, 0.88, 0.42)),
+                UiAction::ToggleOutpostBar,
+            );
+        });
+
+    commands
+        .spawn((
+            OutpostBuildBar,
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                bottom: Val::Px(82.0),
+                left: Val::Px(0.0),
+                right: Val::Px(0.0),
+                justify_content: JustifyContent::Center,
+                display: Display::None,
+                ..default()
+            },
+        ))
+        .with_children(|center| {
+            center
+                .spawn((
+                    Node {
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(6.0),
+                        padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+                        border: UiRect::all(Val::Px(1.5)),
+                        border_radius: BorderRadius::all(Val::Px(6.0)),
+                        ..default()
+                    },
+                    BackgroundColor(PANEL_BG),
+                    BorderColor::all(Color::srgba(1.0, 0.78, 0.25, 0.85)),
+                    panel_shadow(),
+                ))
+                .with_children(|bar| {
+                    let all_structures = [
+                        StructureKind::MiningHub,
+                        StructureKind::Factory(FactoryKind::ScrapSmelter),
+                        StructureKind::Factory(FactoryKind::MunitionsForge),
+                        StructureKind::Factory(FactoryKind::FleetShipyard),
+                        StructureKind::Turret(TurretKind::FlakBattery),
+                        StructureKind::Turret(TurretKind::RailgunPylon),
+                        StructureKind::Turret(TurretKind::CryoBeacon),
+                        StructureKind::Turret(TurretKind::ShieldDome),
+                    ];
+                    for kind in all_structures {
+                        let stats = structure_stats(kind);
+                        let style = match kind {
+                            StructureKind::MiningHub => UiButtonStyle::amber(),
+                            StructureKind::Factory(_) => UiButtonStyle::emerald(),
+                            StructureKind::Turret(_) => UiButtonStyle::primary(),
+                        };
+                        let label = if stats.ore_cost > 0 {
+                            format!(
+                                "{} ({}C/{}S/{}O)",
+                                stats.short_label,
+                                format_credits_short(stats.credit_cost),
+                                stats.scrap_cost,
+                                stats.ore_cost
+                            )
+                        } else {
+                            format!(
+                                "{} ({}C/{}S)",
+                                stats.short_label,
+                                format_credits_short(stats.credit_cost),
+                                stats.scrap_cost
+                            )
+                        };
+                        spawn_marked_hud_btn(
+                            bar,
+                            OutpostStructureButton(kind),
+                            UiAction::ArmOutpostPlacement(kind),
+                            style,
+                            &label,
+                            10.5,
+                            UiRect::axes(Val::Px(7.0), Val::Px(5.0)),
+                            Color::srgb(0.95, 0.96, 1.0),
+                            Display::Flex,
+                        );
+                    }
+                });
+        });
+}
+
+pub(super) fn spawn_hub_inspector_card(commands: &mut Commands) {
+    commands
+        .spawn((
+            HubInspectorCard,
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(12.0),
+                bottom: Val::Px(122.0),
+                width: Val::Px(264.0),
+                padding: UiRect::all(Val::Px(10.0)),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(6.0),
+                border: UiRect::all(Val::Px(1.5)),
+                border_radius: BorderRadius::all(Val::Px(8.0)),
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(PANEL_BG),
+            BorderColor::all(Color::srgba(1.0, 0.78, 0.25, 0.90)),
+            panel_shadow(),
+        ))
+        .with_children(|card| {
+            card.spawn((
+                HubInspectorTitleText,
+                Text::new("MINING HUB (TIER 1 / 3)"),
+                TextFont {
+                    font_size: FontSize::Px(12.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(1.0, 0.88, 0.35)),
+            ));
+            card.spawn((
+                HubInspectorStatsText,
+                Text::new("Bots: 2 / 2  •  HP: 14000 / 14000"),
+                TextFont {
+                    font_size: FontSize::Px(11.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.84, 0.94, 1.0)),
+            ));
+            card.spawn((
+                HubInspectorGarrisonText,
+                Text::new("Garrison: 0 ships (0V / 0A / 0F)"),
+                TextFont {
+                    font_size: FontSize::Px(11.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.45, 0.96, 1.0)),
+            ));
+
+            spawn_marked_hud_btn(
+                card,
+                HubInspectorAssignButton,
+                UiAction::AssignSelectedToHub,
+                UiButtonStyle::primary(),
+                "ASSIGN SELECTED HERE",
+                10.5,
+                UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                Color::srgb(0.45, 0.96, 1.0),
+                Display::None,
+            );
+            spawn_marked_hud_btn(
+                card,
+                HubInspectorRecallButton,
+                UiAction::RecallHubGarrisonToWing,
+                UiButtonStyle::subtle(),
+                "RECALL TO WING",
+                10.5,
+                UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                Color::srgb(0.84, 0.96, 1.0),
+                Display::Flex,
+            );
+
+            spawn_label(card, "RESERVES", 10.0, Color::srgb(0.45, 0.96, 1.0));
+            card.spawn(Node {
+                flex_direction: FlexDirection::Row,
+                flex_wrap: FlexWrap::Wrap,
+                column_gap: Val::Px(4.0),
+                row_gap: Val::Px(4.0),
+                ..default()
+            })
+            .with_children(|row| {
+                for (label, action) in [
+                    (
+                        "DEPLOY +5V",
+                        UiAction::DeployReserveToSelectedHub {
+                            vanguards: 5,
+                            aegis_drones: 0,
+                            frigates: 0,
+                            deploy_all: false,
+                        },
+                    ),
+                    (
+                        "DEPLOY +2A",
+                        UiAction::DeployReserveToSelectedHub {
+                            vanguards: 0,
+                            aegis_drones: 2,
+                            frigates: 0,
+                            deploy_all: false,
+                        },
+                    ),
+                    (
+                        "DEPLOY +2F",
+                        UiAction::DeployReserveToSelectedHub {
+                            vanguards: 0,
+                            aegis_drones: 0,
+                            frigates: 2,
+                            deploy_all: false,
+                        },
+                    ),
+                    (
+                        "DEPLOY ALL",
+                        UiAction::DeployReserveToSelectedHub {
+                            vanguards: 0,
+                            aegis_drones: 0,
+                            frigates: 0,
+                            deploy_all: true,
+                        },
+                    ),
+                    (
+                        "RECALL GARRISON TO RESERVE",
+                        UiAction::RecallSelectedHubToReserve,
+                    ),
+                ] {
+                    spawn_styled_button_with(
+                        row,
+                        label,
+                        UiButtonStyle::subtle(),
+                        9.5,
+                        UiRect::axes(Val::Px(6.0), Val::Px(3.0)),
+                        Some(Color::srgb(0.88, 0.96, 1.0)),
+                        action,
+                    );
+                }
+            });
+
+            spawn_marked_text_btn(
+                card,
+                HubInspectorRepairButton,
+                HubInspectorRepairText,
+                UiAction::RepairSelectedHub,
+                UiButtonStyle::emerald(),
+                "REPAIR",
+                10.5,
+                UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                Color::srgb(0.45, 1.0, 0.72),
+                Display::None,
+            );
+            spawn_marked_text_btn(
+                card,
+                HubInspectorUpgradeButton,
+                HubInspectorUpgradeText,
+                UiAction::UpgradeSelectedHub,
+                UiButtonStyle::amber(),
+                "UPGRADE TO TIER 2",
+                10.5,
+                UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                Color::srgb(1.0, 0.94, 0.65),
+                Display::Flex,
+            );
+            spawn_styled_button_with(
+                card,
+                "SELL HUB (+70%)",
+                UiButtonStyle::subtle(),
+                10.5,
+                UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                Some(Color::srgb(1.0, 0.55, 0.55)),
+                UiAction::SellSelectedHub,
+            );
+        });
+}
+
+pub(super) fn spawn_factory_inspector_card(commands: &mut Commands) {
+    commands
+        .spawn((
+            FactoryInspectorCard,
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(12.0),
+                bottom: Val::Px(122.0),
+                width: Val::Px(286.0),
+                padding: UiRect::all(Val::Px(10.0)),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(6.0),
+                border: UiRect::all(Val::Px(1.5)),
+                border_radius: BorderRadius::all(Val::Px(8.0)),
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(PANEL_BG),
+            BorderColor::all(EMERALD_BORDER),
+            panel_shadow(),
+        ))
+        .with_children(|card| {
+            card.spawn((
+                FactoryInspectorTitleText,
+                Text::new("OUTPOST FACTORY"),
+                TextFont {
+                    font_size: FontSize::Px(12.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.45, 0.96, 1.0)),
+            ));
+            card.spawn((
+                FactoryInspectorStatsText,
+                Text::new("Progress: 0%"),
+                TextFont {
+                    font_size: FontSize::Px(11.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.84, 0.94, 1.0)),
+            ));
+
+            card.spawn((
+                FactoryInspectorStatusPill,
+                Node {
+                    padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                    justify_content: JustifyContent::Center,
+                    display: Display::None,
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.28, 0.18, 0.03, 0.92)),
+                BorderColor::all(Color::srgba(1.0, 0.78, 0.22, 0.95)),
+            ))
+            .with_children(|pill| {
+                pill.spawn((
+                    FactoryInspectorStatusPillText,
+                    Pickable::IGNORE,
+                    Text::new("PAUSED"),
+                    TextFont {
+                        font_size: FontSize::Px(10.0),
+                        ..default()
+                    },
+                    TextColor(Color::srgb(1.0, 0.88, 0.35)),
+                ));
+            });
+
+            card.spawn((
+                FactoryForgeRecipeRow,
+                Node {
+                    flex_direction: FlexDirection::Row,
+                    flex_wrap: FlexWrap::Wrap,
+                    column_gap: Val::Px(4.0),
+                    row_gap: Val::Px(4.0),
+                    display: Display::None,
+                    ..default()
+                },
+            ))
+            .with_children(|row| {
+                for recipe in ALL_FORGE_RECIPES {
+                    spawn_marked_hud_btn(
+                        row,
+                        FactoryForgeRecipeBtn(recipe),
+                        UiAction::SetSelectedForgeRecipe(recipe),
+                        UiButtonStyle::subtle(),
+                        recipe.short_label(),
+                        10.0,
+                        UiRect::axes(Val::Px(6.0), Val::Px(3.0)),
+                        Color::srgb(0.92, 0.96, 1.0),
+                        Display::Flex,
+                    );
+                }
+            });
+
+            card.spawn((
+                FactoryShipyardRecipeRow,
+                Node {
+                    flex_direction: FlexDirection::Row,
+                    flex_wrap: FlexWrap::Wrap,
+                    column_gap: Val::Px(4.0),
+                    row_gap: Val::Px(4.0),
+                    display: Display::None,
+                    ..default()
+                },
+            ))
+            .with_children(|row| {
+                for recipe in ALL_SHIPYARD_RECIPES {
+                    spawn_marked_hud_btn(
+                        row,
+                        FactoryShipyardRecipeBtn(recipe),
+                        UiAction::SetSelectedShipyardRecipe(recipe),
+                        UiButtonStyle::subtle(),
+                        recipe.short_label(),
+                        10.0,
+                        UiRect::axes(Val::Px(7.0), Val::Px(3.0)),
+                        Color::srgb(0.92, 0.96, 1.0),
+                        Display::Flex,
+                    );
+                }
+            });
+
+            card.spawn((
+                FactoryShipyardControlsRow,
+                Node {
+                    flex_direction: FlexDirection::Row,
+                    flex_wrap: FlexWrap::Wrap,
+                    column_gap: Val::Px(6.0),
+                    row_gap: Val::Px(4.0),
+                    display: Display::None,
+                    ..default()
+                },
+            ))
+            .with_children(|row| {
+                spawn_marked_text_btn(
+                    row,
+                    FactoryPauseButton,
+                    FactoryPauseButtonText,
+                    UiAction::ToggleSelectedFactoryPaused,
+                    UiButtonStyle::subtle(),
+                    "[PAUSE]",
+                    10.0,
+                    UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+                    Color::srgb(1.0, 0.90, 0.55),
+                    Display::Flex,
+                );
+                spawn_marked_text_btn(
+                    row,
+                    FactoryOutputModeButton,
+                    FactoryOutputModeButtonText,
+                    UiAction::ToggleSelectedShipyardOutputMode,
+                    UiButtonStyle::primary(),
+                    "[OUTPUT: RESERVE]",
+                    10.0,
+                    UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+                    Color::srgb(0.45, 0.96, 1.0),
+                    Display::Flex,
+                );
+            });
+
+            spawn_marked_text_btn(
+                card,
+                FactoryInspectorRepairButton,
+                FactoryInspectorRepairText,
+                UiAction::RepairSelectedFactory,
+                UiButtonStyle::emerald(),
+                "REPAIR",
+                10.5,
+                UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                Color::srgb(0.45, 1.0, 0.72),
+                Display::None,
+            );
+            spawn_styled_button_with(
+                card,
+                "SELL FACTORY (+70%)",
+                UiButtonStyle::subtle(),
+                10.5,
+                UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                Some(Color::srgb(1.0, 0.55, 0.55)),
+                UiAction::SellSelectedFactory,
+            );
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_marked_hud_btn<M: Component>(
+    parent: &mut ChildSpawnerCommands,
+    marker: M,
+    action: UiAction,
+    style: UiButtonStyle,
+    label: &str,
+    font_size: f32,
+    padding: UiRect,
+    text_color: Color,
+    display: Display,
+) {
+    parent
+        .spawn((
+            marker,
+            UiButton,
+            Hovered::default(),
+            action,
+            style,
+            UiTransform::IDENTITY,
+            Node {
+                padding,
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(4.0)),
+                justify_content: JustifyContent::Center,
+                display,
+                ..default()
+            },
+            BackgroundColor(style.normal_bg),
+            BorderColor::all(style.normal_border),
+        ))
+        .with_children(|btn| {
+            btn.spawn((
+                Pickable::IGNORE,
+                Text::new(label),
+                TextFont {
+                    font_size: FontSize::Px(font_size),
+                    ..default()
+                },
+                TextColor(text_color),
+            ));
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_marked_text_btn<M: Component, T: Component>(
+    parent: &mut ChildSpawnerCommands,
+    btn_marker: M,
+    text_marker: T,
+    action: UiAction,
+    style: UiButtonStyle,
+    label: &str,
+    font_size: f32,
+    padding: UiRect,
+    text_color: Color,
+    display: Display,
+) {
+    parent
+        .spawn((
+            btn_marker,
+            UiButton,
+            Hovered::default(),
+            action,
+            style,
+            UiTransform::IDENTITY,
+            Node {
+                padding,
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(4.0)),
+                justify_content: JustifyContent::Center,
+                display,
+                ..default()
+            },
+            BackgroundColor(style.normal_bg),
+            BorderColor::all(style.normal_border),
+        ))
+        .with_children(|btn| {
+            btn.spawn((
+                text_marker,
+                Pickable::IGNORE,
+                Text::new(label),
+                TextFont {
+                    font_size: FontSize::Px(font_size),
+                    ..default()
+                },
+                TextColor(text_color),
+            ));
+        });
+}

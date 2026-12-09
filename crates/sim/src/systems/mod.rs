@@ -41,7 +41,9 @@ pub use player::{
     player_aiming_system, player_auto_repair_system, player_movement_and_dash_system,
 };
 pub use projectiles::{step_homing_rockets_system, step_projectiles_system};
-pub use save_load::{extract_save_data, extract_save_data_from_world, save_load_system};
+pub use save_load::{
+    SaveSnapshotInput, extract_save_data, extract_save_data_from_world, save_load_system,
+};
 pub use sectors::{jump_gate_system, step_loot_and_tractor_system};
 pub use weapons::player_weapons_and_abilities_system;
 
@@ -58,13 +60,17 @@ use domain::spawn::{generate_random_position, validate_spawn_position};
 use crate::components::{
     AbilityCooldowns, AimState, Alien, AlienWander, AmbientShip, CarrierSpawner, CombatDamageTimer,
     Combatant, DashState, DefenseTurret, FireCooldown, FleetUnit, Health, LastHitTime,
-    MineLayerCooldown, MiningBot, Player, Position2D, Shield, StatusEffects,
+    MineLayerCooldown, MiningBot, Player, Position2D, SectorScoped, Shield, StatusEffects,
 };
 use crate::resources::{
     ActiveSector, FleetCommandState, NextAlienId, PlayerLoadout, SectorRegistry, SimPaused, SimRng,
     SimTickCounter, SpatialIndex, WorldConfig,
 };
 use crate::to_bevy_vec2;
+
+/// Explicit `Update` system set containing `SimPlugin`'s ordered command & save/load chain.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SimUpdateSet;
 
 /// Ordered simulation phases executed inside `FixedUpdate` (60 Hz).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -183,6 +189,7 @@ pub(super) fn spawn_alien_entity(
     let heading = rng.next_f32() * TAU;
 
     let mut entity_cmd = commands.spawn((
+        SectorScoped,
         Alien {
             id,
             alien_type,

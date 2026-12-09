@@ -10,23 +10,24 @@ use domain::config::{
     CHAIN_LIGHTNING_RADIUS, KILL_REWARD_HP_GAIN, KILL_REWARD_SHIELD_GAIN, SHIELD_DAMAGE_RATIO,
     THORNS_RETALIATION_RANGE, alien_stats, laser_ammo_stats,
 };
-use domain::fleet::{FleetAssignment, calculate_escort_slot_position};
 use domain::loot::{LootKind, roll_enemy_cargo_drop};
 use domain::math::distance;
 use domain::models::{AlienType, Faction, LaserAmmoType};
-use domain::movement::clamp_to_world_bounds;
-use domain::repair::calculate_out_of_combat_regen;
+use domain::repair::{
+    ENTITY_SHIELD_REGEN_DELAY_SECS, FLEET_HULL_REPAIR_DELAY_SECS, FLEET_HULL_REPAIR_RATE_PER_SEC,
+    SHIP_SHIELD_REGEN_RATE_PER_SEC, STRUCTURE_SHIELD_REGEN_RATE_PER_SEC,
+    calculate_out_of_combat_regen,
+};
 use domain::sector::{SectorId, sector_definition};
 use domain::status_effects::{
     ChainLightningCandidate, apply_ammo_status_effect, find_chain_lightning_targets,
 };
 
 use crate::components::{
-    Alien, AlliedShieldTether, AmbientShip, AsteroidNode, BaseSafeZone, CarrierSpawner,
-    CombatDamageTimer, Combatant, DashState, DefenseTurret, FleetOrder, FleetUnit, Health,
-    HomingRocket, JumpGate, LaserProjectile, LastHitTime, LootPickup, MiningBot, MiningHub,
-    MiteOwner, OutpostFactory, Player, Position2D, ProximityMine, Shield, SniperTelegraph,
-    StatusEffects, WarpCore,
+    Alien, CarrierSpawner, CombatDamageTimer, Combatant, DashState, DefenseTurret, FleetUnit,
+    Health, HomingRocket, LaserProjectile, LastHitTime, LootPickup, MiningBot, MiningHub,
+    MiteOwner, OutpostFactory, Player, Position2D, ProximityMine, SectorScoped, Shield,
+    SniperTelegraph, StatusEffects, WarpCore,
 };
 use crate::messages::{
     AlienDestroyedMessage, AlienHitMessage, ChainLightningMessage, PlayerDestroyedMessage,
@@ -34,13 +35,16 @@ use crate::messages::{
 };
 use crate::resources::{
     ActiveSector, DefensePhase, DefenseWaveState, FleetCommandState, NextAlienId,
-    PendingAlienRespawns, PendingBonusBoxRespawns, PlayerProgression, SectorRegistry, SimRng,
-    SpatialIndex, WorldConfig,
+    PendingAlienRespawns, PendingBonusBoxRespawns, PlayerProgression, SectorRaidState,
+    SectorRegistry, SimClockTimers, SimRng, SpatialIndex, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::industry::snapshot_active_sector_outposts;
-use super::sectors::{CARGO_DROP_LIFETIME_SECS, populate_sector_entities};
+use super::sectors::{
+    CARGO_DROP_LIFETIME_SECS, despawn_non_wing_fleet_units, despawn_sector_scoped,
+    populate_sector_entities, reposition_flagship_wing,
+};
 
 /// Unified query over all combatant entities for multi-faction hit resolution.
 pub type CombatantHitQuery<'w, 's> = Query<
@@ -454,6 +458,7 @@ pub fn alien_destruction_system(
             let cargo_reward =
                 roll_enemy_cargo_drop(alien.alien_type, active_sector.current, rng.next_f32());
             commands.spawn((
+                SectorScoped,
                 LootPickup {
                     kind: LootKind::CargoDrop,
                     reward: cargo_reward,
@@ -496,6 +501,8 @@ pub struct PlayerRespawnResources<'w> {
     box_respawns: ResMut<'w, PendingBonusBoxRespawns>,
     defense_state: ResMut<'w, DefenseWaveState>,
     sector_registry: ResMut<'w, SectorRegistry>,
+    clock_timers: Res<'w, SimClockTimers>,
+    raid_state: ResMut<'w, SectorRaidState>,
     fleet_state: ResMut<'w, FleetCommandState>,
 }
 
@@ -553,25 +560,7 @@ pub fn player_death_and_respawn_system(
             Without<DefenseTurret>,
         ),
     >,
-    old_sector_entities: Query<
-        Entity,
-        Or<(
-            With<Alien>,
-            With<WarpCore>,
-            With<DefenseTurret>,
-            With<MiningHub>,
-            With<OutpostFactory>,
-            With<MiningBot>,
-            With<AsteroidNode>,
-            With<LaserProjectile>,
-            With<HomingRocket>,
-            With<JumpGate>,
-            With<LootPickup>,
-            With<BaseSafeZone>,
-            With<ProximityMine>,
-            With<AmbientShip>,
-        )>,
-    >,
+    old_sector_entities: Query<Entity, With<SectorScoped>>,
 ) {
     let Ok((mut player_pos, mut player_hp, mut player_shield, mut dash, mut last_hit)) =
         player_q.single_mut()
@@ -591,19 +580,17 @@ pub fn player_death_and_respawn_system(
         let from = res.active_sector.current;
         snapshot_active_sector_outposts(
             from,
+            res.clock_timers.sim_elapsed_secs,
             &mut res.sector_registry,
             hubs_q.iter(),
             turrets_q.iter(),
             factories_q.iter(),
             fleet_q.iter().map(|(_, u, _, _, sh, hp)| (u, hp, sh)),
         );
-        for entity in &old_sector_entities {
-            commands.entity(entity).despawn();
-        }
-        for (entity, unit, _, _, _, _) in &fleet_q {
-            if matches!(unit.assignment, FleetAssignment::Garrison { .. }) {
-                commands.entity(entity).despawn();
-            }
+        despawn_sector_scoped(&mut commands, old_sector_entities.iter());
+        despawn_non_wing_fleet_units(&mut commands, fleet_q.iter().map(|(e, u, ..)| (e, u)));
+        if res.raid_state.active_raid_sector == Some(from) {
+            res.raid_state.active_raid_sector = None;
         }
         res.alien_respawns.timers.clear();
         res.box_respawns.timers.clear();
@@ -642,34 +629,17 @@ pub fn player_death_and_respawn_system(
     last_hit.0 = -100.0;
 
     // Warp surviving FlagshipWing units back to Frontier Bay Base Safe Zone and restore shields
-    let respawn_center = player_pos.0;
-    let bounds = res.config.world_bounds();
-    let total_wing = fleet_q
-        .iter()
-        .filter(|(_, u, _, _, _, hp)| {
-            !is_destroyed(hp.current) && u.assignment == FleetAssignment::FlagshipWing
-        })
-        .count();
-    let mut slot = 0usize;
-    for (entity, mut unit, mut fpos, mut ftf, mut fshield, fhp) in &mut fleet_q {
-        if is_destroyed(fhp.current) || unit.assignment != FleetAssignment::FlagshipWing {
-            continue;
-        }
-        unit.slot_index = slot;
-        unit.order = FleetOrder::EscortFlagship;
-        let raw_slot =
-            calculate_escort_slot_position(from_bevy_vec2(respawn_center), 0.0, slot, total_wing);
-        let clamped = to_bevy_vec2(clamp_to_world_bounds(raw_slot, bounds));
-        fpos.0 = clamped;
-        ftf.translation.x = clamped.x;
-        ftf.translation.y = clamped.y;
-        fshield.current = fshield.max;
-        commands.entity(entity).remove::<AlliedShieldTether>();
-        slot += 1;
-    }
+    reposition_flagship_wing(
+        &mut commands,
+        player_pos.0,
+        0.0,
+        res.config.world_bounds(),
+        true,
+        fleet_q.iter_mut(),
+    );
 }
 
-/// Regenerates shields out-of-combat (`6.0s` delay) for all `Alien`, `FleetUnit`,
+/// Regenerates shields out-of-combat (`6.0s` delay) for all `Alien`, `FleetUnit`, `MiningBot`,
 /// `MiningHub`, `OutpostFactory`, `DefenseTurret`, and `WarpCore` entities, plus
 /// out-of-combat (`8.0s` delay) hull repair for allied `FleetUnit`s in `SimSet::Repair`.
 #[allow(clippy::type_complexity)]
@@ -682,6 +652,7 @@ pub fn entity_shield_and_fleet_repair_system(
             &mut Shield,
             Option<&Alien>,
             Option<&FleetUnit>,
+            Option<&MiningBot>,
             Option<&MiningHub>,
             Option<&OutpostFactory>,
             Option<&DefenseTurret>,
@@ -690,22 +661,26 @@ pub fn entity_shield_and_fleet_repair_system(
         Without<Player>,
     >,
 ) {
-    const SHIELD_REGEN_DELAY_SECS: f32 = 6.0;
-    const SHIP_SHIELD_REGEN_RATE_PER_SEC: f32 = 0.08;
-    const STRUCTURE_SHIELD_REGEN_RATE_PER_SEC: f32 = 0.06;
-    const FLEET_HULL_REPAIR_DELAY_SECS: f32 = 8.0;
-    const FLEET_HULL_REPAIR_RATE_PER_SEC: f32 = 0.05;
-
     let dt = time.delta_secs();
-    for (mut timer, mut health, mut shield, alien, fleet_unit, hub, factory, turret, warp_core) in
-        &mut entities_q
+    for (
+        mut timer,
+        mut health,
+        mut shield,
+        alien,
+        fleet_unit,
+        mining_bot,
+        hub,
+        factory,
+        turret,
+        warp_core,
+    ) in &mut entities_q
     {
         if is_destroyed(health.current) {
             continue;
         }
         timer.secs_since_damage += dt;
 
-        let shield_rate = if alien.is_some() || fleet_unit.is_some() {
+        let shield_rate = if alien.is_some() || fleet_unit.is_some() || mining_bot.is_some() {
             SHIP_SHIELD_REGEN_RATE_PER_SEC
         } else if hub.is_some() || factory.is_some() || turret.is_some() || warp_core.is_some() {
             STRUCTURE_SHIELD_REGEN_RATE_PER_SEC
@@ -718,7 +693,7 @@ pub fn entity_shield_and_fleet_repair_system(
                 shield.current,
                 shield.max,
                 timer.secs_since_damage,
-                SHIELD_REGEN_DELAY_SECS,
+                ENTITY_SHIELD_REGEN_DELAY_SECS,
                 shield_rate,
                 dt,
             );
