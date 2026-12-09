@@ -9,6 +9,10 @@ alwaysApply: true
 
 # Spacegame Rust + Bevy 0.20.1 Rules
 
+## Read-First & Living Documentation
+- Read `ARCHITECTURE.md` first before designing changes or searching the repo.
+- Keep `ARCHITECTURE.md` updated in the same task whenever modules, core resources, schedule sets, or shared helpers change.
+
 ## Legacy Reference Policy
 - `./legacy/` is a **READ-ONLY** reference for the previous TypeScript/Phaser game (formulas, item stats, prices, mechanics, edge cases).
 - NEVER modify, lint, format, or run `npm`/`npx`/`yarn`/`pnpm` inside `./legacy/`.
@@ -23,6 +27,13 @@ alwaysApply: true
 1. `crates/domain`: Pure Rust rules, math, formulas, economy, and config structs. **ZERO `bevy` dependencies.** High unit test coverage required.
 2. `crates/sim`: Headless ECS Components, Resources, Messages/Events, States, and Systems. Minimal `bevy` (`default-features = false`, no windowing or GPU rendering). Must have multi-frame headless `App` tests in `cargo test -p sim` with schedule randomization enabled.
 3. `crates/app`: Thin shell for windowing, cameras, sprites, 2D materials/bloom, particles, audio, UI, and OS input mapping into `sim` intents.
+
+## Codebase Hygiene, File-Size & Spec-Driven Guardrails
+- Keep new or edited `.rs` files under ~650–700 lines; split proactively by domain responsibility.
+- Never duplicate active-sector vs. off-screen simulation rules—extract pure logic into `crates/domain` and call it from both paths.
+- Use `crates/app/src/ui/widgets.rs` for new modals, cards, and buttons, and attach `Pickable::IGNORE` to non-interactive child `Text` inside clickable buttons.
+- Never add per-entity `materials.add`/`meshes.add` in `Update`, never write unconditional `format!` strings to HUD `Text` every frame, and never mutate persistent resources every 60 Hz tick just to decrement a timer (use `SimClockTimers`).
+- For feature specs without explicit file paths, inspect `ARCHITECTURE.md` first, place changes cleanly within existing boundaries, and add headless `crates/sim` tests covering every stated acceptance scenario (including off-screen and save/reset paths where applicable).
 
 ## Save-Schema Synchronization & Backward Compatibility
 - Whenever ANY task adds, renames, or modifies persistent player state (progression counters, inventory/equipment, ship hulls, system upgrades, sectors, quests/bounties, or ammo types), you MUST audit and update:
@@ -39,4 +50,4 @@ Before finishing any task, run `./scripts/verify.sh` (which runs inside the `rus
 2. `cargo clippy --workspace --all-targets -- -D warnings`
 3. `cargo test -p domain`
 4. `cargo test -p sim`
-5. `cargo check -p app`
+5. `cargo test -p app`

@@ -2,6 +2,10 @@
 
 This repository is a clean, high-performance **Rust + Bevy 0.20.1** port of a previous TypeScript/Phaser space game.
 
+## 0. Read-First & Living Documentation
+- **Read `ARCHITECTURE.md` First:** Agents and planner/orchestrator steps MUST read [`ARCHITECTURE.md`](./ARCHITECTURE.md) before designing changes or searching the repository.
+- **Keep `ARCHITECTURE.md` Alive:** Update `ARCHITECTURE.md` in the same task whenever a module is added, split, or removed, or whenever a core resource, schedule set, or shared helper is introduced or changed.
+
 ## 1. Execution Environment (`rust-dev` Distrobox on SteamOS)
 - All Rust, Cargo, and linker commands must execute inside the `rust-dev` Distrobox container.
 - If `$CONTAINER_ID` is not `rust-dev`, wrap commands with:
@@ -35,7 +39,16 @@ This repository is a clean, high-performance **Rust + Bevy 0.20.1** port of a pr
    - **Procedural-Only Visual Policy:** This project uses **100% procedural 2D vector meshes (`Mesh2d` + HDR `ColorMaterial`) and `Gizmos` with HDR Bloom**—do NOT load external raster sprite PNGs.
    - Keep gameplay logic out of `crates/app`.
 
-## 5. Save-Schema Synchronization Rule & Backward Compatibility
+## 5. Codebase Hygiene, File-Size & Duplication Guardrails
+- **File-Size Cap:** Keep new or edited `.rs` files under ~650–700 lines; split proactively by domain responsibility rather than appending to monoliths.
+- **Active vs. Off-Screen Parity:** Never duplicate simulation rules across active-sector and off-screen loops—extract pure logic into `crates/domain` and invoke it from both paths.
+- **UI Widget & Pointer Hygiene:** Always use `crates/app/src/ui/widgets.rs` builders for new modals, cards, and buttons, and always attach `Pickable::IGNORE` to non-interactive child `Text` inside clickable buttons so pointer clicks are never swallowed.
+- **Hot-Path Allocation & Dirtying Bans:** Never add per-entity `materials.add`/`meshes.add` in `Update`, never write unconditional `format!` strings to HUD `Text` every frame (use `set_text_if_changed` + quantized caches), and never mutate persistent resources (e.g., `SectorRegistry`) every 60 Hz tick just to decrement a timer (use `SimClockTimers`).
+
+## 6. Spec-Driven Execution Rule
+- When given a feature spec without explicit file paths, inspect `ARCHITECTURE.md` and the relevant modules first, plan the cleanest placement within existing crate/module boundaries, and add headless `crates/sim` tests covering every stated acceptance scenario (including off-screen simulation and save/load/reset paths where applicable).
+
+## 7. Save-Schema Synchronization Rule & Backward Compatibility
 - Whenever ANY task adds, renames, or modifies persistent player state (e.g., progression counters, inventory/equipment, ship hulls, system upgrades, sectors, quests/bounties, or ammo types), you MUST audit and update:
   1. `crates/domain/src/save.rs` (`SaveData` fields + `decode_and_validate_save` validation checks).
   2. `crates/sim` (`extract_save_data` and `LoadSaveDataMessage` / `ResetProgressMessage` handlers).
@@ -44,10 +57,10 @@ This repository is a clean, high-performance **Rust + Bevy 0.20.1** port of a pr
   - Additive fields on `SaveData` MUST use `#[serde(default)]` so existing `saves/autosave.json` and exported save files remain loadable.
   - Breaking structural changes MUST increment `SAVE_FORMAT_VERSION` and include an explicit migration step from previous versions in `decode_and_validate_save`.
 
-## 6. Mandatory Verification Gate
+## 8. Mandatory Verification Gate
 Before marking ANY task complete, run `./scripts/verify.sh` and confirm all 5 checks pass with 0 warnings and 0 errors:
 1. `cargo fmt --all -- --check`
 2. `cargo clippy --workspace --all-targets -- -D warnings`
 3. `cargo test -p domain`
 4. `cargo test -p sim`
-5. `cargo check -p app`
+5. `cargo test -p app`

@@ -1,0 +1,110 @@
+# Spacegame Architecture Map
+
+Living baseline for AI agents and planners. Keep this file updated whenever modules, core resources, schedule sets, or shared helpers change.
+
+## 1. 3-Crate Dependency Contract
+
+1. **`crates/domain` (pure Rust, zero `bevy` deps):** Gameplay formulas, catalogs, placement validation, AI/boid/raid math, `SpatialGrid`, and versioned save schema/validation (`serde` + `serde_json` only).
+2. **`crates/sim` (headless Bevy 0.20.1 ECS, `default-features = false`):** Zero windowing, rendering, or audio deps. Owns all Components, Resources, buffered `Message`s, `FixedUpdate` + `Update` simulation systems, and headless integration tests.
+3. **`crates/app` (thin Bevy 0.20.1 client, `bevy_remote`, optional `dev` dynamic linking):** Maps OS input to `sim`, renders procedural `Mesh2d` + HDR `ColorMaterial` + `Gizmos` + VFX + procedural PCM WAV audio, hosts the UI overlay, and handles disk I/O for settings/saves. Zero gameplay rules.
+
+## 2. Current Module Map
+
+### `crates/domain/src/`
+- `lib.rs`: Public re-exports (`clamp_f32`, `Faction`, `Position`, `Rect`, `Vec2D`, `Vec2d`, `Velocity`, `WorldBounds`, `SpatialGrid`).
+- `models.rs`: Core data models (`+X` right, `+Y` up, CCW radians from `+X`).
+- `math.rs` / `spatial.rs`: `f32` vector/angle utilities and uniform 2D `SpatialGrid` for `O(N)` broad-phase queries.
+- `config.rs` / `economy.rs`: Item, reactor core, and ammo catalogs; buy/sell/upgrade cost math.
+- `equipment.rs` / `progression.rs`: Slot & MW reactor grid validation, `ShipHullId`s, permanent system upgrades.
+- `combat.rs` / `projectile.rs`: Damage distribution, SAB drain, spread/homing/cone/EMP geometry.
+- `status_effects.rs` / `repair.rs`: Cryo Chill, Acid Corrode, Chain Lightning targeting, hull/shield regen.
+- `movement.rs` / `ai.rs` / `spawn.rs` / `loot.rs`: Dash kinematics, alien AI vectors, safe-zone spawn validation, bonus-box & cargo tables + tractor pull.
+- `sector.rs` / `defense.rs`: Multi-sector jump-gate topology (`SectorId`) and Galaxy Gate turret/wave formulas.
+- `fleet.rs`: Fleet unit stats, hull command caps, `MAX_SECTOR_FLEET_UNITS`, `MAX_BOID_NEIGHBORS`, boids, formations, sweeps, supply caps.
+- `industry.rs`: Asteroids, Mining Hubs, Factories, placement validation, persistent sector snapshots.
+- `empire.rs`: Empire telemetry, outpost defense ratings, and off-screen raid resolution math.
+- `save.rs` / `settings.rs`: Checksummed `SaveData` + `decode_and_validate_save` (`SAVE_FORMAT_VERSION = 1`); display/audio settings model.
+
+### `crates/sim/src/` & `crates/sim/tests/`
+- `lib.rs`: `SimPlugin` (`SIM_FIXED_HZ = 60.0`), resource/reflection/message setup, `FixedUpdate` + `Update` schedule wiring.
+- `components.rs`: All ECS components (`Player`, `Combatant`, `CombatDamageTimer`, `SectorScoped`, `FleetUnit`, `AlliedShieldTether`, `ShieldTether`, `MiningHub`, `OutpostFactory`, etc.).
+- `resources.rs`: All sim resources (`ActiveSector`, `SectorRegistry`, `SimClockTimers`, `EmpireOverviewCache`, `SpatialIndex`, `FleetCommandState`, `FleetTransitRegistry`, `EmpireReserveState`, `SectorRaidState`, etc.).
+- `messages.rs`: All buffered Bevy 0.20 `Message` types for combat, economy, fleet, sweeps, defense, outposts, and save/load.
+- `systems/mod.rs`: `SimSet`, `SimUpdateSet`, `sim_is_playing`, `increment_sim_tick`, `rebuild_spatial_index_system`, `spawn_initial_world`, `sync_position_to_transform_system`.
+- `systems/player.rs`: Player movement, Micro-Warp Dash, aiming, and auto-repair.
+- `systems/weapons.rs` / `projectiles.rs`: Player weapons & abilities; laser/homing rocket stepping.
+- `systems/combat.rs` / `ai.rs` / `npc_roles.rs`: Damage/destruction/rewards/respawn, shield/fleet repair, alien AI, `AegisWeaver`/`HiveCarrier`/`Sapper`/ambient ships.
+- `systems/economy.rs` / `defense.rs`: Shop/hangar/dev commands and Galaxy Gate turret/wave systems.
+- `systems/sectors.rs`: Jump gates, sector teardown/reposition helpers, and tractor-beam loot collection.
+- `systems/save_load.rs`: `SaveSnapshotInput`, `extract_save_data`, `extract_save_data_from_world`, and `save_load_system`.
+- `systems/fleet/`:
+  - `mod.rs`: Shared `FleetSpawnParams`, `spawn_fleet_unit`, `default_order_for_stance`.
+  - `commands.rs`: Recruitment, dismissal, stances, RTS orders, garrison assignment/recall, destruction.
+  - `ai.rs` + `ai_goals.rs`: 200+ unit boids (`FleetAiScratch`), sweep/garrison/RTS goals, weapon fire, in-place `AlliedShieldTether` updates.
+  - `sweep.rs`: Sector Sweep commands and periodic auto-reinforcement director.
+  - `transit.rs`: Cross-sector squad travel timer, arrival deployment, and reserve overflow routing.
+- `systems/industry/`:
+  - `mod.rs`: `tick_sector_registry_clock_system`, `count_total_empire_supply_and_cap`, orphaned factory rebinding.
+  - `commands.rs` / `logistics.rs`: Build/sell/upgrade/recipe/repair; reserve deploy/recall, pause/output toggles, full-outpost repair.
+  - `production.rs`: Active Mining Bots (`MiningBotScratch`) and active `OutpostFactory` production.
+  - `background.rs`: 5s off-screen catch-up production/regen & active structure/bot destruction.
+  - `raids.rs`: Contested-sector threat, live/off-screen raids, and seamless live-join promotion on warp.
+  - `overview.rs`: 0.5s `EmpireOverviewCache` snapshot refresh & bottleneck alerts.
+  - `spawns.rs`: Outpost/asteroid spawners and `SectorRegistry` snapshot/restore helpers.
+- `tests/common/mod.rs` + 18 integration test suites: Shared headless `App` harness (`build_headless_sim_app`, `step_ticks`, `warp_to_sector`).
+
+### `crates/app/src/`
+- `main.rs`: `AppSet`, `DefaultPlugins`, `RemotePlugin`, `Startup` + `Update` orchestration.
+- `input.rs` / `camera.rs`: `ControlMode`, `FleetSelection`, OS-to-`sim` input bridging, decoupled zoom/pan/shake.
+- `settings.rs`: `DisplaySettingsPlugin` (UI scale, bloom, VSync/FPS pacer, settings persistence, FPS overlay).
+- `save_io.rs`: `SavePersistencePlugin` (startup autoload, atomic autosave, timestamped export, validated import, reset cleanup).
+- `meshes.rs` / `visuals.rs` / `backdrop.rs`: Procedural meshes, `VectorAssets` palettes, `NpcNameplate` (`Text2d`), parallax starfield & sector backdrops.
+- `gizmos.rs` / `vfx.rs` / `audio.rs`: `ViewportAabb`-culled gizmos, `CombatVfxPlugin`, `ProceduralAudioPlugin` (44.1 kHz PCM WAV synth).
+- `ui/mod.rs` / `theme.rs` / `widgets.rs` / `modals.rs`: `GameUiPlugin`, `UiState`, `UiAction`, `ui_blocks_world_input`, shared builders, dirty-flag modal lifecycle & hotkeys.
+- `ui/hud/`:
+  - `mod.rs`: `HudAnimationState`, `set_text_if_changed`.
+  - `spawn.rs` / `spawn_panels.rs`: Main HUD layout, Defense/Outpost build bars, tactical Hub/Factory inspector shells.
+  - `telemetry.rs`: Quantized `HudTelemetryCache` bars, action bar cooldowns/ammo, jump-gate prompt.
+  - `bars.rs` / `inspectors.rs`: Mode/stance/defense/outpost bars; Hub/Factory inspectors & raid banner.
+- `ui/actions/`: `mod.rs` (pointer-click observer + nav/fleet/defense), `shop_hangar.rs`, `outpost.rs`, `empire.rs`.
+- `ui/shop.rs` / `hangar.rs` / `empire_modal.rs` / `settings_modal.rs`: Tabbed modal UI builders.
+- `ui/minimap.rs` / `alerts.rs` / `toast.rs` / `dev_bar.rs`: Pooled minimap (`MinimapBlipPool`), alert stack (`HudAlertFeed`), toasts, collapsible dev bar.
+
+## 3. Schedule & Ordering Pipeline
+
+- **`FixedUpdate` (60 Hz `SIM_FIXED_HZ`, all systems `.run_if(sim_is_playing)`):**
+  1. `SimSet::Input`: `increment_sim_tick -> tick_sector_registry_clock_system`
+  2. `SimSet::Movement`: `player_movement_and_dash_system -> jump_gate_system`
+  3. `SimSet::Aiming`: `player_aiming_system`
+  4. `SimSet::Weapons`: `rebuild_spatial_index_system -> player_weapons_and_abilities_system -> defense_turret_system`
+  5. `SimSet::Projectiles`: `step_projectiles_system -> step_homing_rockets_system`
+  6. `SimSet::Ai`: `tick_status_effects_system -> alien_ai_system -> aegis_weaver_support_system -> hive_carrier_spawn_system -> sapper_mine_system -> fleet_ai_system -> fleet_transit_system -> sector_sweep_reinforce_system -> mining_hub_and_bots_system -> outpost_factory_production_system -> background_sector_production_system -> sector_base_raid_system -> refresh_empire_overview_system -> defense_wave_director_system -> ambient_ships_system`
+  7. `SimSet::Combat`: `alien_destruction_system -> fleet_destruction_system -> defense_turret_destruction_system -> outpost_destruction_system -> mining_bot_destruction_system -> player_death_and_respawn_system`
+  8. `SimSet::Repair`: `player_auto_repair_system -> entity_shield_and_fleet_repair_system`
+  9. `SimSet::Cleanup`: `alien_respawn_system -> step_loot_and_tractor_system -> sync_position_to_transform_system`
+- **`Update` (deterministic cross-plugin chain):**
+  1. `AppSet::Input`: `toggle_control_mode_system -> bridge_os_input -> tactical_rts_input_system`
+  2. `SimUpdateSet`: `process_economy_and_loadout_system -> process_fleet_commands_system -> process_sector_sweep_commands_system -> process_defense_commands_system -> process_outpost_commands_system -> handle_save_ui_commands_system -> save_load_system` (runs even while paused)
+  3. `AppSet::Camera`: camera zoom/pan/follow + display camera sync
+  4. `AppSet::VisualSync`: backdrop, mesh/material attach, animations, `NpcNameplate`, gizmos
+  5. `AppSet::Vfx`: `CombatVfxPlugin`
+  6. `AppSet::Ui`: `GameUiPlugin`, `autosave_system`, settings UI/FPS pacer
+  7. `AppSet::Audio`: `ProceduralAudioPlugin` (consumes messages last)
+- **`Startup`:** `startup_autoload_system` runs `.after(sim::systems::spawn_initial_world)`.
+
+## 4. Mandatory Reusable Primitives & Patterns
+
+- **Combat & Scale:** `Faction`, `Combatant`, `CombatDamageTimer`, `SpatialIndex` (rebuilt once/tick in `SimSet::Weapons`), `MAX_SECTOR_FLEET_UNITS` (`200`), `MAX_BOID_NEIGHBORS` (`10`), `Local<...>` scratch buffers (`FleetAiScratch`, `MiningBotScratch`) for zero per-tick allocations, and in-place tether updates (`AlliedShieldTether` / `ShieldTether` mutated directly; `insert`/`remove` only on state transitions).
+- **Entity Lifecycle:** Tag all non-player sector entities with `SectorScoped`. Reuse `systems/sectors.rs` helpers (`despawn_sector_scoped`, `despawn_non_wing_fleet_units`, `reposition_flagship_wing`, `populate_sector_entities`) and `WorldResetEntityFilter` in `save_load.rs`.
+- **Active vs. Off-Screen Parity:** `SectorRegistry` (`PersistentSectorData`) persists off-screen sectors. Both active and off-screen loops must share pure `domain` helpers (`step_factory_cycle`, `factory_has_power`, `structure_max_pools`, `calculate_out_of_combat_regen`, `turret_belongs_to_hub`, `factory_belongs_to_hub`, `structure_belongs_to_outpost`, `calculate_global_supply_cap`, `calculate_defender_power`, `calculate_offscreen_raid_step`, `MAX_SECTOR_FLEET_UNITS`) plus `count_total_empire_supply_and_cap`. Put 60 Hz timers in `SimClockTimers` (never mutate `SectorRegistry` every tick) and gate UI refreshes on `EmpireOverviewCache.revision` (0.5s cadence).
+- **UI & Client Hygiene:**
+  - Build modals/cards/buttons via `ui/widgets.rs` (`spawn_modal_shell`, `spawn_styled_button`, `spawn_styled_button_with`, `spawn_small_button`, `spawn_card`, `spawn_stat_row`); always attach `Pickable::IGNORE` on non-interactive child `Text` inside clickable buttons.
+  - Guard HUD text updates with `set_text_if_changed` + quantized `Local<HudTelemetryCache>`.
+  - Mutate RTS selection only through `FleetSelection` (`HashSet`-backed `is_selected`, `set_selected`, `add_selected`, `toggle_selected`, `clear_selected`, `prune_id`, `retain_live_ids`).
+  - Reuse `VectorAssets` shared material/mesh handles (never `materials.add`/`meshes.add` per entity in `Update`), `MinimapBlipPool` for minimap dots, `ViewportAabb`-culled `Gizmos`, and cached `Text2d` nameplates (`NpcNameplate` + `NameplateCache` + `HasNameplate`).
+- **Persistence:** Additive `SaveData` fields require `#[serde(default)]` (`SAVE_FORMAT_VERSION = 1`). Extract via `SaveSnapshotInput` -> `extract_save_data` / `extract_save_data_from_world`; validate via `decode_and_validate_save` / `validate_and_normalize_save_data`; preserve `golden_v1_save_remains_loadable`. Reset/import MUST clear both sim (`save_load_system`) and app UI (`UiState::clear_transient_state()`, `FleetSelection::default()`, `HudAlertFeed::clear()` in `save_io.rs`).
+
+## 5. Testing & Verification Gate
+
+- Run `./scripts/verify.sh` (auto-wraps in `rust-dev` Distrobox) to enforce all 5 checks: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p domain`, `cargo test -p sim`, `cargo test -p app`.
+- New `sim` integration tests must use `crates/sim/tests/common/mod.rs` (`build_headless_sim_app`, `step_ticks`, `warp_to_sector`), which enables `SingleThreadedExecutor`, `ambiguity_detection: LogLevel::Error`, and randomized `shuffle_seed` on `FixedUpdate`.
