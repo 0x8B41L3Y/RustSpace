@@ -74,42 +74,53 @@ fn spawn_display_tab(root: &mut ChildSpawnerCommands, settings: &DisplaySettings
         &format!("UI Scale ({:.0}%)", clean_scale * 100.0),
         "Scales HUD and modal interfaces in 10% steps (80%–150%) without changing window resolution.",
         |controls| {
-            spawn_stepper_button(
-                controls,
-                "-",
-                !at_min,
-                UiAction::SetUiScale((clean_scale - UI_SCALE_STEP).max(UI_SCALE_MIN)),
-            );
             controls
-                .spawn((
-                    Node {
-                        min_width: Val::Px(56.0),
-                        padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
-                        border: UiRect::all(Val::Px(1.0)),
-                        border_radius: BorderRadius::all(Val::Px(4.0)),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(0.05, 0.09, 0.16, 0.95)),
-                    BorderColor::all(CYAN_BORDER),
-                ))
-                .with_children(|pill| {
-                    pill.spawn((
-                        Text::new(format!("{:.0}%", clean_scale * 100.0)),
-                        TextFont {
-                            font_size: FontSize::Px(11.5),
-                            ..default()
-                        },
-                        TextColor(Color::srgb(0.95, 1.0, 1.0)),
-                    ));
+                .spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    flex_wrap: FlexWrap::NoWrap,
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(6.0),
+                    flex_shrink: 0.0,
+                    ..default()
+                })
+                .with_children(|stepper| {
+                    spawn_stepper_button(
+                        stepper,
+                        "-",
+                        !at_min,
+                        UiAction::SetUiScale((clean_scale - UI_SCALE_STEP).max(UI_SCALE_MIN)),
+                    );
+                    stepper
+                        .spawn((
+                            Node {
+                                min_width: Val::Px(56.0),
+                                padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(4.0)),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgba(0.05, 0.09, 0.16, 0.95)),
+                            BorderColor::all(CYAN_BORDER),
+                        ))
+                        .with_children(|pill| {
+                            pill.spawn((
+                                Text::new(format!("{:.0}%", clean_scale * 100.0)),
+                                TextFont {
+                                    font_size: FontSize::Px(11.5),
+                                    ..default()
+                                },
+                                TextColor(Color::srgb(0.95, 1.0, 1.0)),
+                            ));
+                        });
+                    spawn_stepper_button(
+                        stepper,
+                        "+",
+                        !at_max,
+                        UiAction::SetUiScale((clean_scale + UI_SCALE_STEP).min(UI_SCALE_MAX)),
+                    );
                 });
-            spawn_stepper_button(
-                controls,
-                "+",
-                !at_max,
-                UiAction::SetUiScale((clean_scale + UI_SCALE_STEP).min(UI_SCALE_MAX)),
-            );
         },
     );
 

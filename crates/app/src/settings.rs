@@ -107,8 +107,8 @@ fn spawn_fps_overlay_pill(mut commands: Commands, settings: Res<AppSettings>) {
             Pickable::IGNORE,
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::Px(12.0),
-                bottom: Val::Px(12.0),
+                left: Val::Px(306.0),
+                top: Val::Px(12.0),
                 display: if settings.show_fps_overlay {
                     Display::Flex
                 } else {

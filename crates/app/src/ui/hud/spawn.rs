@@ -384,46 +384,25 @@ fn spawn_bottom_action_bar(commands: &mut Commands) {
                         Color::srgba(0.45, 0.90, 1.0, 0.85),
                     );
 
-                    spawn_styled_button_with(
+                    spawn_hud_nav_button(
                         bar,
                         "HANGAR [I]",
                         UiButtonStyle::primary(),
-                        12.0,
-                        UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
-                        Some(Color::srgb(0.45, 0.95, 1.0)),
+                        Color::srgb(0.45, 0.95, 1.0),
                         UiAction::OpenHangar,
+                        (),
+                        (),
                     );
 
-                    let shop_style = UiButtonStyle::emerald();
-                    bar.spawn((
-                        UiButton,
-                        Hovered::default(),
+                    spawn_hud_nav_button(
+                        bar,
+                        "SHOP [B]",
+                        UiButtonStyle::emerald(),
+                        Color::srgb(0.35, 1.0, 0.65),
                         UiAction::OpenShop,
                         ShopNavButton,
-                        shop_style,
-                        UiTransform::IDENTITY,
-                        Node {
-                            padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
-                            border: UiRect::all(Val::Px(1.5)),
-                            border_radius: BorderRadius::all(Val::Px(4.0)),
-                            ..default()
-                        },
-                        BackgroundColor(shop_style.normal_bg),
-                        BorderColor::all(shop_style.normal_border),
-                        BoxShadow::default(),
-                    ))
-                    .with_children(|b| {
-                        b.spawn((
-                            ShopNavLabel,
-                            Pickable::IGNORE,
-                            Text::new("SHOP [B]"),
-                            TextFont {
-                                font_size: FontSize::Px(12.0),
-                                ..default()
-                            },
-                            TextColor(Color::srgb(0.35, 1.0, 0.65)),
-                        ));
-                    });
+                        ShopNavLabel,
+                    );
                 });
         });
 
@@ -592,5 +571,48 @@ fn spawn_cooldown_tile<Tile: Component, Txt: Component, Bar: Component>(
                     BackgroundColor(bar_color),
                 ));
             });
+        });
+}
+
+fn spawn_hud_nav_button(
+    parent: &mut ChildSpawnerCommands,
+    label: &str,
+    style: UiButtonStyle,
+    text_color: Color,
+    action: UiAction,
+    button_marker: impl Bundle,
+    label_marker: impl Bundle,
+) {
+    parent
+        .spawn((
+            UiButton,
+            Hovered::default(),
+            action,
+            button_marker,
+            style,
+            UiTransform::IDENTITY,
+            Node {
+                padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
+                border: UiRect::all(Val::Px(1.5)),
+                border_radius: BorderRadius::all(Val::Px(4.0)),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            BackgroundColor(style.normal_bg),
+            BorderColor::all(style.normal_border),
+            BoxShadow::default(),
+        ))
+        .with_children(|b| {
+            b.spawn((
+                label_marker,
+                Pickable::IGNORE,
+                Text::new(label),
+                TextFont {
+                    font_size: FontSize::Px(12.0),
+                    ..default()
+                },
+                TextColor(text_color),
+            ));
         });
 }

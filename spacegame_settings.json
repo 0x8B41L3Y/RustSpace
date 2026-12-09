@@ -1,10 +1,10 @@
 {
-  "ui_scale": 1.2,
+  "ui_scale": 1.1,
   "camera_zoom": 1.0,
   "fps_limit": "Vsync",
   "bloom_preset": "Normal",
   "screen_shake": true,
-  "show_fps_overlay": false,
+  "show_fps_overlay": true,
   "show_damage_numbers": true,
   "audio": {
     "master_enabled": false,
