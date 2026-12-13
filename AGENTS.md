@@ -1,6 +1,6 @@
 # Spacegame — AI Agent Operating Rules
 
-This repository is a clean, high-performance **Rust + Bevy 0.20.1** port of a previous TypeScript/Phaser space game.
+This repository is a clean, high-performance **Rust + Bevy 0.20.1** space game.
 
 ## 0. Read-First & Living Documentation
 - **Read `ARCHITECTURE.md` First:** Agents and planner/orchestrator steps MUST read [`ARCHITECTURE.md`](./ARCHITECTURE.md) before designing changes or searching the repository.
@@ -12,19 +12,12 @@ This repository is a clean, high-performance **Rust + Bevy 0.20.1** port of a pr
   `distrobox enter rust-dev -- <command>`
 - The root verification script (`./scripts/verify.sh`) handles container wrapping automatically.
 
-## 2. `./legacy/` Read-Only Reference Rule
-- `./legacy/` contains the previous TypeScript/Phaser implementation for **reference only** (exact formulas, item stats, prices, mechanics, and edge cases).
-- **PROHIBITED:**
-  - Never create, edit, delete, lint, or format any file inside `./legacy/`.
-  - Never run `npm`, `npx`, `yarn`, `pnpm`, or Node/TypeScript tooling inside `./legacy/`.
-  - Never copy TypeScript/OOP idioms blindly—translate mechanics into idiomatic Rust + Bevy 0.20 ECS patterns (Components, Resources, Messages/Events, States, Systems).
-
-## 3. Strict Bevy 0.20.1 API Discipline
+## 2. Strict Bevy 0.20.1 API Discipline
 - Target **`bevy = "0.20.1"`** strictly.
 - **PROHIBITED:** Do NOT guess legacy Bevy 0.12–0.16 APIs (such as deprecated `*Bundle` structs like `Camera2dBundle` or `SpriteBundle`—use required-component constructors like `Camera2d`, `Sprite`, `Transform`, etc.).
 - Whenever unsure about a Bevy 0.20.1 signature, inspect the local Cargo registry source in `~/.cargo/registry/src/` or run `cargo check` immediately.
 
-## 4. 3-Crate Architecture Golden Rules
+## 3. 3-Crate Architecture Golden Rules
 1. **`crates/domain` (pure Rust library):**
    - Contains pure game math, formulas, equipment/reactor logic, AI vectors, status effects, economy, and config structs.
    - **STRICT RULE:** ZERO `bevy` dependencies. Only lightweight standard crates (e.g., `serde`).
@@ -39,16 +32,16 @@ This repository is a clean, high-performance **Rust + Bevy 0.20.1** port of a pr
    - **Procedural-Only Visual Policy:** This project uses **100% procedural 2D vector meshes (`Mesh2d` + HDR `ColorMaterial`) and `Gizmos` with HDR Bloom**—do NOT load external raster sprite PNGs.
    - Keep gameplay logic out of `crates/app`.
 
-## 5. Codebase Hygiene, File-Size & Duplication Guardrails
+## 4. Codebase Hygiene, File-Size & Duplication Guardrails
 - **File-Size Cap:** Keep new or edited `.rs` files under ~650–700 lines; split proactively by domain responsibility rather than appending to monoliths.
 - **Active vs. Off-Screen Parity:** Never duplicate simulation rules across active-sector and off-screen loops—extract pure logic into `crates/domain` and invoke it from both paths.
 - **UI Widget & Pointer Hygiene:** Always use `crates/app/src/ui/widgets.rs` builders for new modals, cards, and buttons, and always attach `Pickable::IGNORE` to non-interactive child `Text` inside clickable buttons so pointer clicks are never swallowed.
 - **Hot-Path Allocation & Dirtying Bans:** Never add per-entity `materials.add`/`meshes.add` in `Update`, never write unconditional `format!` strings to HUD `Text` every frame (use `set_text_if_changed` + quantized caches), and never mutate persistent resources (e.g., `SectorRegistry`) every 60 Hz tick just to decrement a timer (use `SimClockTimers`).
 
-## 6. Spec-Driven Execution Rule
+## 5. Spec-Driven Execution Rule
 - When given a feature spec without explicit file paths, inspect `ARCHITECTURE.md` and the relevant modules first, plan the cleanest placement within existing crate/module boundaries, and add headless `crates/sim` tests covering every stated acceptance scenario (including off-screen simulation and save/load/reset paths where applicable).
 
-## 7. Save-Schema Synchronization Rule (Pre-Launch Policy)
+## 6. Save-Schema Synchronization Rule (Pre-Launch Policy)
 - Whenever ANY task adds, renames, or modifies persistent player state (e.g., progression counters, inventory/equipment, weapon emitters, shield modulators, ship hulls, system upgrades, sectors, or ammo types), you MUST audit and update:
   1. `crates/domain/src/save.rs` (`SaveData` fields + `decode_and_validate_save` validation checks).
   2. `crates/sim` (`extract_save_data` and `LoadSaveDataMessage` / `ResetProgressMessage` handlers).
@@ -56,7 +49,7 @@ This repository is a clean, high-performance **Rust + Bevy 0.20.1** port of a pr
 - **Pre-Launch Policy:**
   - Backward-compatible save-file migrations are **deferred until launch**. Do NOT keep dead legacy fields or frozen obsolete save fixtures—bump `SAVE_FORMAT_VERSION` cleanly so incompatible older saves are rejected by version mismatch, and update save test fixtures to match the current schema.
 
-## 8. Mandatory Verification Gate
+## 7. Mandatory Verification Gate
 Before marking ANY task complete, run `./scripts/verify.sh` and confirm all 5 checks pass with 0 warnings and 0 errors:
 1. `cargo fmt --all -- --check`
 2. `cargo clippy --workspace --all-targets -- -D warnings`
