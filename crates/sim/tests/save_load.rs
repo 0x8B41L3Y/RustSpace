@@ -19,13 +19,14 @@ use sim::{
     DispatchCrossSectorTransitMessage, EmpireReserveState, FleetCommandState, FleetTransitRegistry,
     FleetUnit, Health, LaunchSectorSweepMessage, LoadSaveDataMessage, MiningHub, NextAlienId,
     OutpostFactory, PlaceOutpostStructureMessage, Player, PlayerInput, PlayerLoadout,
-    PlayerProgression, Position2D, PurchaseItemMessage, PurchaseReactorMessage,
-    PurchaseShieldModulatorMessage, PurchaseShipHullMessage, PurchaseSystemUpgradeMessage,
-    PurchaseWeaponEmitterMessage, RecruitFleetUnitMessage, ResetProgressMessage,
-    SectorChangedMessage, SectorRaidEntry, SectorRaidState, SectorRegistry,
+    PlayerProgression, Position2D, PurchaseAutoRocketCpuMessage, PurchaseItemMessage,
+    PurchaseReactorMessage, PurchaseShieldModulatorMessage, PurchaseShipHullMessage,
+    PurchaseSystemUpgradeMessage, PurchaseWeaponEmitterMessage, RecruitFleetUnitMessage,
+    ResetProgressMessage, SectorChangedMessage, SectorRaidEntry, SectorRaidState, SectorRegistry,
     SetFactoryPausedMessage, SetFactoryRecipeMessage, SetFleetStanceMessage,
     SetGlobalShipyardPauseMessage, Shield, ShipHullChangedMessage, SimClockTimers, SimTickCounter,
-    UpgradeMiningHubMessage, extract_save_data_from_world, to_bevy_vec2,
+    ToggleAutoRocketCpuMessage, UpgradeMiningHubMessage, extract_save_data_from_world,
+    to_bevy_vec2,
 };
 
 #[test]
@@ -71,7 +72,11 @@ fn save_encode_decode_reset_and_restore_full_state() {
     app.world_mut().write_message(PurchaseSystemUpgradeMessage {
         kind: ShipUpgradeKind::ReinforcedHullPlating,
     });
+    app.world_mut().write_message(PurchaseAutoRocketCpuMessage);
     step_ticks(&mut app, 2);
+    // Toggle Auto-Rocket CPU OFF to verify unlocked=true, enabled=false persists cleanly
+    app.world_mut().write_message(ToggleAutoRocketCpuMessage);
+    step_ticks(&mut app, 1);
 
     // Recruit 3 fleet units (2 Vanguards + 1 Aegis Drone), assign 1 Vanguard to AmberBelt hub garrison later
     app.world_mut().write_message(RecruitFleetUnitMessage {
@@ -245,6 +250,8 @@ fn save_encode_decode_reset_and_restore_full_state() {
         validated.unlocked_shield_modulators,
         vec![ShieldModulatorId::Deflector, ShieldModulatorId::Bulwark]
     );
+    assert!(validated.auto_rocket_cpu_unlocked);
+    assert!(!validated.auto_rocket_cpu_enabled);
     assert_eq!(validated.fleet_units.len(), 2);
     assert_eq!(validated.highest_defense_wave, 7);
     assert_eq!(validated.ore, 1_250);
@@ -352,6 +359,8 @@ fn save_encode_decode_reset_and_restore_full_state() {
             loadout.unlocked_shield_modulators,
             vec![ShieldModulatorId::Deflector]
         );
+        assert!(!loadout.auto_rocket_cpu_unlocked);
+        assert!(!loadout.auto_rocket_cpu_enabled);
         assert!(loadout.inventory.is_empty());
         assert!(loadout.purchased_reactors.is_empty());
         assert_eq!(loadout.system_upgrades.munitions_bay, 0);
@@ -425,6 +434,8 @@ fn save_encode_decode_reset_and_restore_full_state() {
         assert_eq!(loadout.active_shield_modulator, ShieldModulatorId::Bulwark);
         assert!(loadout.owns_shield_modulator(ShieldModulatorId::Deflector));
         assert!(loadout.owns_shield_modulator(ShieldModulatorId::Bulwark));
+        assert!(loadout.auto_rocket_cpu_unlocked);
+        assert!(!loadout.auto_rocket_cpu_enabled);
         assert!(loadout.owns_item("las_4"));
         assert!(loadout.owns_item("shd_3"));
         assert!(loadout.is_equipped("las_4"));

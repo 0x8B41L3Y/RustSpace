@@ -9,6 +9,25 @@ use crate::models::LaserAmmoType;
 /// Maximum tier for each permanent Ship System Upgrade (`0..=4`).
 pub const MAX_SHIP_UPGRADE_TIER: u8 = 4;
 
+/// One-time Credits cost for the Auto-Rocket CPU tech module.
+pub const AUTO_ROCKET_CPU_CREDITS_COST: u32 = 25_000;
+/// One-time Scrap cost for the Auto-Rocket CPU tech module.
+pub const AUTO_ROCKET_CPU_SCRAP_COST: u32 = 30;
+/// Display name for the Auto-Rocket CPU tech module.
+pub const AUTO_ROCKET_CPU_NAME: &str = "Auto-Rocket CPU";
+/// Shop/Hangar effect description for the Auto-Rocket CPU tech module.
+pub const AUTO_ROCKET_CPU_DESCRIPTION: &str =
+    "Automatically fires Homing Rocket salvos while firing primary lasers. Toggleable ON/OFF.";
+
+/// Returns the Credits + Scrap cost to unlock the Auto-Rocket CPU tech module.
+#[must_use]
+pub const fn auto_rocket_cpu_cost() -> UpgradeCost {
+    UpgradeCost {
+        credits: AUTO_ROCKET_CPU_CREDITS_COST,
+        scrap: AUTO_ROCKET_CPU_SCRAP_COST,
+    }
+}
+
 /// Playable ship hull identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ShipHullId {

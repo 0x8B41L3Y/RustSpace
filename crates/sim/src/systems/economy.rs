@@ -22,18 +22,21 @@ use domain::fleet::{
 };
 use domain::models::{AlienType, AmmoPackKind, InventoryItem, ItemType, LaserAmmoType, Position};
 use domain::movement::clamp_to_world_bounds;
-use domain::progression::{MAX_SHIP_UPGRADE_TIER, ship_hull_def, ship_upgrade_cost};
+use domain::progression::{
+    MAX_SHIP_UPGRADE_TIER, auto_rocket_cpu_cost, ship_hull_def, ship_upgrade_cost,
+};
 
 use crate::components::{
     AimState, Combatant, FleetOrder, FleetUnit, Health, LastHitTime, MiningHub, Player, Position2D,
     Shield,
 };
 use crate::messages::{
-    CycleWeaponEmitterMessage, DevCommandMessage, PurchaseAmmoPackMessage, PurchaseItemMessage,
-    PurchaseReactorMessage, PurchaseShieldModulatorMessage, PurchaseShipHullMessage,
-    PurchaseSystemUpgradeMessage, PurchaseWeaponEmitterMessage, SelectShieldModulatorMessage,
-    SelectShipHullMessage, SelectWeaponEmitterMessage, ShipHullChangedMessage, ToggleEquipMessage,
-    UpgradeItemMessage,
+    CycleWeaponEmitterMessage, DevCommandMessage, PurchaseAmmoPackMessage,
+    PurchaseAutoRocketCpuMessage, PurchaseItemMessage, PurchaseReactorMessage,
+    PurchaseShieldModulatorMessage, PurchaseShipHullMessage, PurchaseSystemUpgradeMessage,
+    PurchaseWeaponEmitterMessage, SelectShieldModulatorMessage, SelectShipHullMessage,
+    SelectWeaponEmitterMessage, ShipHullChangedMessage, ToggleAutoRocketCpuMessage,
+    ToggleEquipMessage, UpgradeItemMessage,
 };
 use crate::resources::{
     ActiveSector, AmmoStock, FleetCommandState, NextAlienId, PlayerLoadout, PlayerProgression,
@@ -50,11 +53,6 @@ pub struct EconomyMessages<'w, 's> {
     purchase_item: MessageReader<'w, 's, PurchaseItemMessage>,
     purchase_reactor: MessageReader<'w, 's, PurchaseReactorMessage>,
     purchase_ammo: MessageReader<'w, 's, PurchaseAmmoPackMessage>,
-    purchase_emitter: MessageReader<'w, 's, PurchaseWeaponEmitterMessage>,
-    select_emitter: MessageReader<'w, 's, SelectWeaponEmitterMessage>,
-    cycle_emitter: MessageReader<'w, 's, CycleWeaponEmitterMessage>,
-    purchase_modulator: MessageReader<'w, 's, PurchaseShieldModulatorMessage>,
-    select_modulator: MessageReader<'w, 's, SelectShieldModulatorMessage>,
     purchase_hull: MessageReader<'w, 's, PurchaseShipHullMessage>,
     select_hull: MessageReader<'w, 's, SelectShipHullMessage>,
     purchase_sys_upg: MessageReader<'w, 's, PurchaseSystemUpgradeMessage>,
@@ -64,8 +62,20 @@ pub struct EconomyMessages<'w, 's> {
     hull_changed: MessageWriter<'w, ShipHullChangedMessage>,
 }
 
+/// Grouped emitter, modulator, and Auto-Rocket CPU tech message readers.
+#[derive(SystemParam)]
+pub struct TechAndModMessages<'w, 's> {
+    purchase_emitter: MessageReader<'w, 's, PurchaseWeaponEmitterMessage>,
+    select_emitter: MessageReader<'w, 's, SelectWeaponEmitterMessage>,
+    cycle_emitter: MessageReader<'w, 's, CycleWeaponEmitterMessage>,
+    purchase_modulator: MessageReader<'w, 's, PurchaseShieldModulatorMessage>,
+    select_modulator: MessageReader<'w, 's, SelectShieldModulatorMessage>,
+    purchase_auto_rocket: MessageReader<'w, 's, PurchaseAutoRocketCpuMessage>,
+    toggle_auto_rocket: MessageReader<'w, 's, ToggleAutoRocketCpuMessage>,
+}
+
 /// Processes Shop purchases, Hangar equip/unequip & upgrades, Weapon Emitters, Shield Modulators,
-/// Ship Hull swaps, and Dev Bar commands.
+/// Auto-Rocket CPU tech, Ship Hull swaps, and Dev Bar commands.
 /// Runs in `Update` even while [`crate::SimPaused`] is `true` so UI modals respond immediately.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn process_economy_and_loadout_system(
@@ -80,6 +90,7 @@ pub fn process_economy_and_loadout_system(
     mut next_alien_id: ResMut<NextAlienId>,
     mut fleet_state: ResMut<FleetCommandState>,
     mut msgs: EconomyMessages,
+    mut tech_msgs: TechAndModMessages,
     mut player_q: Query<
         (
             &Position2D,
@@ -352,7 +363,7 @@ pub fn process_economy_and_loadout_system(
     }
 
     // 4b. Purchase / Select / Cycle Weapon Emitters (allowed anytime)
-    for msg in msgs.purchase_emitter.read() {
+    for msg in tech_msgs.purchase_emitter.read() {
         if loadout.owns_weapon_emitter(msg.emitter) {
             continue;
         }
@@ -363,12 +374,12 @@ pub fn process_economy_and_loadout_system(
             loadout.active_weapon_emitter = msg.emitter;
         }
     }
-    for msg in msgs.select_emitter.read() {
+    for msg in tech_msgs.select_emitter.read() {
         if loadout.owns_weapon_emitter(msg.emitter) {
             loadout.active_weapon_emitter = msg.emitter;
         }
     }
-    for _ in msgs.cycle_emitter.read() {
+    for _ in tech_msgs.cycle_emitter.read() {
         loadout.active_weapon_emitter = next_unlocked_weapon_emitter(
             loadout.active_weapon_emitter,
             &loadout.unlocked_weapon_emitters,
@@ -376,7 +387,7 @@ pub fn process_economy_and_loadout_system(
     }
 
     // 4c. Purchase / Select Shield Modulators (switching locked while in combat)
-    for msg in msgs.purchase_modulator.read() {
+    for msg in tech_msgs.purchase_modulator.read() {
         if loadout.owns_shield_modulator(msg.modulator) {
             continue;
         }
@@ -390,7 +401,7 @@ pub fn process_economy_and_loadout_system(
             }
         }
     }
-    for msg in msgs.select_modulator.read() {
+    for msg in tech_msgs.select_modulator.read() {
         if !loadout.owns_shield_modulator(msg.modulator)
             || loadout.active_shield_modulator == msg.modulator
             || !player_can_switch_modulator
@@ -399,6 +410,25 @@ pub fn process_economy_and_loadout_system(
         }
         loadout.active_shield_modulator = msg.modulator;
         modulator_changed = true;
+    }
+
+    // 4d. Purchase & Toggle Auto-Rocket CPU tech module
+    for _ in tech_msgs.purchase_auto_rocket.read() {
+        if loadout.auto_rocket_cpu_unlocked {
+            continue;
+        }
+        let cost = auto_rocket_cpu_cost();
+        if progression.credits >= cost.credits && progression.scrap >= cost.scrap {
+            progression.credits -= cost.credits;
+            progression.scrap -= cost.scrap;
+            loadout.auto_rocket_cpu_unlocked = true;
+            loadout.auto_rocket_cpu_enabled = true;
+        }
+    }
+    for _ in tech_msgs.toggle_auto_rocket.read() {
+        if loadout.auto_rocket_cpu_unlocked {
+            loadout.auto_rocket_cpu_enabled = !loadout.auto_rocket_cpu_enabled;
+        }
     }
 
     // 5. Toggle Equip / Unequip

@@ -285,6 +285,49 @@ pub(super) fn spawn_hangar_modal(
                 });
             });
 
+            if loadout.auto_rocket_cpu_unlocked {
+                root.spawn((
+                    Node {
+                        width: Val::Percent(100.0),
+                        padding: UiRect::axes(Val::Px(8.0), Val::Px(6.0)),
+                        flex_direction: FlexDirection::Row,
+                        justify_content: JustifyContent::SpaceBetween,
+                        align_items: AlignItems::Center,
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(6.0)),
+                        ..default()
+                    },
+                    BackgroundColor(CARD_BG),
+                    BorderColor::all(if loadout.auto_rocket_cpu_enabled {
+                        CYAN_BORDER
+                    } else {
+                        DIM_BORDER
+                    }),
+                ))
+                .with_children(|cpu_row| {
+                    spawn_label(
+                        cpu_row,
+                        "AUTO-ROCKET CPU  •  Auto-fires Homing Rocket salvos while firing lasers [R]",
+                        11.5,
+                        Color::srgb(0.80, 0.94, 1.0),
+                    );
+                    let (btn_label, btn_style) = if loadout.auto_rocket_cpu_enabled {
+                        ("AUTO: ON ✓", UiButtonStyle::emerald())
+                    } else {
+                        ("AUTO: OFF", UiButtonStyle::subtle())
+                    };
+                    spawn_styled_button_with(
+                        cpu_row,
+                        btn_label,
+                        btn_style,
+                        11.0,
+                        UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                        Some(Color::WHITE),
+                        UiAction::ToggleAutoRocketCpu,
+                    );
+                });
+            }
+
             // Owned items list
             if loadout.inventory.is_empty() {
                 spawn_label(

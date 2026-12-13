@@ -21,14 +21,15 @@ use sim::{
     DevCommandMessage, DismissFleetUnitMessage, DispatchCrossSectorTransitMessage,
     EmpireOverviewCache, EmpireReserveState, FleetOrderCommand, FleetStance, FleetUnit, Health,
     IssueFleetOrderMessage, LastHitTime, LaunchSectorSweepMessage, MiningHub, OutpostFactory,
-    PlayerInput, PlayerLoadout, PlayerProgression, PurchaseAmmoPackMessage, PurchaseItemMessage,
-    PurchaseReactorMessage, PurchaseShieldModulatorMessage, PurchaseShipHullMessage,
-    PurchaseSystemUpgradeMessage, PurchaseWeaponEmitterMessage, RecallGarrisonToWingMessage,
-    RecallToReserveMessage, RecruitFleetUnitMessage, RepairOutpostAllMessage,
-    RepairStructureMessage, SelectShieldModulatorMessage, SelectShipHullMessage,
-    SelectWeaponEmitterMessage, SellOutpostStructureMessage, SetFactoryPausedMessage,
-    SetFactoryRecipeMessage, SetFleetStanceMessage, SetGlobalShipyardPauseMessage,
-    SetShipyardOutputModeMessage, StartDefenseWaveEarlyMessage, ToggleEquipMessage,
+    PlayerInput, PlayerLoadout, PlayerProgression, PurchaseAmmoPackMessage,
+    PurchaseAutoRocketCpuMessage, PurchaseItemMessage, PurchaseReactorMessage,
+    PurchaseShieldModulatorMessage, PurchaseShipHullMessage, PurchaseSystemUpgradeMessage,
+    PurchaseWeaponEmitterMessage, RecallGarrisonToWingMessage, RecallToReserveMessage,
+    RecruitFleetUnitMessage, RepairOutpostAllMessage, RepairStructureMessage,
+    SelectShieldModulatorMessage, SelectShipHullMessage, SelectWeaponEmitterMessage,
+    SellOutpostStructureMessage, SetFactoryPausedMessage, SetFactoryRecipeMessage,
+    SetFleetStanceMessage, SetGlobalShipyardPauseMessage, SetShipyardOutputModeMessage,
+    StartDefenseWaveEarlyMessage, ToggleAutoRocketCpuMessage, ToggleEquipMessage,
     ToggleSectorAutoReinforceMessage, UpgradeItemMessage, UpgradeMiningHubMessage, WorldConfig,
     from_bevy_vec2,
 };
@@ -67,6 +68,8 @@ pub(super) struct UiActionMessages<'w> {
     buy_hull: MessageWriter<'w, PurchaseShipHullMessage>,
     select_hull: MessageWriter<'w, SelectShipHullMessage>,
     buy_sys_upg: MessageWriter<'w, PurchaseSystemUpgradeMessage>,
+    buy_auto_rocket: MessageWriter<'w, PurchaseAutoRocketCpuMessage>,
+    toggle_auto_rocket: MessageWriter<'w, ToggleAutoRocketCpuMessage>,
     recruit_fleet: MessageWriter<'w, RecruitFleetUnitMessage>,
     dismiss_fleet: MessageWriter<'w, DismissFleetUnitMessage>,
     set_fleet_stance: MessageWriter<'w, SetFleetStanceMessage>,
@@ -184,6 +187,8 @@ pub(super) fn handle_ui_button_clicks(
         | UiAction::BuyShipHull(_)
         | UiAction::SelectShipHull(_)
         | UiAction::BuySystemUpgrade(_)
+        | UiAction::BuyAutoRocketCpu
+        | UiAction::ToggleAutoRocketCpu
         | UiAction::ToggleEquip(_)
         | UiAction::UpgradeItem(_) => {
             let can_switch_modulator = queries.player.single().ok().is_some_and(|(p, last_hit)| {

@@ -31,18 +31,18 @@ pub use messages::{
     OreDepositedMessage, OutpostRaidStartedMessage, OutpostStructureDestroyedMessage,
     OutpostStructurePlacedMessage, PlaceOutpostStructureMessage, PlaceTurretMessage,
     PlayerDashMessage, PlayerDestroyedMessage, PlayerHitMessage, PlayerShotMessage,
-    PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage,
-    PurchaseShieldModulatorMessage, PurchaseShipHullMessage, PurchaseSystemUpgradeMessage,
-    PurchaseWeaponEmitterMessage, RailgunFiredMessage, RecallGarrisonToWingMessage,
-    RecallToReserveMessage, RecruitFleetUnitMessage, RepairOutpostAllMessage,
-    RepairStructureMessage, ResetProgressMessage, RocketExplodedMessage, SectorChangedMessage,
-    SelectShieldModulatorMessage, SelectShipHullMessage, SelectWeaponEmitterMessage,
-    SellOutpostStructureMessage, SellTurretMessage, SetFactoryPausedMessage,
-    SetFactoryRecipeMessage, SetFleetStanceMessage, SetGlobalShipyardPauseMessage,
-    SetShipyardOutputModeMessage, ShieldDrainMessage, ShipHullChangedMessage,
-    StartDefenseWaveEarlyMessage, ThornsArcMessage, ToggleEquipMessage,
-    ToggleSectorAutoReinforceMessage, TransitSquadArrivedMessage, UpgradeItemMessage,
-    UpgradeMiningHubMessage,
+    PurchaseAmmoPackMessage, PurchaseAutoRocketCpuMessage, PurchaseItemMessage,
+    PurchaseReactorMessage, PurchaseShieldModulatorMessage, PurchaseShipHullMessage,
+    PurchaseSystemUpgradeMessage, PurchaseWeaponEmitterMessage, RailgunFiredMessage,
+    RecallGarrisonToWingMessage, RecallToReserveMessage, RecruitFleetUnitMessage,
+    RepairOutpostAllMessage, RepairStructureMessage, ResetProgressMessage, RocketExplodedMessage,
+    SectorChangedMessage, SelectShieldModulatorMessage, SelectShipHullMessage,
+    SelectWeaponEmitterMessage, SellOutpostStructureMessage, SellTurretMessage,
+    SetFactoryPausedMessage, SetFactoryRecipeMessage, SetFleetStanceMessage,
+    SetGlobalShipyardPauseMessage, SetShipyardOutputModeMessage, ShieldDrainMessage,
+    ShipHullChangedMessage, StartDefenseWaveEarlyMessage, ThornsArcMessage,
+    ToggleAutoRocketCpuMessage, ToggleEquipMessage, ToggleSectorAutoReinforceMessage,
+    TransitSquadArrivedMessage, UpgradeItemMessage, UpgradeMiningHubMessage,
 };
 pub use resources::{
     ActiveOffscreenRaid, ActiveSector, AmmoStock, DefensePhase, DefenseWaveState,
@@ -175,6 +175,8 @@ impl Plugin for SimPlugin {
             .add_message::<PurchaseShipHullMessage>()
             .add_message::<SelectShipHullMessage>()
             .add_message::<PurchaseSystemUpgradeMessage>()
+            .add_message::<PurchaseAutoRocketCpuMessage>()
+            .add_message::<ToggleAutoRocketCpuMessage>()
             .add_message::<ShipHullChangedMessage>()
             .add_message::<LoadSaveDataMessage>()
             .add_message::<ResetProgressMessage>()

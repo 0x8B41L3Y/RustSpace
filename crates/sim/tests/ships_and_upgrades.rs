@@ -6,16 +6,18 @@ use std::time::Duration;
 use bevy::ecs::schedule::{LogLevel, ScheduleBuildSettings, SingleThreadedExecutor};
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
-use domain::config::alien_hit_radius;
+use domain::config::{BASE_SAFE_ZONE, alien_hit_radius};
 use domain::loot::{LootKind, LootReward};
 use domain::models::{AlienBehavior, AlienType, Faction, ShieldModulatorId, WeaponEmitterId};
 use domain::progression::{ShipHullId, ShipUpgradeKind};
 use sim::{
-    Alien, AlienWander, AmmoStock, Combatant, FireCooldown, Health, HomingRocket, LootPickup,
-    Player, PlayerDashMessage, PlayerInput, PlayerLoadout, PlayerProgression, Position2D,
-    PurchaseItemMessage, PurchaseReactorMessage, PurchaseShieldModulatorMessage,
-    PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, PurchaseWeaponEmitterMessage,
-    SIM_FIXED_HZ, SelectShipHullMessage, Shield, ShipHullChangedMessage, SimPlugin, StatusEffects,
+    AbilityCooldowns, Alien, AlienWander, AmmoStock, Combatant, FireCooldown, Health, HomingRocket,
+    LaserProjectile, LootPickup, Player, PlayerDashMessage, PlayerInput, PlayerLoadout,
+    PlayerProgression, Position2D, PurchaseAutoRocketCpuMessage, PurchaseItemMessage,
+    PurchaseReactorMessage, PurchaseShieldModulatorMessage, PurchaseShipHullMessage,
+    PurchaseSystemUpgradeMessage, PurchaseWeaponEmitterMessage, SIM_FIXED_HZ,
+    SelectShipHullMessage, Shield, ShipHullChangedMessage, SimPlugin, StatusEffects,
+    ToggleAutoRocketCpuMessage, to_bevy_vec2,
 };
 
 fn build_headless_sim_app(shuffle_seed: u64) -> App {
@@ -359,4 +361,194 @@ fn test_permanent_system_upgrades_expand_ammo_rockets_tractor_and_hull() {
             .is_being_pulled,
         "upgraded TractorBeamArray (185px) must pull a BonusBox at 170px"
     );
+}
+
+#[test]
+fn test_auto_rocket_cpu_purchase_auto_fire_cooldown_and_guards() {
+    let mut app = build_headless_sim_app(0x9001_0004);
+
+    // Clear aliens so nothing interferes with rocket/laser counting
+    let old_aliens: Vec<Entity> = {
+        let mut q = app.world_mut().query_filtered::<Entity, With<Alien>>();
+        q.iter(app.world()).collect()
+    };
+    for e in old_aliens {
+        app.world_mut().despawn(e);
+    }
+
+    // 1. Starts locked and disabled; toggling before purchase is ignored
+    {
+        let loadout = app.world().resource::<PlayerLoadout>();
+        assert!(!loadout.auto_rocket_cpu_unlocked);
+        assert!(!loadout.auto_rocket_cpu_enabled);
+    }
+    app.world_mut().write_message(ToggleAutoRocketCpuMessage);
+    step_ticks(&mut app, 1);
+    {
+        let loadout = app.world().resource::<PlayerLoadout>();
+        assert!(!loadout.auto_rocket_cpu_unlocked);
+        assert!(!loadout.auto_rocket_cpu_enabled);
+    }
+
+    // Grant resources and purchase Auto-Rocket CPU (25,000 Credits + 30 Scrap)
+    {
+        let mut prog = app.world_mut().resource_mut::<PlayerProgression>();
+        prog.credits = 60_000;
+        prog.scrap = 50;
+    }
+    app.world_mut().write_message(PurchaseAutoRocketCpuMessage);
+    step_ticks(&mut app, 1);
+    {
+        let prog = app.world().resource::<PlayerProgression>();
+        assert_eq!(prog.credits, 35_000);
+        assert_eq!(prog.scrap, 20);
+        let loadout = app.world().resource::<PlayerLoadout>();
+        assert!(loadout.auto_rocket_cpu_unlocked);
+        assert!(loadout.auto_rocket_cpu_enabled);
+    }
+
+    // Duplicate purchase is ignored
+    app.world_mut().write_message(PurchaseAutoRocketCpuMessage);
+    step_ticks(&mut app, 1);
+    assert_eq!(app.world().resource::<PlayerProgression>().credits, 35_000);
+    assert_eq!(app.world().resource::<PlayerProgression>().scrap, 20);
+
+    // 2. Safe-Zone Guard: firing lasers inside Base Safe Zone does NOT auto-launch rockets
+    {
+        let mut pq = app
+            .world_mut()
+            .query_filtered::<&mut Position2D, With<Player>>();
+        pq.single_mut(app.world_mut()).unwrap().0 = to_bevy_vec2(BASE_SAFE_ZONE.center());
+    }
+    let rockets_in_base_before = app.world().resource::<AmmoStock>().rockets;
+    {
+        let mut input = app.world_mut().resource_mut::<PlayerInput>();
+        input.aim_world_pos = to_bevy_vec2(BASE_SAFE_ZONE.center()) + Vec2::new(200.0, 0.0);
+        input.fire_primary = true;
+    }
+    step_ticks(&mut app, 1);
+    app.world_mut().resource_mut::<PlayerInput>().fire_primary = false;
+    assert_eq!(
+        app.world().resource::<AmmoStock>().rockets,
+        rockets_in_base_before,
+        "Auto-Rocket CPU must not fire inside Base Safe Zone"
+    );
+
+    // 3. Outside Base Safe Zone: holding primary fire spawns both laser + rocket salvo,
+    // consumes 3 rockets, sets 4.0s cooldown, and auto-launches again once cooldown expires!
+    {
+        let mut pq = app
+            .world_mut()
+            .query_filtered::<(&mut Position2D, &mut FireCooldown), With<Player>>();
+        let (mut pos, mut cd) = pq.single_mut(app.world_mut()).unwrap();
+        pos.0 = Vec2::new(2000.0, 2000.0);
+        cd.0 = 0.0;
+    }
+    let rockets_before = app.world().resource::<AmmoStock>().rockets;
+    {
+        let mut input = app.world_mut().resource_mut::<PlayerInput>();
+        input.aim_world_pos = Vec2::new(2500.0, 2000.0);
+        input.fire_primary = true;
+    }
+    step_ticks(&mut app, 1);
+    {
+        let rockets_after = app.world().resource::<AmmoStock>().rockets;
+        assert_eq!(rockets_before - rockets_after, 3);
+        let live_rockets = app
+            .world_mut()
+            .query::<&HomingRocket>()
+            .iter(app.world())
+            .count();
+        let live_lasers = app
+            .world_mut()
+            .query::<&LaserProjectile>()
+            .iter(app.world())
+            .filter(|p| p.faction == Faction::Player)
+            .count();
+        assert_eq!(live_rockets, 3);
+        assert!(live_lasers >= 1);
+        let rocket_cd = app
+            .world_mut()
+            .query_filtered::<&AbilityCooldowns, With<Player>>()
+            .single(app.world())
+            .unwrap()
+            .rocket_remaining;
+        assert!(
+            rocket_cd > 3.5,
+            "expected ~4.0s rocket cooldown, got {rocket_cd}"
+        );
+    }
+
+    // Keep holding fire_primary for 4.1s (246 ticks) -> second salvo auto-launches automatically
+    let rockets_mid = app.world().resource::<AmmoStock>().rockets;
+    step_ticks(&mut app, 246);
+    assert_eq!(
+        rockets_mid - app.world().resource::<AmmoStock>().rockets,
+        3,
+        "second auto-rocket salvo should launch automatically after cooldown expires"
+    );
+    app.world_mut().resource_mut::<PlayerInput>().fire_primary = false;
+
+    // 4. Toggle OFF: stops auto-launches while preserving manual rocket launch
+    app.world_mut().write_message(ToggleAutoRocketCpuMessage);
+    step_ticks(&mut app, 1);
+    assert!(
+        !app.world()
+            .resource::<PlayerLoadout>()
+            .auto_rocket_cpu_enabled
+    );
+
+    {
+        let mut pq = app
+            .world_mut()
+            .query_filtered::<&mut AbilityCooldowns, With<Player>>();
+        pq.single_mut(app.world_mut()).unwrap().rocket_remaining = 0.0;
+    }
+    let rockets_off_before = app.world().resource::<AmmoStock>().rockets;
+    app.world_mut().resource_mut::<PlayerInput>().fire_primary = true;
+    step_ticks(&mut app, 1);
+    app.world_mut().resource_mut::<PlayerInput>().fire_primary = false;
+    assert_eq!(
+        app.world().resource::<AmmoStock>().rockets,
+        rockets_off_before,
+        "Auto-Rocket CPU must not auto-launch when toggled OFF"
+    );
+
+    // Manual launch still works while toggled OFF
+    app.world_mut()
+        .resource_mut::<PlayerInput>()
+        .launch_rockets_pressed = true;
+    step_ticks(&mut app, 1);
+    assert_eq!(
+        rockets_off_before - app.world().resource::<AmmoStock>().rockets,
+        3,
+        "manual rocket launch must still work while Auto-Rocket CPU is OFF"
+    );
+
+    // 5. Empty-Ammo Guard: toggle back ON with 0 rockets -> lasers still fire cleanly
+    app.world_mut().write_message(ToggleAutoRocketCpuMessage);
+    step_ticks(&mut app, 1);
+    assert!(
+        app.world()
+            .resource::<PlayerLoadout>()
+            .auto_rocket_cpu_enabled
+    );
+    app.world_mut().resource_mut::<AmmoStock>().rockets = 0;
+    {
+        let mut pq = app
+            .world_mut()
+            .query_filtered::<(&mut AbilityCooldowns, &mut FireCooldown), With<Player>>();
+        let (mut ab, mut cd) = pq.single_mut(app.world_mut()).unwrap();
+        ab.rocket_remaining = 0.0;
+        cd.0 = 0.0;
+    }
+    let plasma_before = app.world().resource::<AmmoStock>().plasma;
+    app.world_mut().resource_mut::<PlayerInput>().fire_primary = true;
+    step_ticks(&mut app, 1);
+    app.world_mut().resource_mut::<PlayerInput>().fire_primary = false;
+    assert!(
+        app.world().resource::<AmmoStock>().plasma < plasma_before,
+        "primary lasers must continue firing cleanly when rocket ammo is 0"
+    );
+    assert_eq!(app.world().resource::<AmmoStock>().rockets, 0);
 }

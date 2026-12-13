@@ -91,6 +91,8 @@ pub fn extract_save_data(input: SaveSnapshotInput<'_>) -> SaveData {
         unlocked_weapon_emitters: input.loadout.unlocked_weapon_emitters.clone(),
         active_shield_modulator: input.loadout.active_shield_modulator,
         unlocked_shield_modulators: input.loadout.unlocked_shield_modulators.clone(),
+        auto_rocket_cpu_unlocked: input.loadout.auto_rocket_cpu_unlocked,
+        auto_rocket_cpu_enabled: input.loadout.auto_rocket_cpu_enabled,
         system_upgrades: input.loadout.system_upgrades,
         ammo_plasma: input.ammo.plasma,
         ammo_cryo: input.ammo.cryo,
@@ -378,6 +380,8 @@ pub fn save_load_system(
     loadout.unlocked_weapon_emitters = data.unlocked_weapon_emitters;
     loadout.active_shield_modulator = data.active_shield_modulator;
     loadout.unlocked_shield_modulators = data.unlocked_shield_modulators;
+    loadout.auto_rocket_cpu_unlocked = data.auto_rocket_cpu_unlocked;
+    loadout.auto_rocket_cpu_enabled = data.auto_rocket_cpu_unlocked && data.auto_rocket_cpu_enabled;
     loadout.system_upgrades = data.system_upgrades;
     loadout.inventory = data.inventory;
     loadout.equipped_lasers = data.equipped_lasers;

@@ -8,14 +8,16 @@ use domain::economy::{can_afford, can_purchase_item, can_upgrade_item};
 use domain::equipment::can_equip_item;
 use domain::models::InventoryItem;
 use domain::progression::{
-    MAX_SHIP_UPGRADE_TIER, ship_hull_def, ship_upgrade_cost, ship_upgrade_name,
+    AUTO_ROCKET_CPU_NAME, MAX_SHIP_UPGRADE_TIER, auto_rocket_cpu_cost, ship_hull_def,
+    ship_upgrade_cost, ship_upgrade_name,
 };
 use domain::settings::DisplaySettings;
 use sim::{
-    PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage,
-    PurchaseShieldModulatorMessage, PurchaseShipHullMessage, PurchaseSystemUpgradeMessage,
-    PurchaseWeaponEmitterMessage, SelectShieldModulatorMessage, SelectShipHullMessage,
-    SelectWeaponEmitterMessage, ToggleEquipMessage, UpgradeItemMessage,
+    PurchaseAmmoPackMessage, PurchaseAutoRocketCpuMessage, PurchaseItemMessage,
+    PurchaseReactorMessage, PurchaseShieldModulatorMessage, PurchaseShipHullMessage,
+    PurchaseSystemUpgradeMessage, PurchaseWeaponEmitterMessage, SelectShieldModulatorMessage,
+    SelectShipHullMessage, SelectWeaponEmitterMessage, ToggleAutoRocketCpuMessage,
+    ToggleEquipMessage, UpgradeItemMessage,
 };
 
 use crate::audio::{AudioCategory, UiSoundEvent};
@@ -316,6 +318,51 @@ pub(super) fn handle_shop_and_hangar(
                     (FLASH_RED, Some(UiSoundEvent::Error))
                 }
             }
+        }
+        UiAction::BuyAutoRocketCpu => {
+            if res.loadout.auto_rocket_cpu_unlocked {
+                toast(
+                    &mut msgs.toasts,
+                    ToastKind::Warning,
+                    format!("{AUTO_ROCKET_CPU_NAME} Already Installed"),
+                );
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            } else {
+                let cost = auto_rocket_cpu_cost();
+                if res.progression.credits >= cost.credits && res.progression.scrap >= cost.scrap {
+                    msgs.buy_auto_rocket.write(PurchaseAutoRocketCpuMessage);
+                    toast(
+                        &mut msgs.toasts,
+                        ToastKind::Success,
+                        format!("Installed {AUTO_ROCKET_CPU_NAME} (Auto-Fire ON)"),
+                    );
+                    (FLASH_GREEN, Some(UiSoundEvent::Success))
+                } else {
+                    toast(
+                        &mut msgs.toasts,
+                        ToastKind::Error,
+                        "Insufficient Credits or Scrap",
+                    );
+                    (FLASH_RED, Some(UiSoundEvent::Error))
+                }
+            }
+        }
+        UiAction::ToggleAutoRocketCpu => {
+            if !res.loadout.auto_rocket_cpu_unlocked {
+                return None;
+            }
+            let next_enabled = !res.loadout.auto_rocket_cpu_enabled;
+            msgs.toggle_auto_rocket.write(ToggleAutoRocketCpuMessage);
+            toast(
+                &mut msgs.toasts,
+                ToastKind::Info,
+                if next_enabled {
+                    "Auto-Rocket CPU: ON"
+                } else {
+                    "Auto-Rocket CPU: OFF"
+                },
+            );
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::ToggleEquip(id) => {
             let name = res

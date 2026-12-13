@@ -223,7 +223,7 @@ fn spawn_telemetry_panel(commands: &mut Commands) {
             .with_children(|p| {
                 spawn_label(
                     p,
-                    "WASD / Arrows: Move (Pilot) / Pan Camera (Tactical)\nTab: Toggle Pilot / Tactical Command View\nC / Home: Center Camera on Flagship (Tactical)\nLMB: Primary Fire (Pilot) | LMB Drag: Select Fleet (Tactical)\nRMB: Rockets (Pilot) | Move / Focus / Garrison Hub (Tactical)\nQ (Pilot): Cycle Weapon Emitter | Q (Tactical): Assign Selected to Sector Sweep\nA+LMB: Attack-Move | S/H: Hold | G: Escort\nCtrl+1-4: Bind Control Groups | 1-4: Recall (2x: Center)\nZ / X / V: Fleet Stances (Escort / Engage / Hold)\nSpace / F: Rockets | Shift: Dash | E: EMP | J: Jump Gate\n1-5: Switch Elemental Ammo (Pilot) | Scroll: Live Zoom\nM / F2: Empire Command Dashboard | I: Hangar | B: Shop | O / F10: Settings | `: Dev",
+                    "WASD / Arrows: Move (Pilot) / Pan Camera (Tactical)\nTab: Toggle Pilot / Tactical Command View\nC / Home: Center Camera on Flagship (Tactical)\nLMB: Primary Fire (Pilot) | LMB Drag: Select Fleet (Tactical)\nRMB: Rockets (Pilot) | Move / Focus / Garrison Hub (Tactical)\nQ (Pilot): Cycle Weapon Emitter | R (Pilot): Toggle Auto-Rocket CPU\nQ (Tactical): Assign Selected to Sector Sweep | A+LMB: Attack-Move | S/H: Hold | G: Escort\nCtrl+1-4: Bind Control Groups | 1-4: Recall (2x: Center)\nZ / X / V: Fleet Stances (Escort / Engage / Hold)\nSpace / F: Rockets | Shift: Dash | E: EMP | J: Jump Gate\n1-5: Switch Elemental Ammo (Pilot) | Scroll: Live Zoom\nM / F2: Empire Command Dashboard | I: Hangar | B: Shop | O / F10: Settings | `: Dev",
                     11.5,
                     Color::srgb(0.78, 0.88, 0.95),
                 );
@@ -436,14 +436,7 @@ fn spawn_bottom_action_bar(commands: &mut Commands) {
                         "DASH [Shift]",
                         Color::srgba(0.25, 0.85, 1.0, 0.85),
                     );
-                    spawn_cooldown_tile(
-                        bar,
-                        RocketCooldownTile,
-                        RocketCooldownText,
-                        RocketCooldownBar,
-                        "ROCKET [Space]",
-                        Color::srgba(1.0, 0.62, 0.20, 0.85),
-                    );
+                    spawn_rocket_cooldown_tile(bar);
                     spawn_cooldown_tile(
                         bar,
                         EmpCooldownTile,
@@ -572,6 +565,77 @@ fn spawn_telemetry_bar<F: Component, T: Component>(
                         ..default()
                     },
                     BackgroundColor(bar_color),
+                ));
+            });
+        });
+}
+
+fn spawn_rocket_cooldown_tile(parent: &mut ChildSpawnerCommands) {
+    let locked_style = UiButtonStyle {
+        normal_bg: CARD_BG,
+        hover_bg: CARD_BG,
+        pressed_bg: CARD_BG,
+        normal_border: DIM_BORDER,
+        hover_border: DIM_BORDER,
+        disabled: true,
+    };
+    parent
+        .spawn((
+            RocketCooldownTile,
+            UiButton,
+            Hovered::default(),
+            UiAction::ToggleAutoRocketCpu,
+            locked_style,
+            UiTransform::IDENTITY,
+            Node {
+                padding: UiRect {
+                    left: Val::Px(8.0),
+                    right: Val::Px(8.0),
+                    top: Val::Px(5.0),
+                    bottom: Val::Px(6.0),
+                },
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(4.0),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(4.0)),
+                ..default()
+            },
+            BackgroundColor(CARD_BG),
+            BorderColor::all(DIM_BORDER),
+        ))
+        .with_children(|tile| {
+            tile.spawn((
+                RocketCooldownText,
+                Pickable::IGNORE,
+                Text::new("ROCKET [Space]"),
+                TextFont {
+                    font_size: FontSize::Px(11.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.84, 0.94, 1.0)),
+            ));
+
+            tile.spawn((
+                Pickable::IGNORE,
+                Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Px(3.0),
+                    border_radius: BorderRadius::all(Val::Px(2.0)),
+                    overflow: Overflow::clip(),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.08, 0.12, 0.20, 0.9)),
+            ))
+            .with_children(|track| {
+                track.spawn((
+                    RocketCooldownBar,
+                    Pickable::IGNORE,
+                    Node {
+                        width: Val::Percent(0.0),
+                        height: Val::Percent(100.0),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(1.0, 0.62, 0.20, 0.85)),
                 ));
             });
         });

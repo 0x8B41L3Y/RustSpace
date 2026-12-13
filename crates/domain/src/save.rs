@@ -29,7 +29,7 @@ use crate::progression::{
 use crate::sector::{SectorId, sector_definition};
 
 /// Current save file schema version.
-pub const SAVE_FORMAT_VERSION: u32 = 2;
+pub const SAVE_FORMAT_VERSION: u32 = 3;
 
 /// Maximum accepted raw JSON size (1 MiB) to guard against oversized/corrupt inputs.
 pub const MAX_SAVE_JSON_BYTES: usize = 1024 * 1024;
@@ -89,6 +89,8 @@ pub struct SaveData {
     pub unlocked_weapon_emitters: Vec<WeaponEmitterId>,
     pub active_shield_modulator: ShieldModulatorId,
     pub unlocked_shield_modulators: Vec<ShieldModulatorId>,
+    pub auto_rocket_cpu_unlocked: bool,
+    pub auto_rocket_cpu_enabled: bool,
     pub system_upgrades: ShipSystemUpgrades,
     pub ammo_plasma: u32,
     pub ammo_cryo: u32,
@@ -485,6 +487,10 @@ pub fn validate_and_normalize_save_data(
     }
     data.unlocked_shield_modulators = unique_modulators;
 
+    if !data.auto_rocket_cpu_unlocked {
+        data.auto_rocket_cpu_enabled = false;
+    }
+
     let mut unique_reactors = Vec::with_capacity(data.purchased_reactors.len());
     let mut reactor_bonus_mw = 0.0_f32;
     for reactor_id in data.purchased_reactors {
@@ -740,6 +746,8 @@ mod tests {
                 ShieldModulatorId::Deflector,
                 ShieldModulatorId::Bulwark,
             ],
+            auto_rocket_cpu_unlocked: true,
+            auto_rocket_cpu_enabled: true,
             system_upgrades: ShipSystemUpgrades {
                 munitions_bay: 2,
                 missile_silo: 1,
@@ -1029,6 +1037,8 @@ mod tests {
             unlocked_weapon_emitters: vec![WeaponEmitterId::Pulse],
             active_shield_modulator: ShieldModulatorId::Deflector,
             unlocked_shield_modulators: vec![ShieldModulatorId::Deflector],
+            auto_rocket_cpu_unlocked: false,
+            auto_rocket_cpu_enabled: false,
             system_upgrades: ShipSystemUpgrades::default(),
             ammo_plasma: 500,
             ammo_cryo: 0,
@@ -1075,6 +1085,18 @@ mod tests {
                 expected: SAVE_FORMAT_VERSION,
             })
         );
+    }
+
+    #[test]
+    fn normalizes_auto_rocket_enabled_false_when_locked() {
+        let mut data = sample_save_data();
+        data.auto_rocket_cpu_unlocked = false;
+        data.auto_rocket_cpu_enabled = true;
+
+        let encoded = encode_save(&data, 260).unwrap();
+        let decoded = decode_and_validate_save(&encoded).expect("valid v3 save must decode");
+        assert!(!decoded.auto_rocket_cpu_unlocked);
+        assert!(!decoded.auto_rocket_cpu_enabled);
     }
 
     #[test]

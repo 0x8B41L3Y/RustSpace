@@ -15,8 +15,8 @@ use sim::{
 };
 
 use super::super::theme::{
-    EMERALD_BORDER, FLASH_AMBER, FLASH_CYAN, UiButtonStyle, UiClickFlash, active_glow_shadow,
-    lerp_color,
+    CARD_BG, DIM_BORDER, EMERALD_BORDER, FLASH_AMBER, FLASH_CYAN, UiButtonStyle, UiClickFlash,
+    active_glow_shadow, lerp_color,
 };
 use super::super::{flagship_wing_used_cmd, hex_to_ui_color};
 use super::*;
@@ -319,9 +319,10 @@ pub(in super::super) fn update_jump_gate_prompt_system(
 #[derive(Default)]
 pub(in super::super) struct ActionBarTextCache {
     dash_tenths: Option<u32>,
-    rocket_key: Option<(u32, u32)>,
+    rocket_key: Option<(u32, u32, bool, bool)>,
     emp_tenths: Option<u32>,
     ammo_counts: [Option<u32>; 5],
+    auto_rocket_style_state: Option<(bool, bool)>,
 }
 
 #[derive(SystemParam)]
@@ -352,15 +353,18 @@ pub(in super::super) fn update_hud_action_bar_system(
         Query<&mut Node, With<EmpCooldownBar>>,
     )>,
     dash_tile_q: Query<Entity, With<DashCooldownTile>>,
-    rocket_tile_q: Query<Entity, With<RocketCooldownTile>>,
+    mut rocket_tile_q: Query<(Entity, &mut UiButtonStyle), With<RocketCooldownTile>>,
     emp_tile_q: Query<Entity, With<EmpCooldownTile>>,
-    mut ammo_btn_q: Query<(
-        Entity,
-        &AmmoSlotButton,
-        &mut UiButtonStyle,
-        &mut UiTransform,
-        &mut BoxShadow,
-    )>,
+    mut ammo_btn_q: Query<
+        (
+            Entity,
+            &AmmoSlotButton,
+            &mut UiButtonStyle,
+            &mut UiTransform,
+            &mut BoxShadow,
+        ),
+        Without<RocketCooldownTile>,
+    >,
 ) {
     if let Ok((dash, abilities)) = player_q.single() {
         // Dash cooldown sweep + ready flash
@@ -403,15 +407,34 @@ pub(in super::super) fn update_hud_action_bar_system(
             }
         }
 
-        // Rocket cooldown sweep + ready flash
+        // Rocket cooldown sweep + ready flash + integrated Auto-Rocket CPU toggle
+        let auto_unlocked = res.loadout.auto_rocket_cpu_unlocked;
+        let auto_enabled = res.loadout.auto_rocket_cpu_enabled;
         let rocket_cooling = abilities.rocket_remaining > 0.05;
-        if res.anim.rocket_was_cooling
-            && !rocket_cooling
-            && let Ok(tile) = rocket_tile_q.single()
-        {
-            commands
-                .entity(tile)
-                .try_insert(UiClickFlash::new(FLASH_AMBER));
+        if let Ok((tile, mut style)) = rocket_tile_q.single_mut() {
+            if res.anim.rocket_was_cooling && !rocket_cooling {
+                commands
+                    .entity(tile)
+                    .try_insert(UiClickFlash::new(FLASH_AMBER));
+            }
+            let style_key = (auto_unlocked, auto_enabled);
+            if cache.auto_rocket_style_state != Some(style_key) {
+                cache.auto_rocket_style_state = Some(style_key);
+                *style = if !auto_unlocked {
+                    UiButtonStyle {
+                        normal_bg: CARD_BG,
+                        hover_bg: CARD_BG,
+                        pressed_bg: CARD_BG,
+                        normal_border: DIM_BORDER,
+                        hover_border: DIM_BORDER,
+                        disabled: true,
+                    }
+                } else if auto_enabled {
+                    UiButtonStyle::emerald()
+                } else {
+                    UiButtonStyle::subtle()
+                };
+            }
         }
         res.anim.rocket_was_cooling = rocket_cooling;
         if let Ok(mut bar) = cd_bar_q.p1().single_mut() {
@@ -429,16 +452,23 @@ pub(in super::super) fn update_hud_action_bar_system(
         } else {
             0
         };
-        let rocket_key = (res.ammo.rockets, rocket_tenths);
+        let rocket_key = (res.ammo.rockets, rocket_tenths, auto_unlocked, auto_enabled);
         if cache.rocket_key != Some(rocket_key)
             && let Ok(mut text) = cd_text_q.p1().single_mut()
         {
             cache.rocket_key = Some(rocket_key);
+            let header = if !auto_unlocked {
+                "ROCKET [Space]"
+            } else if auto_enabled {
+                "ROCKET [R:ON]"
+            } else {
+                "ROCKET [R:OFF]"
+            };
             let next = if rocket_tenths == 0 {
-                format!("ROCKET [Space]\n{} READY", res.ammo.rockets)
+                format!("{header}\n{} READY", res.ammo.rockets)
             } else {
                 format!(
-                    "ROCKET [Space]\n{} ({:.1}s)",
+                    "{header}\n{} ({:.1}s)",
                     res.ammo.rockets,
                     (rocket_tenths as f32) * 0.1
                 )

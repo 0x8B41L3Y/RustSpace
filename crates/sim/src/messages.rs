@@ -226,6 +226,14 @@ pub struct PurchaseSystemUpgradeMessage {
     pub kind: ShipUpgradeKind,
 }
 
+/// Request to purchase the permanent one-time Auto-Rocket CPU tech module (auto-enables ON).
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PurchaseAutoRocketCpuMessage;
+
+/// Request to toggle the Auto-Rocket CPU ON/OFF (ignored if not yet unlocked).
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToggleAutoRocketCpuMessage;
+
 /// Emitted whenever the player's active ship hull changes (so `crates/app` swaps its procedural mesh).
 #[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShipHullChangedMessage {

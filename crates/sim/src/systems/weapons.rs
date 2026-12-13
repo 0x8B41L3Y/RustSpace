@@ -228,40 +228,43 @@ pub fn player_weapons_and_abilities_system(
         }
     }
 
-    // --- 2. Homing Rocket Salvo (3 rockets default, 5 on AegisTitan) ---
-    if input.launch_rockets_pressed {
-        input.launch_rockets_pressed = false;
-        if abilities.rocket_remaining <= 0.0 {
-            let salvo_cap = loadout.rocket_salvo_count();
-            let count = ammo.consume_rockets_up_to(salvo_cap) as usize;
-            if count > 0 {
-                let spread_rad = if count > 3 {
-                    52_f32.to_radians()
-                } else {
-                    36_f32.to_radians()
-                };
-                for i in 0..count {
-                    let angle = calculate_spread_angle(aim.angle, i, count, spread_rad);
-                    let spawn_pos = player_pos + Vec2::new(angle.cos(), angle.sin()) * 22.0;
-                    commands.spawn((
-                        SectorScoped,
-                        HomingRocket {
-                            faction: Faction::Player,
-                            angle,
-                            speed: config.rocket_speed,
-                            turn_rate: config.rocket_turn_rate,
-                            damage: config.rocket_damage,
-                            remaining_lifetime: config.rocket_lifetime_secs,
-                            impact_radius: config.rocket_impact_radius,
-                        },
-                        Position2D(spawn_pos),
-                        Transform::from_xyz(spawn_pos.x, spawn_pos.y, 9.0)
-                            .with_rotation(Quat::from_rotation_z(angle)),
-                    ));
-                }
-                abilities.rocket_remaining =
-                    config.rocket_cooldown_secs * loadout.rocket_cooldown_mult();
+    // --- 2. Homing Rocket Salvo (manual input OR Auto-Rocket CPU while firing outside Safe Zone) ---
+    let manual_rocket_launch = input.launch_rockets_pressed;
+    input.launch_rockets_pressed = false;
+    let auto_rocket_launch = loadout.auto_rocket_cpu_unlocked
+        && loadout.auto_rocket_cpu_enabled
+        && input.fire_primary
+        && !config.is_in_safe_zone(from_bevy_vec2(player_pos));
+    if (manual_rocket_launch || auto_rocket_launch) && abilities.rocket_remaining <= 0.0 {
+        let salvo_cap = loadout.rocket_salvo_count();
+        let count = ammo.consume_rockets_up_to(salvo_cap) as usize;
+        if count > 0 {
+            let spread_rad = if count > 3 {
+                52_f32.to_radians()
+            } else {
+                36_f32.to_radians()
+            };
+            for i in 0..count {
+                let angle = calculate_spread_angle(aim.angle, i, count, spread_rad);
+                let spawn_pos = player_pos + Vec2::new(angle.cos(), angle.sin()) * 22.0;
+                commands.spawn((
+                    SectorScoped,
+                    HomingRocket {
+                        faction: Faction::Player,
+                        angle,
+                        speed: config.rocket_speed,
+                        turn_rate: config.rocket_turn_rate,
+                        damage: config.rocket_damage,
+                        remaining_lifetime: config.rocket_lifetime_secs,
+                        impact_radius: config.rocket_impact_radius,
+                    },
+                    Position2D(spawn_pos),
+                    Transform::from_xyz(spawn_pos.x, spawn_pos.y, 9.0)
+                        .with_rotation(Quat::from_rotation_z(angle)),
+                ));
             }
+            abilities.rocket_remaining =
+                config.rocket_cooldown_secs * loadout.rocket_cooldown_mult();
         }
     }
 

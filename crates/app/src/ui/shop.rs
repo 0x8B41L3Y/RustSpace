@@ -10,8 +10,9 @@ use domain::economy::format_credits_short;
 use domain::fleet::{ALL_FLEET_UNIT_KINDS, dismiss_credit_refund, fleet_unit_stats};
 use domain::models::ItemType;
 use domain::progression::{
-    MAX_SHIP_UPGRADE_TIER, ShipUpgradeKind, ship_hull_catalog, ship_upgrade_cost,
-    ship_upgrade_effect_text, ship_upgrade_name,
+    AUTO_ROCKET_CPU_DESCRIPTION, AUTO_ROCKET_CPU_NAME, MAX_SHIP_UPGRADE_TIER, ShipUpgradeKind,
+    auto_rocket_cpu_cost, ship_hull_catalog, ship_upgrade_cost, ship_upgrade_effect_text,
+    ship_upgrade_name,
 };
 use sim::{AmmoStock, PlayerLoadout, PlayerProgression};
 
@@ -318,6 +319,42 @@ pub(super) fn spawn_shop_modal(
                                     UiAction::BuySystemUpgrade(kind),
                                 );
                             }
+
+                            // Permanent one-time Auto-Rocket CPU tech module
+                            let cpu_cost = auto_rocket_cpu_cost();
+                            let cpu_installed = loadout.auto_rocket_cpu_unlocked;
+                            let cpu_affordable = progression.credits >= cpu_cost.credits
+                                && progression.scrap >= cpu_cost.scrap;
+                            let (cpu_title, cpu_btn, cpu_style) = if cpu_installed {
+                                (
+                                    format!("{AUTO_ROCKET_CPU_NAME}   [INSTALLED]"),
+                                    "INSTALLED".to_string(),
+                                    UiButtonStyle::disabled(),
+                                )
+                            } else {
+                                (
+                                    AUTO_ROCKET_CPU_NAME.to_string(),
+                                    format!(
+                                        "BUY ({} C + {} Scrap)",
+                                        format_credits_short(cpu_cost.credits),
+                                        cpu_cost.scrap
+                                    ),
+                                    if cpu_affordable {
+                                        UiButtonStyle::emerald()
+                                    } else {
+                                        UiButtonStyle::disabled()
+                                    },
+                                )
+                            };
+                            spawn_wide_shop_card(
+                                grid,
+                                &cpu_title,
+                                AUTO_ROCKET_CPU_DESCRIPTION,
+                                &cpu_btn,
+                                cpu_style,
+                                cpu_installed,
+                                UiAction::BuyAutoRocketCpu,
+                            );
                         }
                         ShopTab::Reactors => {
                             for core in reactor_core_catalog() {

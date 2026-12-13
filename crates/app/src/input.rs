@@ -21,7 +21,8 @@ use sim::{
     CycleWeaponEmitterMessage, DefenseTurret, FleetOrderCommand, FleetStance, FleetUnit,
     FleetUnitDestroyedMessage, Health, IssueFleetOrderMessage, MiningHub, OutpostFactory,
     PlaceOutpostStructureMessage, PlaceTurretMessage, Player, PlayerInput, PlayerLoadout,
-    Position2D, SellTurretMessage, SetFleetStanceMessage, from_bevy_vec2,
+    Position2D, SellTurretMessage, SetFleetStanceMessage, ToggleAutoRocketCpuMessage,
+    from_bevy_vec2,
 };
 
 use crate::audio::UiSoundEvent;
@@ -215,6 +216,7 @@ pub fn bridge_os_input(
     camera_q: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
     mut player_input: ResMut<PlayerInput>,
     mut cycle_emitter_msgs: MessageWriter<CycleWeaponEmitterMessage>,
+    mut toggle_auto_rocket_msgs: MessageWriter<ToggleAutoRocketCpuMessage>,
     mut toast_msgs: MessageWriter<UiToastMessage>,
     mut sound_msgs: MessageWriter<UiSoundEvent>,
 ) {
@@ -274,6 +276,21 @@ pub fn bridge_os_input(
                 text: "Only Pulse Emitter unlocked (Unlock more in Shop [B])".to_string(),
             });
         }
+    }
+
+    // In-flight Auto-Rocket CPU toggle: R (Pilot mode only, when unlocked)
+    if !blocked_by_ui && keys.just_pressed(KeyCode::KeyR) && loadout.auto_rocket_cpu_unlocked {
+        let next_enabled = !loadout.auto_rocket_cpu_enabled;
+        toggle_auto_rocket_msgs.write(ToggleAutoRocketCpuMessage);
+        toast_msgs.write(UiToastMessage {
+            kind: ToastKind::Info,
+            text: if next_enabled {
+                "Auto-Rocket CPU: ON".to_string()
+            } else {
+                "Auto-Rocket CPU: OFF".to_string()
+            },
+        });
+        sound_msgs.write(UiSoundEvent::Click);
     }
 
     let up = keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp);

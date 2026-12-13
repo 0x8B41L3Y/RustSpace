@@ -244,6 +244,8 @@ pub(super) enum UiAction {
     SellSelectedFactory,
     StartDefenseWaveEarly,
     BuySystemUpgrade(ShipUpgradeKind),
+    BuyAutoRocketCpu,
+    ToggleAutoRocketCpu,
     ToggleEquip(String),
     UpgradeItem(String),
     SetUiScale(f32),

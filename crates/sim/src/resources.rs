@@ -92,6 +92,8 @@ pub struct PlayerLoadout {
     pub active_shield_modulator: ShieldModulatorId,
     #[reflect(ignore)]
     pub unlocked_shield_modulators: Vec<ShieldModulatorId>,
+    pub auto_rocket_cpu_unlocked: bool,
+    pub auto_rocket_cpu_enabled: bool,
     #[reflect(ignore)]
     pub system_upgrades: ShipSystemUpgrades,
     #[reflect(ignore)]
@@ -113,6 +115,8 @@ impl Default for PlayerLoadout {
             unlocked_weapon_emitters: vec![WeaponEmitterId::Pulse],
             active_shield_modulator: ShieldModulatorId::Deflector,
             unlocked_shield_modulators: vec![ShieldModulatorId::Deflector],
+            auto_rocket_cpu_unlocked: false,
+            auto_rocket_cpu_enabled: false,
             system_upgrades: ShipSystemUpgrades::default(),
             inventory: Vec::new(),
             equipped_lasers: Vec::new(),
