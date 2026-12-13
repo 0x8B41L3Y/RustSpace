@@ -23,7 +23,7 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
 - `fleet.rs`: Fleet unit stats, hull command caps, `MAX_SECTOR_FLEET_UNITS`, `MAX_BOID_NEIGHBORS`, boids, formations, sweeps, supply caps.
 - `industry.rs`: Asteroids, Mining Hubs, Factories, placement validation, persistent sector snapshots.
 - `empire.rs`: Empire telemetry, outpost defense ratings, and off-screen raid resolution math.
-- `save.rs` / `settings.rs`: Checksummed `SaveData` + `decode_and_validate_save` (`SAVE_FORMAT_VERSION = 3`); display/audio settings model.
+- `save.rs` / `settings.rs`: Checksummed `SaveData` + `decode_and_validate_save` (`SAVE_FORMAT_VERSION = 3`); display, HUD (`HudSettings`, `MinimapSize`, world/minimap coord helpers), and audio settings model.
 
 ### `crates/sim/src/` & `crates/sim/tests/`
 - `lib.rs`: `SimPlugin` (`SIM_FIXED_HZ = 60.0`), resource/reflection/message setup, `FixedUpdate` + `Update` schedule wiring.
@@ -67,8 +67,8 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
   - `telemetry.rs`: Quantized `HudTelemetryCache` bars, action bar cooldowns/ammo, jump-gate prompt.
   - `bars.rs` / `inspectors.rs`: Mode/stance/defense/outpost bars; Hub/Factory inspectors & raid banner.
 - `ui/actions/`: `mod.rs` (pointer-click observer + nav/fleet/defense), `shop_hangar.rs`, `outpost.rs`, `empire.rs`.
-- `ui/shop.rs` / `hangar.rs` / `empire_modal.rs` / `settings_modal.rs`: Tabbed modal UI builders.
-- `ui/minimap.rs` / `alerts.rs` / `toast.rs` / `dev_bar.rs`: Pooled minimap (`MinimapBlipPool`), alert stack (`HudAlertFeed`), toasts, collapsible dev bar.
+- `ui/shop.rs` / `hangar.rs` / `empire_modal.rs` / `settings_modal/` (`mod.rs`, `display_hud.rs`, `audio_save.rs`): Tabbed modal UI builders.
+- `ui/minimap.rs` / `alerts.rs` / `toast.rs` / `dev_bar.rs`: Resizable pooled minimap (`MinimapBlipPool`, `MinimapPanState`, camera viewport frame, Tactical click-to-pan), alert stack (`HudAlertFeed`), toasts, collapsible dev bar.
 
 ## 3. Schedule & Ordering Pipeline
 

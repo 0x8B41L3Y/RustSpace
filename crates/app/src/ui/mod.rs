@@ -16,6 +16,7 @@ pub(crate) mod toast;
 mod widgets;
 
 pub(crate) use alerts::HudAlertFeed;
+pub(crate) use minimap::MinimapPanState;
 
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
@@ -28,7 +29,7 @@ use domain::industry::{ForgeRecipe, ShipyardRecipe, StructureKind};
 use domain::models::{AmmoPackKind, LaserAmmoType, ShieldModulatorId, WeaponEmitterId};
 use domain::progression::{ShipHullId, ShipUpgradeKind};
 use domain::sector::SectorId;
-use domain::settings::{BloomPreset, FpsLimit};
+use domain::settings::{BloomPreset, FpsLimit, MinimapSize};
 use sim::{DevCommandMessage, FleetStance, FleetUnit, Health};
 
 use crate::AppSet;
@@ -112,6 +113,7 @@ pub(super) fn fleet_roster_used_cmd(roster: &[FleetRosterEntry]) -> u32 {
 pub enum SettingsTab {
     #[default]
     Display,
+    Hud,
     Audio,
     SaveData,
 }
@@ -255,6 +257,13 @@ pub(super) enum UiAction {
     SetScreenShake(bool),
     SetShowFpsOverlay(bool),
     SetShowDamageNumbers(bool),
+    SetMinimapSize(MinimapSize),
+    ShrinkMinimap,
+    GrowMinimap,
+    SetShowShipBars(bool),
+    SetShowFleetStrip(bool),
+    SetShowModePill(bool),
+    SetShowControlsButton(bool),
     SetAudioMasterEnabled(bool),
     SetAudioMasterVolume(f32),
     SetAudioCategory {
@@ -297,6 +306,7 @@ impl Plugin for GameUiPlugin {
             .init_resource::<alerts::HudAlertFeed>()
             .init_resource::<hud::HudAnimationState>()
             .init_resource::<minimap::MinimapBlipPool>()
+            .init_resource::<MinimapPanState>()
             .add_message::<UiToastMessage>()
             .add_observer(actions::handle_ui_button_clicks)
             .add_systems(
@@ -309,10 +319,17 @@ impl Plugin for GameUiPlugin {
             )
             .add_systems(
                 Update,
+                minimap::minimap_click_to_pan_system
+                    .in_set(AppSet::Input)
+                    .before(crate::input::bridge_os_input),
+            )
+            .add_systems(
+                Update,
                 (
                     (
                         modals::handle_ui_hotkeys,
                         modals::sync_sim_pause,
+                        hud::sync_hud_visibility_system,
                         hud::update_control_mode_pill_system,
                         hud::update_hud_telemetry_bars_system,
                         hud::update_hud_action_bar_system,

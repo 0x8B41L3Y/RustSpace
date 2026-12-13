@@ -457,6 +457,7 @@ pub fn defense_turret_destruction_system(
 #[derive(SystemParam)]
 pub struct DefenseDirectorResources<'w> {
     active_sector: ResMut<'w, ActiveSector>,
+    player_input: ResMut<'w, crate::resources::PlayerInput>,
     config: ResMut<'w, WorldConfig>,
     rng: ResMut<'w, SimRng>,
     next_alien_id: ResMut<'w, NextAlienId>,
@@ -560,6 +561,7 @@ pub fn defense_wave_director_system(
         );
 
         let respawn_pos = to_bevy_vec2(BASE_SAFE_ZONE.center());
+        res.player_input.autopilot_target = None;
         if let Ok((mut p_pos, mut dash, mut last_hit, mut shield)) = player_q.single_mut() {
             p_pos.0 = respawn_pos;
             *dash = DashState::default();

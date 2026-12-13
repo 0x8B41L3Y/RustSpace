@@ -15,6 +15,7 @@ use sim::{
 };
 
 use crate::input::{ControlMode, FleetSelection};
+use crate::settings::AppSettings;
 
 use super::super::theme::UiButtonStyle;
 use super::*;
@@ -23,6 +24,7 @@ use super::*;
 pub(in super::super) struct FactoryInspectorRes<'w> {
     time: Res<'w, Time>,
     control_mode: Res<'w, ControlMode>,
+    settings: Res<'w, AppSettings>,
     progression: Res<'w, PlayerProgression>,
     fleet_selection: Res<'w, FleetSelection>,
     empire_cache: Res<'w, EmpireOverviewCache>,
@@ -94,6 +96,10 @@ pub(in super::super) fn update_factory_inspector_and_raid_banner_system(
 
     if let Ok(mut card_node) = nodes_q.p0().single_mut() {
         card_node.display = Display::Flex;
+        let target_bottom = Val::Px(res.settings.hud.minimap_size.inspector_bottom_offset());
+        if card_node.bottom != target_bottom {
+            card_node.bottom = target_bottom;
+        }
     }
     let fstats = factory_stats(factory.kind);
 
@@ -248,6 +254,7 @@ pub(in super::super) fn update_factory_inspector_and_raid_banner_system(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(in super::super) fn update_hub_inspector_system(
     control_mode: Res<ControlMode>,
+    settings: Res<AppSettings>,
     progression: Res<PlayerProgression>,
     fleet_selection: Res<FleetSelection>,
     hubs_q: Query<(&MiningHub, &Health, &Shield)>,
@@ -302,6 +309,10 @@ pub(in super::super) fn update_hub_inspector_system(
     };
 
     card_node.display = Display::Flex;
+    let target_bottom = Val::Px(settings.hud.minimap_size.inspector_bottom_offset());
+    if card_node.bottom != target_bottom {
+        card_node.bottom = target_bottom;
+    }
 
     let bot_cap = hub_bot_cap(hub.tier);
     let active_bots = bots_q

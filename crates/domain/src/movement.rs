@@ -5,6 +5,9 @@ use std::f32::consts::FRAC_PI_2;
 use crate::math::{calculate_angle, clamp, distance, normalize_angle, normalize_vector};
 use crate::models::{Position, Velocity, WorldBounds};
 
+/// Arrival threshold (in world pixels) for flagship minimap autopilot navigation.
+pub const AUTOPILOT_ARRIVAL_RADIUS: f32 = 20.0;
+
 /// Result of a single movement step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MovementResult {
@@ -78,9 +81,10 @@ pub fn calculate_movement(
     }
 
     let angle = calculate_angle(current_pos, target_pos);
+    let step = speed.max(0.0).min(dist);
     let candidate = Position::new(
-        current_pos.x + angle.cos() * speed,
-        current_pos.y + angle.sin() * speed,
+        current_pos.x + angle.cos() * step,
+        current_pos.y + angle.sin() * step,
     );
     let new_pos = bounds.map_or(candidate, |b| clamp_to_world_bounds(candidate, b));
 

@@ -215,6 +215,42 @@ pub fn draw_world_gizmos(
                 Color::srgba(2.4, 1.7, 0.25, 0.45),
             );
         } else {
+            if let Some(wp) = state.player_input.autopilot_target {
+                let in_view = visible.is_none_or(|aabb| aabb.contains(wp));
+                if in_view {
+                    let wp_pulse = 0.5 + 0.5 * (t * 4.5).sin();
+                    let outer_r = 18.0 + 6.0 * wp_pulse;
+                    let ring_color = Color::srgba(0.30, 2.2, 2.9, 0.45 + 0.35 * wp_pulse);
+                    gizmos.circle_2d(Isometry2d::from_translation(wp), outer_r, ring_color);
+                    gizmos.circle_2d(
+                        Isometry2d::from_translation(wp),
+                        8.0,
+                        Color::srgba(0.40, 2.5, 3.2, 0.75),
+                    );
+                    let tick = 5.0;
+                    gizmos.line_2d(
+                        wp + Vec2::new(-outer_r - tick, 0.0),
+                        wp + Vec2::new(-outer_r + 2.0, 0.0),
+                        ring_color,
+                    );
+                    gizmos.line_2d(
+                        wp + Vec2::new(outer_r - 2.0, 0.0),
+                        wp + Vec2::new(outer_r + tick, 0.0),
+                        ring_color,
+                    );
+                    gizmos.line_2d(
+                        wp + Vec2::new(0.0, -outer_r - tick),
+                        wp + Vec2::new(0.0, -outer_r + 2.0),
+                        ring_color,
+                    );
+                    gizmos.line_2d(
+                        wp + Vec2::new(0.0, outer_r - 2.0),
+                        wp + Vec2::new(0.0, outer_r + tick),
+                        ring_color,
+                    );
+                }
+            }
+
             let to_cursor = aim.target_world - pos.0;
             let clamped_dist = to_cursor.length().min(config.shooting_range);
             if clamped_dist > 10.0 {

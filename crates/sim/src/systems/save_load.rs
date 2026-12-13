@@ -403,6 +403,7 @@ pub fn save_load_system(
     );
     loadout.recalculate_stats();
     player_input.selected_ammo = data.selected_ammo;
+    player_input.autopilot_target = None;
 
     // 3. Restore ammo capacities and clamped reserves
     ammo.sync_capacities(&loadout.system_upgrades);

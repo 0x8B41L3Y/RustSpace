@@ -8,7 +8,10 @@ use bevy::text::FontSize;
 use bevy::ui_widgets::Button as UiButton;
 use domain::config::laser_ammo_stats;
 use domain::models::LaserAmmoType;
+use domain::settings::DisplaySettings;
 use sim::WorldConfig;
+
+use crate::settings::AppSettings;
 
 use super::super::theme::{
     CARD_BG, CYAN_BORDER, DIM_BORDER, PANEL_BG, UiButtonStyle, UiTileBaseColors, panel_shadow,
@@ -21,19 +24,23 @@ use super::spawn_panels::{
 };
 use super::*;
 
-pub(in super::super) fn spawn_main_hud(mut commands: Commands, config: Res<WorldConfig>) {
-    spawn_telemetry_panel(&mut commands);
-    spawn_top_banners(&mut commands);
+pub(in super::super) fn spawn_main_hud(
+    mut commands: Commands,
+    config: Res<WorldConfig>,
+    settings: Res<AppSettings>,
+) {
+    spawn_telemetry_panel(&mut commands, &settings.0);
+    spawn_top_banners(&mut commands, &settings.0);
     spawn_build_bars(&mut commands);
     dev_bar::spawn_dev_bar(&mut commands);
-    spawn_fleet_stance_strip(&mut commands);
+    spawn_fleet_stance_strip(&mut commands, &settings.0);
     spawn_bottom_action_bar(&mut commands);
-    minimap::spawn_minimap(&mut commands, &config);
-    spawn_hub_inspector_card(&mut commands);
-    spawn_factory_inspector_card(&mut commands);
+    minimap::spawn_minimap(&mut commands, &config, &settings.0);
+    spawn_hub_inspector_card(&mut commands, &settings.0);
+    spawn_factory_inspector_card(&mut commands, &settings.0);
 }
 
-fn spawn_telemetry_panel(commands: &mut Commands) {
+fn spawn_telemetry_panel(commands: &mut Commands, settings: &DisplaySettings) {
     commands
         .spawn(Node {
             position_type: PositionType::Absolute,
@@ -68,20 +75,37 @@ fn spawn_telemetry_panel(commands: &mut Commands) {
                     },
                     TextColor(Color::srgb(0.35, 0.92, 1.0)),
                 ));
-                spawn_telemetry_bar(
-                    panel,
-                    "HULL",
-                    HudHpBarFill,
-                    HudHpBarText,
-                    Color::srgb(0.22, 0.90, 0.45),
-                );
-                spawn_telemetry_bar(
-                    panel,
-                    "SHLD",
-                    HudShieldBarFill,
-                    HudShieldBarText,
-                    Color::srgb(0.20, 0.85, 1.0),
-                );
+                panel
+                    .spawn((
+                        HudShipBarsGroup,
+                        Node {
+                            width: Val::Percent(100.0),
+                            flex_direction: FlexDirection::Column,
+                            row_gap: Val::Px(6.0),
+                            display: if settings.hud.show_ship_bars {
+                                Display::Flex
+                            } else {
+                                Display::None
+                            },
+                            ..default()
+                        },
+                    ))
+                    .with_children(|bars| {
+                        spawn_telemetry_bar(
+                            bars,
+                            "HULL",
+                            HudHpBarFill,
+                            HudHpBarText,
+                            Color::srgb(0.22, 0.90, 0.45),
+                        );
+                        spawn_telemetry_bar(
+                            bars,
+                            "SHLD",
+                            HudShieldBarFill,
+                            HudShieldBarText,
+                            Color::srgb(0.20, 0.85, 1.0),
+                        );
+                    });
                 spawn_telemetry_bar(
                     panel,
                     "GRID",
@@ -197,15 +221,29 @@ fn spawn_telemetry_panel(commands: &mut Commands) {
                 ));
             });
 
-            spawn_styled_button_with(
-                col,
-                "[? CONTROLS]",
-                UiButtonStyle::primary(),
-                12.0,
-                UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
-                Some(Color::srgb(0.4, 0.95, 1.0)),
-                UiAction::ToggleControls,
-            );
+            col.spawn((
+                ControlsToggleButton,
+                Pickable::IGNORE,
+                Node {
+                    display: if settings.hud.show_controls_button {
+                        Display::Flex
+                    } else {
+                        Display::None
+                    },
+                    ..default()
+                },
+            ))
+            .with_children(|wrap| {
+                spawn_styled_button_with(
+                    wrap,
+                    "[? CONTROLS]",
+                    UiButtonStyle::primary(),
+                    12.0,
+                    UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                    Some(Color::srgb(0.4, 0.95, 1.0)),
+                    UiAction::ToggleControls,
+                );
+            });
 
             col.spawn((
                 ControlsPanel,
@@ -231,7 +269,7 @@ fn spawn_telemetry_panel(commands: &mut Commands) {
         });
 }
 
-fn spawn_top_banners(commands: &mut Commands) {
+fn spawn_top_banners(commands: &mut Commands, settings: &DisplaySettings) {
     let mode_style = UiButtonStyle::primary();
     commands
         .spawn((
@@ -255,6 +293,11 @@ fn spawn_top_banners(commands: &mut Commands) {
                     mode_style,
                     UiTransform::IDENTITY,
                     Node {
+                        display: if settings.hud.show_mode_pill {
+                            Display::Flex
+                        } else {
+                            Display::None
+                        },
                         padding: UiRect::axes(Val::Px(14.0), Val::Px(6.0)),
                         border: UiRect::all(Val::Px(1.5)),
                         border_radius: BorderRadius::all(Val::Px(6.0)),

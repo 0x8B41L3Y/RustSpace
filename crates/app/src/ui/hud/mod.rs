@@ -17,8 +17,8 @@ use domain::models::LaserAmmoType;
 use sim::FleetStance;
 
 pub(super) use bars::{
-    update_control_mode_pill_system, update_defense_hud_system, update_fleet_stance_bar_system,
-    update_outpost_hud_system,
+    sync_hud_visibility_system, update_control_mode_pill_system, update_defense_hud_system,
+    update_fleet_stance_bar_system, update_outpost_hud_system,
 };
 pub(super) use inspectors::{
     update_factory_inspector_and_raid_banner_system, update_hub_inspector_system,
@@ -84,6 +84,9 @@ pub(super) struct JumpGatePromptPill;
 pub(super) struct JumpGatePromptText;
 
 #[derive(Component)]
+pub(super) struct HudShipBarsGroup;
+
+#[derive(Component)]
 pub(super) struct HudHpBarFill;
 
 #[derive(Component)]
@@ -100,6 +103,9 @@ pub(super) struct HudReactorBarFill;
 
 #[derive(Component)]
 pub(super) struct HudReactorBarText;
+
+#[derive(Component)]
+pub(super) struct ControlsToggleButton;
 
 #[derive(Component)]
 pub(super) struct ControlsPanel;
@@ -148,6 +154,9 @@ pub(super) struct ControlModePillButton;
 
 #[derive(Component)]
 pub(super) struct ControlModePillText;
+
+#[derive(Component)]
+pub(super) struct FleetStanceStripRoot;
 
 #[derive(Component)]
 pub(super) struct FleetStanceButton(pub FleetStance);

@@ -316,6 +316,7 @@ pub fn jump_gate_system(
         return;
     };
 
+    res.input.autopilot_target = None;
     let from = res.active_sector.current;
     snapshot_active_sector_outposts(
         from,

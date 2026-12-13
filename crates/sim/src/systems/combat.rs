@@ -499,6 +499,7 @@ pub fn alien_destruction_system(
 #[derive(SystemParam)]
 pub struct PlayerRespawnResources<'w> {
     active_sector: ResMut<'w, ActiveSector>,
+    player_input: ResMut<'w, crate::resources::PlayerInput>,
     config: ResMut<'w, WorldConfig>,
     rng: ResMut<'w, SimRng>,
     next_alien_id: ResMut<'w, NextAlienId>,
@@ -577,6 +578,7 @@ pub fn player_death_and_respawn_system(
         return;
     }
 
+    res.player_input.autopilot_target = None;
     destroyed_messages.write(PlayerDestroyedMessage {
         position: player_pos.0,
     });

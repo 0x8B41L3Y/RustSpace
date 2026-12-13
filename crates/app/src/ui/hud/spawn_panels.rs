@@ -11,6 +11,7 @@ use domain::economy::format_credits_short;
 use domain::industry::{
     ALL_FORGE_RECIPES, ALL_SHIPYARD_RECIPES, FactoryKind, StructureKind, structure_stats,
 };
+use domain::settings::DisplaySettings;
 
 use super::super::UiAction;
 use super::super::theme::{EMERALD_BORDER, PANEL_BG, UiButtonStyle, panel_shadow};
@@ -187,14 +188,14 @@ pub(super) fn spawn_build_bars(commands: &mut Commands) {
         });
 }
 
-pub(super) fn spawn_hub_inspector_card(commands: &mut Commands) {
+pub(super) fn spawn_hub_inspector_card(commands: &mut Commands, settings: &DisplaySettings) {
     commands
         .spawn((
             HubInspectorCard,
             Node {
                 position_type: PositionType::Absolute,
                 right: Val::Px(12.0),
-                bottom: Val::Px(122.0),
+                bottom: Val::Px(settings.hud.minimap_size.inspector_bottom_offset()),
                 width: Val::Px(264.0),
                 padding: UiRect::all(Val::Px(10.0)),
                 flex_direction: FlexDirection::Column,
@@ -359,14 +360,14 @@ pub(super) fn spawn_hub_inspector_card(commands: &mut Commands) {
         });
 }
 
-pub(super) fn spawn_factory_inspector_card(commands: &mut Commands) {
+pub(super) fn spawn_factory_inspector_card(commands: &mut Commands, settings: &DisplaySettings) {
     commands
         .spawn((
             FactoryInspectorCard,
             Node {
                 position_type: PositionType::Absolute,
                 right: Val::Px(12.0),
-                bottom: Val::Px(122.0),
+                bottom: Val::Px(settings.hud.minimap_size.inspector_bottom_offset()),
                 width: Val::Px(286.0),
                 padding: UiRect::all(Val::Px(10.0)),
                 flex_direction: FlexDirection::Column,

@@ -6,6 +6,13 @@
   "screen_shake": true,
   "show_fps_overlay": false,
   "show_damage_numbers": true,
+  "hud": {
+    "minimap_size": "Large",
+    "show_ship_bars": true,
+    "show_fleet_strip": false,
+    "show_mode_pill": false,
+    "show_controls_button": false
+  },
   "audio": {
     "master_enabled": false,
     "master_volume": 0.75,

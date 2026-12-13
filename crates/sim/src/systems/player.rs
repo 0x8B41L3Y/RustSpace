@@ -2,9 +2,10 @@
 
 use bevy::prelude::*;
 use domain::combat::is_destroyed;
-use domain::math::calculate_angle;
+use domain::math::{calculate_angle, distance};
 use domain::movement::{
-    calculate_dash_endpoint, calculate_keyboard_movement, can_use_dash, is_facing_left,
+    AUTOPILOT_ARRIVAL_RADIUS, calculate_dash_endpoint, calculate_keyboard_movement,
+    calculate_movement, can_use_dash, clamp_to_world_bounds, is_facing_left,
 };
 use domain::repair::{apply_repair, calculate_repair_tick, should_start_repair};
 
@@ -38,11 +39,13 @@ pub fn player_movement_and_dash_system(
         };
         pos.0 = dash.start.lerp(dash.end, progress);
         input.dash_pressed = false;
+        input.autopilot_target = None;
         return;
     }
 
     if input.dash_pressed {
         input.dash_pressed = false;
+        input.autopilot_target = None;
         let now_ms = (now_secs * 1000.0) as f32;
         let last_ms = (dash.last_dash_time * 1000.0) as f32;
         let cooldown_ms = config.dash_cooldown_secs * 1000.0 * loadout.dash_cooldown_mult();
@@ -83,16 +86,43 @@ pub fn player_movement_and_dash_system(
         * loadout.speed_mult()
         * loadout.stats.total_speed_multiplier
         * (dt * 60.0);
-    let move_res = calculate_keyboard_movement(
-        from_bevy_vec2(pos.0),
-        input.move_axis.y > 0.0,
-        input.move_axis.y < 0.0,
-        input.move_axis.x < 0.0,
-        input.move_axis.x > 0.0,
-        step_speed,
-        Some(config.world_bounds()),
-    );
-    pos.0 = to_bevy_vec2(move_res.new_pos);
+    let bounds = config.world_bounds();
+
+    if input.move_axis.length_squared() > 1e-4 {
+        // Manual directional flight always overrides active autopilot immediately.
+        input.autopilot_target = None;
+        let move_res = calculate_keyboard_movement(
+            from_bevy_vec2(pos.0),
+            input.move_axis.y > 0.0,
+            input.move_axis.y < 0.0,
+            input.move_axis.x < 0.0,
+            input.move_axis.x > 0.0,
+            step_speed,
+            Some(bounds),
+        );
+        pos.0 = to_bevy_vec2(move_res.new_pos);
+    } else if !input.autopilot_suspended
+        && let Some(raw_target) = input.autopilot_target
+    {
+        let clamped_target = clamp_to_world_bounds(from_bevy_vec2(raw_target), bounds);
+        let move_res = calculate_movement(
+            from_bevy_vec2(pos.0),
+            clamped_target,
+            step_speed,
+            AUTOPILOT_ARRIVAL_RADIUS,
+            Some(bounds),
+        );
+        if !move_res.did_move {
+            input.autopilot_target = None;
+        } else {
+            pos.0 = to_bevy_vec2(move_res.new_pos);
+            if distance(move_res.new_pos, clamped_target) <= AUTOPILOT_ARRIVAL_RADIUS {
+                input.autopilot_target = None;
+            } else {
+                input.autopilot_target = Some(to_bevy_vec2(clamped_target));
+            }
+        }
+    }
 }
 
 /// Computes 360° aim angle and hemisphere-flip state from player position to cursor world pos.

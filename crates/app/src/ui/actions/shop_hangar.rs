@@ -483,6 +483,55 @@ pub(super) fn handle_settings_and_save(
             res.ui_state.modal_dirty = true;
             (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
+        UiAction::SetMinimapSize(size) => {
+            if res.settings.hud.minimap_size == *size {
+                return None;
+            }
+            res.settings.hud.minimap_size = *size;
+            res.ui_state.modal_dirty = true;
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::ShrinkMinimap => {
+            let next = res.settings.hud.minimap_size.smaller();
+            if next == res.settings.hud.minimap_size {
+                return None;
+            }
+            res.settings.hud.minimap_size = next;
+            res.ui_state.modal_dirty = true;
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::GrowMinimap => {
+            let next = res.settings.hud.minimap_size.larger();
+            if next == res.settings.hud.minimap_size {
+                return None;
+            }
+            res.settings.hud.minimap_size = next;
+            res.ui_state.modal_dirty = true;
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::SetShowShipBars(enabled) => {
+            res.settings.hud.show_ship_bars = *enabled;
+            res.ui_state.modal_dirty = true;
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::SetShowFleetStrip(enabled) => {
+            res.settings.hud.show_fleet_strip = *enabled;
+            res.ui_state.modal_dirty = true;
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::SetShowModePill(enabled) => {
+            res.settings.hud.show_mode_pill = *enabled;
+            res.ui_state.modal_dirty = true;
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::SetShowControlsButton(enabled) => {
+            res.settings.hud.show_controls_button = *enabled;
+            if !*enabled {
+                res.ui_state.show_controls = false;
+            }
+            res.ui_state.modal_dirty = true;
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
         UiAction::SetAudioMasterEnabled(enabled) => {
             res.settings.audio.master_enabled = *enabled;
             res.ui_state.modal_dirty = true;

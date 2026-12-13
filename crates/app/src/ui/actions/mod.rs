@@ -245,6 +245,13 @@ pub(super) fn handle_ui_button_clicks(
         | UiAction::SetScreenShake(_)
         | UiAction::SetShowFpsOverlay(_)
         | UiAction::SetShowDamageNumbers(_)
+        | UiAction::SetMinimapSize(_)
+        | UiAction::ShrinkMinimap
+        | UiAction::GrowMinimap
+        | UiAction::SetShowShipBars(_)
+        | UiAction::SetShowFleetStrip(_)
+        | UiAction::SetShowModePill(_)
+        | UiAction::SetShowControlsButton(_)
         | UiAction::SetAudioMasterEnabled(_)
         | UiAction::SetAudioMasterVolume(_)
         | UiAction::SetAudioCategory { .. }

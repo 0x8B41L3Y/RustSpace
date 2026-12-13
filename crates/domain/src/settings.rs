@@ -1,6 +1,8 @@
-//! Pure display, scaling, and performance settings model (zero Bevy dependencies).
+//! Pure display, HUD, minimap, scaling, and performance settings model (zero Bevy dependencies).
 
 use serde::{Deserialize, Serialize};
+
+use crate::models::{Rect, Vec2D, WorldBounds};
 
 pub const UI_SCALE_MIN: f32 = 0.80;
 pub const UI_SCALE_MAX: f32 = 1.50;
@@ -135,11 +137,225 @@ impl AudioSettings {
     }
 }
 
+/// Minimap dimensions preset (strict 2:1 sector aspect ratio).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MinimapSize {
+    Small,
+    #[default]
+    Normal,
+    Large,
+    Xl,
+}
+
+pub const ALL_MINIMAP_SIZES: [MinimapSize; 4] = [
+    MinimapSize::Small,
+    MinimapSize::Normal,
+    MinimapSize::Large,
+    MinimapSize::Xl,
+];
+
+impl MinimapSize {
+    /// Returns `(width_px, height_px)` in logical UI pixels (2:1 aspect ratio).
+    #[must_use]
+    pub const fn dimensions(self) -> (f32, f32) {
+        match self {
+            Self::Small => (160.0, 80.0),
+            Self::Normal => (220.0, 110.0),
+            Self::Large => (300.0, 150.0),
+            Self::Xl => (380.0, 190.0),
+        }
+    }
+
+    #[must_use]
+    pub const fn width(self) -> f32 {
+        self.dimensions().0
+    }
+
+    #[must_use]
+    pub const fn height(self) -> f32 {
+        self.dimensions().1
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Small => "Small",
+            Self::Normal => "Normal",
+            Self::Large => "Large",
+            Self::Xl => "XL",
+        }
+    }
+
+    /// Steps one size smaller, clamping at [`MinimapSize::Small`].
+    #[must_use]
+    pub const fn smaller(self) -> Self {
+        match self {
+            Self::Small | Self::Normal => Self::Small,
+            Self::Large => Self::Normal,
+            Self::Xl => Self::Large,
+        }
+    }
+
+    /// Steps one size larger, clamping at [`MinimapSize::Xl`].
+    #[must_use]
+    pub const fn larger(self) -> Self {
+        match self {
+            Self::Small => Self::Normal,
+            Self::Normal => Self::Large,
+            Self::Large | Self::Xl => Self::Xl,
+        }
+    }
+
+    #[must_use]
+    pub const fn can_shrink(self) -> bool {
+        !matches!(self, Self::Small)
+    }
+
+    #[must_use]
+    pub const fn can_grow(self) -> bool {
+        !matches!(self, Self::Xl)
+    }
+
+    /// Slight blip size scale factor so blips remain legible on Large/XL without looking oversized.
+    #[must_use]
+    pub const fn blip_scale(self) -> f32 {
+        match self {
+            Self::Small => 0.90,
+            Self::Normal => 1.0,
+            Self::Large => 1.15,
+            Self::Xl => 1.30,
+        }
+    }
+
+    /// Bottom offset (in logical UI pixels) for inspector cards stacked directly above the minimap.
+    #[must_use]
+    pub const fn inspector_bottom_offset(self) -> f32 {
+        12.0 + self.height() + 12.0
+    }
+}
+
+/// HUD layout and optional panel visibility preferences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HudSettings {
+    pub minimap_size: MinimapSize,
+    #[serde(default = "default_true")]
+    pub show_ship_bars: bool,
+    #[serde(default = "default_true")]
+    pub show_fleet_strip: bool,
+    #[serde(default = "default_true")]
+    pub show_mode_pill: bool,
+    #[serde(default = "default_true")]
+    pub show_controls_button: bool,
+}
+
+impl Default for HudSettings {
+    fn default() -> Self {
+        Self {
+            minimap_size: MinimapSize::Normal,
+            show_ship_bars: true,
+            show_fleet_strip: true,
+            show_mode_pill: true,
+            show_controls_button: true,
+        }
+    }
+}
+
+/// Maps a world position into minimap-local `(left_px, bottom_px)` coordinates, clamped to `[0..map_w, 0..map_h]`.
+#[must_use]
+pub fn world_to_minimap(
+    world_pos: Vec2D,
+    bounds: WorldBounds,
+    map_w: f32,
+    map_h: f32,
+) -> (f32, f32) {
+    let world_w = (bounds.max_x - bounds.min_x).max(1.0);
+    let world_h = (bounds.max_y - bounds.min_y).max(1.0);
+    let nx = ((world_pos.x - bounds.min_x) / world_w).clamp(0.0, 1.0);
+    let ny = ((world_pos.y - bounds.min_y) / world_h).clamp(0.0, 1.0);
+    (nx * map_w.max(0.0), ny * map_h.max(0.0))
+}
+
+/// Maps a world position to centered `(left_px, bottom_px)` coordinates for a minimap blip of `blip_size`,
+/// clamped so the blip never clips outside the minimap bounds.
+#[must_use]
+pub fn world_to_minimap_blip(
+    world_pos: Vec2D,
+    bounds: WorldBounds,
+    map_w: f32,
+    map_h: f32,
+    blip_size: f32,
+) -> (f32, f32) {
+    let (x, y) = world_to_minimap(world_pos, bounds, map_w, map_h);
+    let max_left = (map_w - blip_size).max(0.0);
+    let max_bottom = (map_h - blip_size).max(0.0);
+    (
+        (x - blip_size * 0.5).clamp(0.0, max_left),
+        (y - blip_size * 0.5).clamp(0.0, max_bottom),
+    )
+}
+
+/// Maps a world-space [`Rect`] (bottom-left origin, `+Y` up) into minimap-local `(left, bottom, width, height)`,
+/// clipped cleanly to `[0..map_w, 0..map_h]`.
+#[must_use]
+pub fn world_rect_to_minimap(
+    rect: Rect,
+    bounds: WorldBounds,
+    map_w: f32,
+    map_h: f32,
+) -> (f32, f32, f32, f32) {
+    let (x0, y0) = world_to_minimap(Vec2D::new(rect.x, rect.y), bounds, map_w, map_h);
+    let (x1, y1) = world_to_minimap(
+        Vec2D::new(rect.x + rect.width, rect.y + rect.height),
+        bounds,
+        map_w,
+        map_h,
+    );
+    let left = x0.min(x1);
+    let bottom = y0.min(y1);
+    let width = (x1 - x0).abs();
+    let height = (y1 - y0).abs();
+    (left, bottom, width, height)
+}
+
+/// Maps a minimap-local `(left_px, bottom_px)` coordinate (bottom-left origin) back to a world [`Vec2D`]
+/// clamped to `bounds`.
+#[must_use]
+pub fn minimap_to_world(
+    local_left: f32,
+    local_bottom: f32,
+    map_w: f32,
+    map_h: f32,
+    bounds: WorldBounds,
+) -> Vec2D {
+    let safe_w = map_w.max(1.0);
+    let safe_h = map_h.max(1.0);
+    let nx = (local_left / safe_w).clamp(0.0, 1.0);
+    let ny = (local_bottom / safe_h).clamp(0.0, 1.0);
+    Vec2D::new(
+        bounds.min_x + nx * (bounds.max_x - bounds.min_x),
+        bounds.min_y + ny * (bounds.max_y - bounds.min_y),
+    )
+}
+
+/// Maps a UI-local `(x_from_left, y_from_top)` coordinate inside the minimap back to a world [`Vec2D`]
+/// clamped to `bounds` (`y_from_top = 0` maps to `bounds.max_y`, `y_from_top = map_h` maps to `bounds.min_y`).
+#[must_use]
+pub fn minimap_top_left_to_world(
+    local_x: f32,
+    local_y_from_top: f32,
+    map_w: f32,
+    map_h: f32,
+    bounds: WorldBounds,
+) -> Vec2D {
+    minimap_to_world(local_x, map_h - local_y_from_top, map_w, map_h, bounds)
+}
+
 const fn default_true() -> bool {
     true
 }
 
-/// Safe, non-destructive display, scaling, performance, and audio preferences.
+/// Safe, non-destructive display, HUD, scaling, performance, and audio preferences.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DisplaySettings {
@@ -151,6 +367,7 @@ pub struct DisplaySettings {
     pub show_fps_overlay: bool,
     #[serde(default = "default_true")]
     pub show_damage_numbers: bool,
+    pub hud: HudSettings,
     pub audio: AudioSettings,
 }
 
@@ -164,6 +381,7 @@ impl Default for DisplaySettings {
             screen_shake: true,
             show_fps_overlay: false,
             show_damage_numbers: true,
+            hud: HudSettings::default(),
             audio: AudioSettings::default(),
         }
     }
@@ -192,6 +410,7 @@ impl DisplaySettings {
             screen_shake: self.screen_shake,
             show_fps_overlay: self.show_fps_overlay,
             show_damage_numbers: self.show_damage_numbers,
+            hud: self.hud,
             audio: self.audio.sanitized(),
         }
     }
@@ -211,6 +430,12 @@ mod tests {
         assert!(d.screen_shake);
         assert!(!d.show_fps_overlay);
         assert!(d.show_damage_numbers);
+        assert_eq!(d.hud, HudSettings::default());
+        assert_eq!(d.hud.minimap_size, MinimapSize::Normal);
+        assert!(d.hud.show_ship_bars);
+        assert!(d.hud.show_fleet_strip);
+        assert!(d.hud.show_mode_pill);
+        assert!(d.hud.show_controls_button);
         assert!(d.audio.master_enabled);
         assert_eq!(d.audio.master_volume, MASTER_VOLUME_DEFAULT);
         assert!(d.audio.weapons_sfx);
@@ -294,6 +519,13 @@ mod tests {
             screen_shake: false,
             show_fps_overlay: true,
             show_damage_numbers: false,
+            hud: HudSettings {
+                minimap_size: MinimapSize::Xl,
+                show_ship_bars: false,
+                show_fleet_strip: false,
+                show_mode_pill: false,
+                show_controls_button: false,
+            },
             audio: AudioSettings {
                 master_enabled: true,
                 master_volume: 0.75,
@@ -323,6 +555,7 @@ mod tests {
         assert!(sanitized.screen_shake);
         assert!(sanitized.show_fps_overlay);
         assert!(sanitized.show_damage_numbers);
+        assert_eq!(sanitized.hud, HudSettings::default());
         assert_eq!(sanitized.audio, AudioSettings::default());
 
         // Partial `audio` JSON fills missing category toggles with `true` and clamps volume.
@@ -380,5 +613,125 @@ mod tests {
         }
         .sanitized();
         assert!((snapped_up.ui_scale - 1.30).abs() < 1e-5);
+    }
+
+    #[test]
+    fn minimap_size_presets_stepping_and_dimensions() {
+        assert_eq!(MinimapSize::Small.dimensions(), (160.0, 80.0));
+        assert_eq!(MinimapSize::Normal.dimensions(), (220.0, 110.0));
+        assert_eq!(MinimapSize::Large.dimensions(), (300.0, 150.0));
+        assert_eq!(MinimapSize::Xl.dimensions(), (380.0, 190.0));
+
+        for size in ALL_MINIMAP_SIZES {
+            let (w, h) = size.dimensions();
+            assert!((w / h - 2.0).abs() < 1e-5, "2:1 aspect ratio for {size:?}");
+            assert_eq!(size.inspector_bottom_offset(), 24.0 + h);
+        }
+
+        // Stepping clamps cleanly at Small and XL
+        assert!(!MinimapSize::Small.can_shrink());
+        assert!(MinimapSize::Small.can_grow());
+        assert_eq!(MinimapSize::Small.smaller(), MinimapSize::Small);
+        assert_eq!(MinimapSize::Small.larger(), MinimapSize::Normal);
+        assert_eq!(MinimapSize::Normal.smaller(), MinimapSize::Small);
+        assert_eq!(MinimapSize::Normal.larger(), MinimapSize::Large);
+        assert_eq!(MinimapSize::Large.smaller(), MinimapSize::Normal);
+        assert_eq!(MinimapSize::Large.larger(), MinimapSize::Xl);
+        assert_eq!(MinimapSize::Xl.smaller(), MinimapSize::Large);
+        assert_eq!(MinimapSize::Xl.larger(), MinimapSize::Xl);
+        assert!(MinimapSize::Xl.can_shrink());
+        assert!(!MinimapSize::Xl.can_grow());
+    }
+
+    #[test]
+    fn minimap_coordinate_mapping_round_trips_across_sizes_and_bounds() {
+        let bounds_list = [
+            WorldBounds::new(0.0, 5000.0, 0.0, 2500.0),
+            WorldBounds::new(0.0, 3200.0, 0.0, 2000.0),
+            WorldBounds::new(-1000.0, 3000.0, -500.0, 1500.0),
+        ];
+
+        for bounds in bounds_list {
+            let samples = [
+                Vec2D::new(bounds.min_x, bounds.min_y),
+                Vec2D::new(bounds.max_x, bounds.max_y),
+                Vec2D::new(
+                    (bounds.min_x + bounds.max_x) * 0.5,
+                    (bounds.min_y + bounds.max_y) * 0.5,
+                ),
+                Vec2D::new(
+                    bounds.min_x + (bounds.max_x - bounds.min_x) * 0.25,
+                    bounds.min_y + (bounds.max_y - bounds.min_y) * 0.75,
+                ),
+            ];
+
+            for size in ALL_MINIMAP_SIZES {
+                let (w, h) = size.dimensions();
+                for pt in samples {
+                    let (mx, my) = world_to_minimap(pt, bounds, w, h);
+                    let back = minimap_to_world(mx, my, w, h, bounds);
+                    assert!((back.x - pt.x).abs() < 1e-2);
+                    assert!((back.y - pt.y).abs() < 1e-2);
+
+                    let top_y = h - my;
+                    let back_tl = minimap_top_left_to_world(mx, top_y, w, h, bounds);
+                    assert!((back_tl.x - pt.x).abs() < 1e-2);
+                    assert!((back_tl.y - pt.y).abs() < 1e-2);
+                }
+
+                // Out-of-bounds clicks clamp strictly inside world bounds
+                let clamped_min = minimap_top_left_to_world(-50.0, h + 40.0, w, h, bounds);
+                assert_eq!(clamped_min, Vec2D::new(bounds.min_x, bounds.min_y));
+                let clamped_max = minimap_top_left_to_world(w + 50.0, -40.0, w, h, bounds);
+                assert_eq!(clamped_max, Vec2D::new(bounds.max_x, bounds.max_y));
+
+                // Blips stay inside minimap borders
+                let (bx, by) = world_to_minimap_blip(
+                    Vec2D::new(bounds.max_x, bounds.max_y),
+                    bounds,
+                    w,
+                    h,
+                    8.0,
+                );
+                assert!(bx <= w - 8.0 && bx >= 0.0);
+                assert!(by <= h - 8.0 && by >= 0.0);
+            }
+        }
+
+        // Rect mapping clips partially off-sector viewport boxes cleanly
+        let bounds = WorldBounds::new(0.0, 5000.0, 0.0, 2500.0);
+        let (l, b, rw, rh) = world_rect_to_minimap(
+            Rect::new(-500.0, 2000.0, 1500.0, 1000.0),
+            bounds,
+            220.0,
+            110.0,
+        );
+        assert!((l - 0.0).abs() < 1e-3);
+        assert!((b - 88.0).abs() < 1e-3);
+        assert!((rw - 44.0).abs() < 1e-3);
+        assert!((rh - 22.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn partial_hud_json_falls_back_to_defaults_and_reset_restores_defaults() {
+        let partial_hud = r#"{"hud": {"minimap_size": "Large", "show_fleet_strip": false}}"#;
+        let parsed = serde_json::from_str::<DisplaySettings>(partial_hud)
+            .expect("parse partial hud json")
+            .sanitized();
+        assert_eq!(parsed.hud.minimap_size, MinimapSize::Large);
+        assert!(parsed.hud.show_ship_bars);
+        assert!(!parsed.hud.show_fleet_strip);
+        assert!(parsed.hud.show_mode_pill);
+        assert!(parsed.hud.show_controls_button);
+
+        // Reset defaults restores Normal minimap and all HUD toggles
+        let reset = DisplaySettings::default();
+        assert_eq!(reset.hud.minimap_size, MinimapSize::Normal);
+        assert!(reset.hud.show_ship_bars);
+        assert!(reset.hud.show_fleet_strip);
+        assert!(reset.hud.show_mode_pill);
+        assert!(reset.hud.show_controls_button);
+        assert!(!reset.show_fps_overlay);
+        assert!(reset.show_damage_numbers);
     }
 }

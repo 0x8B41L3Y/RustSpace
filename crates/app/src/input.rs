@@ -28,7 +28,7 @@ use sim::{
 use crate::audio::UiSoundEvent;
 use crate::camera::LiveCameraState;
 use crate::ui::toast::{ToastKind, UiToastMessage};
-use crate::ui::{ActiveModal, UiState, ui_blocks_world_input};
+use crate::ui::{ActiveModal, MinimapPanState, UiState, ui_blocks_world_input};
 use crate::vfx::ExpandingRingVfx;
 
 const DRAG_SELECT_THRESHOLD_PX: f32 = 8.0;
@@ -210,6 +210,7 @@ pub fn bridge_os_input(
     mouse_buttons: Res<ButtonInput<MouseButton>>,
     control_mode: Res<ControlMode>,
     ui_state: Res<UiState>,
+    minimap_pan: Res<MinimapPanState>,
     loadout: Res<PlayerLoadout>,
     ui_hovered: Query<(&Hovered, Has<Pressed>), With<UiButton>>,
     window_q: Query<&Window, With<PrimaryWindow>>,
@@ -252,10 +253,12 @@ pub fn bridge_os_input(
         player_input.dash_pressed = false;
         player_input.emp_pressed = false;
         player_input.jump_gate_pressed = false;
+        player_input.autopilot_suspended = true;
         return;
     }
 
-    let blocked_by_ui = ui_blocks_world_input(&ui_state, &ui_hovered);
+    player_input.autopilot_suspended = false;
+    let blocked_by_ui = ui_blocks_world_input(&ui_state, &ui_hovered) || minimap_pan.active;
 
     // In-flight Weapon Emitter hot-swap: Q (Pilot mode only; Q in Tactical assigns Sector Sweep)
     if !blocked_by_ui && keys.just_pressed(KeyCode::KeyQ) {
@@ -439,6 +442,7 @@ pub fn tactical_rts_input_system(
     control_mode: Res<ControlMode>,
     active_sector: Res<ActiveSector>,
     ui_state: Res<UiState>,
+    minimap_pan: Res<MinimapPanState>,
     player_input: Res<PlayerInput>,
     mut selection: ResMut<FleetSelection>,
     mut live_cam: ResMut<LiveCameraState>,
@@ -497,7 +501,7 @@ pub fn tactical_rts_input_system(
         selection.selected_factory_id = None;
     }
 
-    let blocked_by_ui = ui_blocks_world_input(&ui_state, &queries.ui_hovered);
+    let blocked_by_ui = ui_blocks_world_input(&ui_state, &queries.ui_hovered) || minimap_pan.active;
     let world_pos = player_input.aim_world_pos;
 
     // Pilot Mode: 1-tap Fleet Stance Hotkeys (Z = Escort, X = Engage, V = Hold)

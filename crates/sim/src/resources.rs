@@ -56,6 +56,10 @@ pub struct PlayerInput {
     pub launch_rockets_pressed: bool,
     pub emp_pressed: bool,
     pub jump_gate_pressed: bool,
+    /// Optional world-space autopilot destination set by clicking the minimap in Pilot mode.
+    pub autopilot_target: Option<Vec2>,
+    /// Suspends autopilot movement without clearing the waypoint (e.g., while in Tactical Command mode).
+    pub autopilot_suspended: bool,
     #[reflect(ignore)]
     pub selected_ammo: LaserAmmoType,
 }
@@ -70,6 +74,8 @@ impl Default for PlayerInput {
             launch_rockets_pressed: false,
             emp_pressed: false,
             jump_gate_pressed: false,
+            autopilot_target: None,
+            autopilot_suspended: false,
             selected_ammo: LaserAmmoType::Plasma,
         }
     }

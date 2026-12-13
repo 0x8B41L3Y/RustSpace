@@ -32,6 +32,7 @@ use super::{
 
 pub(super) fn handle_ui_hotkeys(
     keys: Res<ButtonInput<KeyCode>>,
+    settings: Res<AppSettings>,
     mut ui_state: ResMut<UiState>,
     mut save_state: ResMut<SaveRuntimeState>,
     mut controls_q: Query<&mut Node, (With<hud::ControlsPanel>, Without<dev_bar::DevBarPanel>)>,
@@ -86,7 +87,7 @@ pub(super) fn handle_ui_hotkeys(
     }
 
     if let Ok(mut node) = controls_q.single_mut() {
-        let next = if ui_state.show_controls {
+        let next = if ui_state.show_controls && settings.hud.show_controls_button {
             Display::Flex
         } else {
             Display::None

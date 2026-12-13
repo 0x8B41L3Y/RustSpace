@@ -8,12 +8,15 @@ use domain::defense::turret_stats;
 use domain::fleet::FleetAssignment;
 use domain::industry::{StructureKind, sector_supports_outposts, structure_stats};
 use domain::sector::SectorId;
+use domain::settings::DisplaySettings;
 use sim::{
-    ActiveSector, Alien, DefensePhase, DefenseWaveState, FleetCommandState, FleetStance, FleetUnit,
-    Health, PlayerProgression, SectorRegistry, WarpCore,
+    ActiveSector, Alien, AsteroidNode, DefensePhase, DefenseWaveState, FleetCommandState,
+    FleetStance, FleetUnit, Health, MiningHub, OutpostFactory, Player, PlayerProgression,
+    Position2D, SectorRegistry, WarpCore,
 };
 
 use crate::input::{ControlMode, FleetSelection};
+use crate::settings::AppSettings;
 
 use super::super::theme::{
     CYAN_BORDER, EMERALD_BORDER, PANEL_BG, UiButtonStyle, active_glow_shadow, panel_shadow,
@@ -22,13 +25,19 @@ use super::super::{UiAction, UiState};
 use super::spawn_panels::spawn_marked_hud_btn;
 use super::*;
 
-pub(super) fn spawn_fleet_stance_strip(commands: &mut Commands) {
+pub(super) fn spawn_fleet_stance_strip(commands: &mut Commands, settings: &DisplaySettings) {
     commands
         .spawn((
+            FleetStanceStripRoot,
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(12.0),
                 bottom: Val::Px(12.0),
+                display: if settings.hud.show_fleet_strip {
+                    Display::Flex
+                } else {
+                    Display::None
+                },
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(4.0),
                 padding: UiRect::all(Val::Px(6.0)),
@@ -88,6 +97,55 @@ pub(super) fn spawn_fleet_stance_strip(commands: &mut Commands) {
                     );
                 });
         });
+}
+
+/// Syncs optional HUD panel visibility whenever `AppSettings` changes.
+#[allow(clippy::type_complexity)]
+pub(in super::super) fn sync_hud_visibility_system(
+    settings: Res<AppSettings>,
+    mut ui_state: ResMut<UiState>,
+    mut nodes_q: ParamSet<(
+        Query<&mut Node, With<HudShipBarsGroup>>,
+        Query<&mut Node, With<FleetStanceStripRoot>>,
+        Query<&mut Node, With<ControlModePillButton>>,
+        Query<&mut Node, With<ControlsToggleButton>>,
+        Query<&mut Node, With<ControlsPanel>>,
+    )>,
+) {
+    if !settings.is_changed() {
+        return;
+    }
+
+    let hud = &settings.hud;
+    let set_disp = |node: &mut Node, visible: bool| {
+        let next = if visible {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != next {
+            node.display = next;
+        }
+    };
+
+    if let Ok(mut n) = nodes_q.p0().single_mut() {
+        set_disp(&mut n, hud.show_ship_bars);
+    }
+    if let Ok(mut n) = nodes_q.p1().single_mut() {
+        set_disp(&mut n, hud.show_fleet_strip);
+    }
+    if let Ok(mut n) = nodes_q.p2().single_mut() {
+        set_disp(&mut n, hud.show_mode_pill);
+    }
+    if let Ok(mut n) = nodes_q.p3().single_mut() {
+        set_disp(&mut n, hud.show_controls_button);
+    }
+    if !hud.show_controls_button {
+        ui_state.show_controls = false;
+        if let Ok(mut n) = nodes_q.p4().single_mut() {
+            set_disp(&mut n, false);
+        }
+    }
 }
 
 /// Syncs the top-center clickable Control Mode pill whenever `ControlMode` changes.
@@ -343,36 +401,102 @@ pub(in super::super) fn update_defense_hud_system(
     }
 }
 
-/// Shows/hides the open-sector `[OUTPOST BUILD]` toggle and Mining Hub / Turret Build Bar.
+const OUTPOST_BUILD_PROXIMITY_SQ: f32 = 600.0 * 600.0;
+
+/// Shows/hides the open-sector `[OUTPOST BUILD]` toggle and Mining Hub / Turret Build Bar
+/// using smart contextual visibility (Tactical Command, within 600px of an allied outpost or
+/// asteroid resource node, or while the build bar / placement is active).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(in super::super) fn update_outpost_hud_system(
     active_sector: Res<ActiveSector>,
     control_mode: Res<ControlMode>,
-    ui_state: Res<UiState>,
+    mut ui_state: ResMut<UiState>,
     progression: Res<PlayerProgression>,
     fleet_selection: Res<FleetSelection>,
+    player_q: Query<&Position2D, With<Player>>,
+    hubs_q: Query<(&Position2D, &Health), (With<MiningHub>, Without<Player>)>,
+    factories_q: Query<
+        (&Position2D, &Health),
+        (With<OutpostFactory>, Without<Player>, Without<MiningHub>),
+    >,
+    asteroids_q: Query<
+        &Position2D,
+        (
+            With<AsteroidNode>,
+            Without<Player>,
+            Without<MiningHub>,
+            Without<OutpostFactory>,
+        ),
+    >,
     mut toggle_q: Query<&mut Node, (With<OutpostBuildToggleWrap>, Without<OutpostBuildBar>)>,
     mut bar_q: Query<&mut Node, (With<OutpostBuildBar>, Without<OutpostBuildToggleWrap>)>,
     mut btns_q: Query<(&OutpostStructureButton, &mut UiButtonStyle, &mut BoxShadow)>,
 ) {
     let supports_outposts = sector_supports_outposts(active_sector.current);
-
-    if let Ok(mut toggle_node) = toggle_q.single_mut() {
-        toggle_node.display = if supports_outposts {
-            Display::Flex
-        } else {
-            Display::None
-        };
+    if !supports_outposts {
+        if ui_state.show_outpost_bar {
+            ui_state.show_outpost_bar = false;
+        }
+        if let Ok(mut toggle_node) = toggle_q.single_mut()
+            && toggle_node.display != Display::None
+        {
+            toggle_node.display = Display::None;
+        }
+        if let Ok(mut bar_node) = bar_q.single_mut()
+            && bar_node.display != Display::None
+        {
+            bar_node.display = Display::None;
+        }
+        return;
     }
 
-    let show_bar = supports_outposts
-        && (*control_mode == ControlMode::TacticalCommand || ui_state.show_outpost_bar);
-    if let Ok(mut bar_node) = bar_q.single_mut() {
-        bar_node.display = if show_bar {
+    let in_tactical = *control_mode == ControlMode::TacticalCommand;
+    let has_pending = fleet_selection.pending_outpost_structure.is_some();
+
+    let near_outpost_or_asteroid = if in_tactical || has_pending {
+        true
+    } else if let Ok(player_pos) = player_q.single() {
+        let p = player_pos.0;
+        hubs_q.iter().any(|(pos, hp)| {
+            !is_destroyed(hp.current) && pos.0.distance_squared(p) <= OUTPOST_BUILD_PROXIMITY_SQ
+        }) || factories_q.iter().any(|(pos, hp)| {
+            !is_destroyed(hp.current) && pos.0.distance_squared(p) <= OUTPOST_BUILD_PROXIMITY_SQ
+        }) || asteroids_q
+            .iter()
+            .any(|pos| pos.0.distance_squared(p) <= OUTPOST_BUILD_PROXIMITY_SQ)
+    } else {
+        false
+    };
+
+    // Flying away from outposts & asteroid nodes in Pilot mode with no placement armed auto-hides the bar.
+    if !in_tactical && !has_pending && !near_outpost_or_asteroid && ui_state.show_outpost_bar {
+        ui_state.show_outpost_bar = false;
+    }
+
+    let show_toggle =
+        in_tactical || near_outpost_or_asteroid || ui_state.show_outpost_bar || has_pending;
+    let show_bar = in_tactical || ui_state.show_outpost_bar || has_pending;
+
+    if let Ok(mut toggle_node) = toggle_q.single_mut() {
+        let next = if show_toggle {
             Display::Flex
         } else {
             Display::None
         };
+        if toggle_node.display != next {
+            toggle_node.display = next;
+        }
+    }
+
+    if let Ok(mut bar_node) = bar_q.single_mut() {
+        let next = if show_bar {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if bar_node.display != next {
+            bar_node.display = next;
+        }
     }
 
     if !show_bar {
