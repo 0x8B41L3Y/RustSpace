@@ -12,10 +12,12 @@ use domain::config::{
     PLAYER_SHOOT_DELAY_MS, ROCKET_COOLDOWN_MS, ROCKET_DAMAGE, ROCKET_DEFAULT_COUNT,
     ROCKET_HIT_RADIUS, ROCKET_LIFETIME_SECS, ROCKET_MAX_CAPACITY, ROCKET_SPEED,
     ROCKET_TURN_RATE_RAD_PER_SEC, SHOOTING_RANGE, WORLD_BOUNDS, default_ammo_capacity,
-    default_ammo_quantity,
+    default_ammo_quantity, shield_modulator_def, weapon_emitter_def,
 };
 use domain::empire::{EconomyTelemetry, OutpostSnapshot, SectorSweepSnapshot};
-use domain::equipment::{calculate_equipment_bonuses, can_equip_item};
+use domain::equipment::{
+    calculate_effective_max_shield, calculate_equipment_bonuses, can_equip_item,
+};
 use domain::fleet::{
     EmpireReservePool, SavedGarrisonUnit, SectorSweepOrder, TransitSquad, hull_command_capacity,
 };
@@ -24,7 +26,7 @@ use domain::industry::{
 };
 use domain::models::{
     AlienType, AmmoPackKind, CalculatedStats, InventoryItem, LaserAmmoType, Position, Rect,
-    WeaponArchetype, WorldBounds,
+    ShieldModulatorDef, ShieldModulatorId, WeaponEmitterDef, WeaponEmitterId, WorldBounds,
 };
 use domain::progression::{
     HullAndPerkStats, ShipHullDef, ShipHullId, ShipSystemUpgrades,
@@ -56,9 +58,6 @@ pub struct PlayerInput {
     pub jump_gate_pressed: bool,
     #[reflect(ignore)]
     pub selected_ammo: LaserAmmoType,
-    /// Optional debug/test override for active weapon archetype (overrides `PlayerLoadout`).
-    #[reflect(ignore)]
-    pub weapon_archetype_override: Option<WeaponArchetype>,
 }
 
 impl Default for PlayerInput {
@@ -72,12 +71,12 @@ impl Default for PlayerInput {
             emp_pressed: false,
             jump_gate_pressed: false,
             selected_ammo: LaserAmmoType::Plasma,
-            weapon_archetype_override: None,
         }
     }
 }
 
-/// Active player ship hull, permanent upgrades, inventory, equipped slots, reactor cores, and derived stats.
+/// Active player ship hull, weapon emitter, shield modulator, permanent upgrades, inventory,
+/// equipped slots, reactor cores, and derived pure hardware stats.
 #[derive(Resource, Debug, Clone, PartialEq, Reflect)]
 #[reflect(Resource)]
 pub struct PlayerLoadout {
@@ -85,6 +84,14 @@ pub struct PlayerLoadout {
     pub active_hull: ShipHullId,
     #[reflect(ignore)]
     pub owned_hulls: Vec<ShipHullId>,
+    #[reflect(ignore)]
+    pub active_weapon_emitter: WeaponEmitterId,
+    #[reflect(ignore)]
+    pub unlocked_weapon_emitters: Vec<WeaponEmitterId>,
+    #[reflect(ignore)]
+    pub active_shield_modulator: ShieldModulatorId,
+    #[reflect(ignore)]
+    pub unlocked_shield_modulators: Vec<ShieldModulatorId>,
     #[reflect(ignore)]
     pub system_upgrades: ShipSystemUpgrades,
     #[reflect(ignore)]
@@ -102,6 +109,10 @@ impl Default for PlayerLoadout {
         let mut loadout = Self {
             active_hull: ShipHullId::DartMk1,
             owned_hulls: vec![ShipHullId::DartMk1],
+            active_weapon_emitter: WeaponEmitterId::Pulse,
+            unlocked_weapon_emitters: vec![WeaponEmitterId::Pulse],
+            active_shield_modulator: ShieldModulatorId::Deflector,
+            unlocked_shield_modulators: vec![ShieldModulatorId::Deflector],
             system_upgrades: ShipSystemUpgrades::default(),
             inventory: Vec::new(),
             equipped_lasers: Vec::new(),
@@ -115,9 +126,6 @@ impl Default for PlayerLoadout {
                 ammo_consumption: 1,
                 total_power_draw: 0.0,
                 max_power_capacity: PLAYER_BASE_REACTOR_POWER_MW,
-                dominant_weapon_archetype: WeaponArchetype::Pulse,
-                effective_regen_delay_ms: AUTO_REPAIR_DELAY_MS,
-                thorns_damage_ratio: 0.0,
             },
         };
         loadout.recalculate_stats();
@@ -129,6 +137,50 @@ impl PlayerLoadout {
     #[must_use]
     pub fn owns_hull(&self, hull: ShipHullId) -> bool {
         self.owned_hulls.contains(&hull)
+    }
+
+    #[must_use]
+    pub fn owns_weapon_emitter(&self, emitter: WeaponEmitterId) -> bool {
+        self.unlocked_weapon_emitters.contains(&emitter)
+    }
+
+    #[must_use]
+    pub fn owns_shield_modulator(&self, modulator: ShieldModulatorId) -> bool {
+        self.unlocked_shield_modulators.contains(&modulator)
+    }
+
+    #[must_use]
+    pub const fn active_emitter_def(&self) -> WeaponEmitterDef {
+        weapon_emitter_def(self.active_weapon_emitter)
+    }
+
+    #[must_use]
+    pub const fn active_modulator_def(&self) -> ShieldModulatorDef {
+        shield_modulator_def(self.active_shield_modulator)
+    }
+
+    #[must_use]
+    pub fn effective_max_shield(&self) -> f32 {
+        calculate_effective_max_shield(
+            self.effective_base_shield(),
+            self.stats.total_shield_bonus,
+            self.active_shield_modulator,
+        )
+    }
+
+    #[must_use]
+    pub const fn effective_regen_delay_ms(&self) -> f32 {
+        self.active_modulator_def().regen_delay_ms
+    }
+
+    #[must_use]
+    pub const fn shield_damage_ratio(&self) -> f32 {
+        self.active_modulator_def().shield_damage_ratio
+    }
+
+    #[must_use]
+    pub const fn thorns_damage_ratio(&self) -> f32 {
+        self.active_modulator_def().thorns_ratio
     }
 
     #[must_use]

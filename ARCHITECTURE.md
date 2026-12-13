@@ -14,8 +14,8 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
 - `lib.rs`: Public re-exports (`clamp_f32`, `Faction`, `Position`, `Rect`, `Vec2D`, `Vec2d`, `Velocity`, `WorldBounds`, `SpatialGrid`).
 - `models.rs`: Core data models (`+X` right, `+Y` up, CCW radians from `+X`).
 - `math.rs` / `spatial.rs`: `f32` vector/angle utilities and uniform 2D `SpatialGrid` for `O(N)` broad-phase queries.
-- `config.rs` / `economy.rs`: Item, reactor core, and ammo catalogs; buy/sell/upgrade cost math.
-- `equipment.rs` / `progression.rs`: Slot & MW reactor grid validation, `ShipHullId`s, permanent system upgrades.
+- `config.rs` / `economy.rs`: Compact 12-item catalog (4 Lasers, 4 Shields, 4 Engines), 4 Weapon Emitters (`WeaponEmitterId`), 3 Shield Modulators (`ShieldModulatorId`), reactor cores, ammo packs; buy/sell/upgrade cost math.
+- `equipment.rs` / `progression.rs`: Slot & MW reactor grid validation, combat-lock & max-shield helpers (`can_switch_shield_modulator`, `calculate_effective_max_shield`, `next_unlocked_weapon_emitter`), `ShipHullId`s (`2L/2G`..`4L/5G`), permanent system upgrades.
 - `combat.rs` / `projectile.rs`: Damage distribution, SAB drain, spread/homing/cone/EMP geometry.
 - `status_effects.rs` / `repair.rs`: Cryo Chill, Acid Corrode, Chain Lightning targeting, hull/shield regen.
 - `movement.rs` / `ai.rs` / `spawn.rs` / `loot.rs`: Dash kinematics, alien AI vectors, safe-zone spawn validation, bonus-box & cargo tables + tractor pull.
@@ -23,7 +23,7 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
 - `fleet.rs`: Fleet unit stats, hull command caps, `MAX_SECTOR_FLEET_UNITS`, `MAX_BOID_NEIGHBORS`, boids, formations, sweeps, supply caps.
 - `industry.rs`: Asteroids, Mining Hubs, Factories, placement validation, persistent sector snapshots.
 - `empire.rs`: Empire telemetry, outpost defense ratings, and off-screen raid resolution math.
-- `save.rs` / `settings.rs`: Checksummed `SaveData` + `decode_and_validate_save` (`SAVE_FORMAT_VERSION = 1`); display/audio settings model.
+- `save.rs` / `settings.rs`: Checksummed `SaveData` + `decode_and_validate_save` (`SAVE_FORMAT_VERSION = 2`); display/audio settings model.
 
 ### `crates/sim/src/` & `crates/sim/tests/`
 - `lib.rs`: `SimPlugin` (`SIM_FIXED_HZ = 60.0`), resource/reflection/message setup, `FixedUpdate` + `Update` schedule wiring.
@@ -102,7 +102,7 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
   - Guard HUD text updates with `set_text_if_changed` + quantized `Local<HudTelemetryCache>`.
   - Mutate RTS selection only through `FleetSelection` (`HashSet`-backed `is_selected`, `set_selected`, `add_selected`, `toggle_selected`, `clear_selected`, `prune_id`, `retain_live_ids`).
   - Reuse `VectorAssets` shared material/mesh handles (never `materials.add`/`meshes.add` per entity in `Update`), `MinimapBlipPool` for minimap dots, `ViewportAabb`-culled `Gizmos`, and cached `Text2d` nameplates (`NpcNameplate` + `NameplateCache` + `HasNameplate`).
-- **Persistence:** Additive `SaveData` fields require `#[serde(default)]` (`SAVE_FORMAT_VERSION = 1`). Extract via `SaveSnapshotInput` -> `extract_save_data` / `extract_save_data_from_world`; validate via `decode_and_validate_save` / `validate_and_normalize_save_data`; preserve `golden_v1_save_remains_loadable`. Reset/import MUST clear both sim (`save_load_system`) and app UI (`UiState::clear_transient_state()`, `FleetSelection::default()`, `HudAlertFeed::clear()` in `save_io.rs`).
+- **Persistence (Pre-Launch Policy):** `SAVE_FORMAT_VERSION = 2`. Breaking schema changes bump `SAVE_FORMAT_VERSION` cleanly without legacy migration shims until launch. Extract via `SaveSnapshotInput` -> `extract_save_data` / `extract_save_data_from_world`; validate via `decode_and_validate_save` / `validate_and_normalize_save_data`. Reset/import MUST clear both sim (`save_load_system`) and app UI (`UiState::clear_transient_state()`, `FleetSelection::default()`, `HudAlertFeed::clear()` in `save_io.rs`).
 
 ## 5. Testing & Verification Gate
 

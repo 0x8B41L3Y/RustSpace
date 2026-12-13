@@ -161,40 +161,82 @@ pub enum ItemType {
     SpeedGenerator,
 }
 
-/// Weapon firing archetype derived from equipped lasers.
+/// Unlockable primary Weapon Emitter identifier (decoupled from Laser hardware).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-pub enum WeaponArchetype {
+pub enum WeaponEmitterId {
     #[default]
     Pulse,
     Flak,
-    Railgun,
     Mortar,
+    Railgun,
 }
 
-/// Shield generator archetype affecting recharge delay and reactive thorns.
+impl WeaponEmitterId {
+    /// Returns all 4 weapon emitters in progression order.
+    #[must_use]
+    pub const fn all() -> [Self; 4] {
+        [Self::Pulse, Self::Flak, Self::Mortar, Self::Railgun]
+    }
+}
+
+/// Static balance definition for a [`WeaponEmitterId`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WeaponEmitterDef {
+    pub id: WeaponEmitterId,
+    pub name: &'static str,
+    pub price: u32,
+    pub cooldown_mult: f32,
+    pub damage_mult: f32,
+    pub range_mult: f32,
+    pub extra_range_px: f32,
+    pub speed_mult: f32,
+    pub bolt_count: usize,
+    pub spread_deg: f32,
+    pub splash_radius: f32,
+    pub recoil_px: f32,
+    pub is_piercing_beam: bool,
+    pub description: &'static str,
+}
+
+/// Unlockable Shield Modulator identifier (decoupled from Shield Generator hardware).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-pub enum ShieldArchetype {
+pub enum ShieldModulatorId {
     #[default]
     Deflector,
-    Bulwark,
     Reactive,
+    Bulwark,
 }
 
-/// Per-item stat block.
+impl ShieldModulatorId {
+    /// Returns all 3 shield modulators in progression order.
+    #[must_use]
+    pub const fn all() -> [Self; 3] {
+        [Self::Deflector, Self::Reactive, Self::Bulwark]
+    }
+}
+
+/// Static balance definition for a [`ShieldModulatorId`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShieldModulatorDef {
+    pub id: ShieldModulatorId,
+    pub name: &'static str,
+    pub price: u32,
+    pub regen_delay_ms: f32,
+    pub shield_damage_ratio: f32,
+    pub thorns_ratio: f32,
+    pub max_shield_mult: f32,
+    pub description: &'static str,
+}
+
+/// Per-item pure hardware stat block.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct ItemStats {
     pub damage: Option<f32>,
     pub shield: Option<f32>,
-    /// Percentage speed increase (e.g., `0.02` = +2%).
+    /// Percentage speed increase (e.g., `0.05` = +5%).
     pub speed_bonus: Option<f32>,
     /// Reactor power draw in MW.
     pub power_draw: f32,
-    pub weapon_archetype: Option<WeaponArchetype>,
-    pub shield_archetype: Option<ShieldArchetype>,
-    /// Optional shield regen delay override/reduction in ms (e.g., Deflector).
-    pub regen_delay_reduction_ms: Option<f32>,
-    /// Optional reactive thorns ratio (0.0..=1.0) reflected to attackers.
-    pub thorns_ratio: Option<f32>,
 }
 
 /// Shop catalog item definition.
@@ -237,7 +279,7 @@ impl From<ShopItem> for InventoryItem {
     }
 }
 
-/// Aggregated player stats derived from equipped items + reactor budget.
+/// Aggregated pure hardware stats derived from equipped items + reactor budget.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct CalculatedStats {
     pub total_damage_bonus: f32,
@@ -246,9 +288,6 @@ pub struct CalculatedStats {
     pub ammo_consumption: u32,
     pub total_power_draw: f32,
     pub max_power_capacity: f32,
-    pub dominant_weapon_archetype: WeaponArchetype,
-    pub effective_regen_delay_ms: f32,
-    pub thorns_damage_ratio: f32,
 }
 
 /// Purchasable Reactor Core upgrade that permanently expands max reactor capacity (MW).

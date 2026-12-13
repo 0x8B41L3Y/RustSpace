@@ -25,7 +25,7 @@ use domain::combat::is_destroyed;
 use domain::defense::TurretKind;
 use domain::fleet::{FleetAssignment, FleetUnitKind, fleet_unit_stats};
 use domain::industry::{ForgeRecipe, ShipyardRecipe, StructureKind};
-use domain::models::{AmmoPackKind, LaserAmmoType};
+use domain::models::{AmmoPackKind, LaserAmmoType, ShieldModulatorId, WeaponEmitterId};
 use domain::progression::{ShipHullId, ShipUpgradeKind};
 use domain::sector::SectorId;
 use domain::settings::{BloomPreset, FpsLimit};
@@ -179,6 +179,11 @@ pub(super) enum UiAction {
     CloseModal,
     SelectShopTab(ShopTab),
     SelectAmmo(LaserAmmoType),
+    CycleWeaponEmitter,
+    BuyWeaponEmitter(WeaponEmitterId),
+    SelectWeaponEmitter(WeaponEmitterId),
+    BuyShieldModulator(ShieldModulatorId),
+    SelectShieldModulator(ShieldModulatorId),
     BuyItem(String),
     BuyReactor(String),
     BuyAmmo(AmmoPackKind),
@@ -347,12 +352,6 @@ pub(super) fn format_item_stat_line(stats: &domain::models::ItemStats) -> String
     }
     if let Some(spd) = stats.speed_bonus {
         parts.push(format!("SPD +{:.1}%", spd * 100.0));
-    }
-    if let Some(arch) = stats.weapon_archetype {
-        parts.push(format!("{arch:?}"));
-    }
-    if let Some(sh_arch) = stats.shield_archetype {
-        parts.push(format!("{sh_arch:?}"));
     }
     parts.push(format!("⚡ {:.0} MW", stats.power_draw));
     parts.join("  |  ")

@@ -1,9 +1,10 @@
 //! Ship Hangar modal UI: reactor power grid gauge, equip/unequip controls, and Scrap upgrades.
 
 use bevy::prelude::*;
-use domain::config::MAX_UPGRADE_TIER;
+use domain::config::{MAX_UPGRADE_TIER, shield_modulator_def, weapon_emitter_def};
 use domain::economy::{calculate_upgrade_cost, can_upgrade_item, format_credits_short};
 use domain::fleet::{dismiss_credit_refund, fleet_unit_stats};
+use domain::models::{ShieldModulatorId, WeaponEmitterId};
 use domain::progression::ship_hull_def;
 use sim::{PlayerLoadout, PlayerProgression};
 
@@ -19,6 +20,7 @@ pub(super) fn spawn_hangar_modal(
     progression: &PlayerProgression,
     loadout: &PlayerLoadout,
     fleet_roster: &[FleetRosterEntry],
+    can_switch_modulator: bool,
 ) {
     let draw = loadout.stats.total_power_draw;
     let cap = loadout.max_power_capacity();
@@ -137,6 +139,150 @@ pub(super) fn spawn_hangar_modal(
                             );
                         }
                     });
+            });
+
+            // Compact Weapon Emitter & Shield Modulator selector bar
+            root.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Row,
+                flex_wrap: FlexWrap::Wrap,
+                column_gap: Val::Px(8.0),
+                row_gap: Val::Px(6.0),
+                ..default()
+            })
+            .with_children(|row| {
+                // Weapon Emitter selector
+                row.spawn((
+                    Node {
+                        flex_grow: 1.0,
+                        padding: UiRect::all(Val::Px(8.0)),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(5.0),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(6.0)),
+                        ..default()
+                    },
+                    BackgroundColor(CARD_BG),
+                    BorderColor::all(DIM_BORDER),
+                ))
+                .with_children(|box_node| {
+                    let active_em = loadout.active_emitter_def();
+                    spawn_label(
+                        box_node,
+                        &format!("WEAPON EMITTER: {}  [Hot-swap: Q]", active_em.name),
+                        11.5,
+                        Color::srgb(0.45, 0.96, 1.0),
+                    );
+                    box_node
+                        .spawn(Node {
+                            flex_direction: FlexDirection::Row,
+                            flex_wrap: FlexWrap::Wrap,
+                            column_gap: Val::Px(6.0),
+                            row_gap: Val::Px(4.0),
+                            ..default()
+                        })
+                        .with_children(|btns| {
+                            for id in WeaponEmitterId::all() {
+                                if !loadout.owns_weapon_emitter(id) {
+                                    continue;
+                                }
+                                let def = weapon_emitter_def(id);
+                                let is_active = loadout.active_weapon_emitter == id;
+                                let label = if is_active {
+                                    format!("{} ✓", def.name)
+                                } else {
+                                    def.name.to_string()
+                                };
+                                let style = if is_active {
+                                    UiButtonStyle::active()
+                                } else {
+                                    UiButtonStyle::subtle()
+                                };
+                                spawn_styled_button_with(
+                                    btns,
+                                    &label,
+                                    style,
+                                    11.0,
+                                    UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+                                    Some(Color::WHITE),
+                                    UiAction::SelectWeaponEmitter(id),
+                                );
+                            }
+                        });
+                });
+
+                // Shield Modulator selector (locked while in combat)
+                row.spawn((
+                    Node {
+                        flex_grow: 1.0,
+                        padding: UiRect::all(Val::Px(8.0)),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(5.0),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(6.0)),
+                        ..default()
+                    },
+                    BackgroundColor(CARD_BG),
+                    BorderColor::all(if can_switch_modulator {
+                        DIM_BORDER
+                    } else {
+                        Color::srgba(1.0, 0.35, 0.25, 0.8)
+                    }),
+                ))
+                .with_children(|box_node| {
+                    let active_mod = loadout.active_modulator_def();
+                    let header = if can_switch_modulator {
+                        format!("SHIELD MODULATOR: {}", active_mod.name)
+                    } else {
+                        format!("SHIELD MODULATOR: {}  [IN COMBAT]", active_mod.name)
+                    };
+                    spawn_label(
+                        box_node,
+                        &header,
+                        11.5,
+                        if can_switch_modulator {
+                            Color::srgb(0.65, 0.88, 1.0)
+                        } else {
+                            Color::srgb(1.0, 0.55, 0.38)
+                        },
+                    );
+                    box_node
+                        .spawn(Node {
+                            flex_direction: FlexDirection::Row,
+                            flex_wrap: FlexWrap::Wrap,
+                            column_gap: Val::Px(6.0),
+                            row_gap: Val::Px(4.0),
+                            ..default()
+                        })
+                        .with_children(|btns| {
+                            for id in ShieldModulatorId::all() {
+                                if !loadout.owns_shield_modulator(id) {
+                                    continue;
+                                }
+                                let def = shield_modulator_def(id);
+                                let is_active = loadout.active_shield_modulator == id;
+                                let (label, style) = if is_active {
+                                    (format!("{} ✓", def.name), UiButtonStyle::active())
+                                } else if can_switch_modulator {
+                                    (def.name.to_string(), UiButtonStyle::subtle())
+                                } else {
+                                    (
+                                        format!("{} (IN COMBAT)", def.name),
+                                        UiButtonStyle::disabled(),
+                                    )
+                                };
+                                spawn_styled_button_with(
+                                    btns,
+                                    &label,
+                                    style,
+                                    11.0,
+                                    UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+                                    Some(Color::WHITE),
+                                    UiAction::SelectShieldModulator(id),
+                                );
+                            }
+                        });
+                });
             });
 
             // Owned items list

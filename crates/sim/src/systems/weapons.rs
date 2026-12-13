@@ -7,7 +7,7 @@ use domain::combat::{
     is_destroyed, line_segment_intersects_circle,
 };
 use domain::config::laser_ammo_stats;
-use domain::models::{Faction, LaserAmmoType, Position, WeaponArchetype};
+use domain::models::{Faction, LaserAmmoType, Position, WeaponEmitterId};
 use domain::movement::clamp_to_world_bounds;
 use domain::projectile::{EmpTarget, calculate_emp_effects, calculate_spread_angle};
 
@@ -22,18 +22,6 @@ use crate::resources::{AmmoStock, PlayerInput, PlayerLoadout, SpatialIndex, Worl
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::combat::{CombatHitMessages, CombatantHitQuery, apply_combat_hit};
-
-const FLAK_BOLT_COUNT: usize = 5;
-const FLAK_SPREAD_DEG: f32 = 25.0;
-const FLAK_RANGE_MULT: f32 = 0.65;
-const FLAK_DAMAGE_MULT: f32 = 0.45;
-
-const RAILGUN_EXTRA_RANGE: f32 = 80.0;
-const RAILGUN_DAMAGE_MULT: f32 = 1.5;
-const RAILGUN_RECOIL_PX: f32 = 12.0;
-
-const MORTAR_SPEED_MULT: f32 = 0.75;
-const MORTAR_SPLASH_RADIUS: f32 = 120.0;
 
 /// Grouped weapon/ability VFX message writers for `player_weapons_and_abilities_system`.
 #[derive(SystemParam)]
@@ -75,7 +63,7 @@ pub fn player_weapons_and_abilities_system(
     abilities.rocket_remaining = (abilities.rocket_remaining - dt).max(0.0);
     abilities.emp_remaining = (abilities.emp_remaining - dt).max(0.0);
 
-    // --- 1. Primary Weapon Fire (Pulse / Flak / Railgun / Mortar) ---
+    // --- 1. Primary Weapon Fire (Pulse / Flak / Mortar / Railgun) ---
     if input.fire_primary && cooldown.0 <= 0.0 {
         let selected = input.selected_ammo;
         let cost = calculate_ammo_consumption(loadout.stats.ammo_consumption as usize);
@@ -86,14 +74,13 @@ pub fn player_weapons_and_abilities_system(
                 stats.damage_multiplier,
                 loadout.stats.total_damage_bonus,
             ) * loadout.weapon_damage_mult();
-            let archetype = input
-                .weapon_archetype_override
-                .unwrap_or(loadout.stats.dominant_weapon_archetype);
+            let emitter = loadout.active_weapon_emitter;
+            let emitter_def = loadout.active_emitter_def();
 
             let origin = player_pos + Vec2::new(aim.angle.cos(), aim.angle.sin()) * 24.0;
 
-            match archetype {
-                WeaponArchetype::Pulse => {
+            match emitter {
+                WeaponEmitterId::Pulse => {
                     commands.spawn((
                         SectorScoped,
                         LaserProjectile {
@@ -101,10 +88,10 @@ pub fn player_weapons_and_abilities_system(
                             owner_entity: Some(player_entity),
                             ammo_type: selected,
                             angle: aim.angle,
-                            speed: config.laser_speed,
+                            speed: config.laser_speed * emitter_def.speed_mult,
                             traveled: 0.0,
-                            max_range: config.shooting_range,
-                            damage: base_dmg,
+                            max_range: config.shooting_range * emitter_def.range_mult,
+                            damage: base_dmg * emitter_def.damage_mult,
                             is_mortar: false,
                             splash_radius: 0.0,
                         },
@@ -113,11 +100,15 @@ pub fn player_weapons_and_abilities_system(
                             .with_rotation(Quat::from_rotation_z(aim.angle)),
                     ));
                 }
-                WeaponArchetype::Flak => {
-                    let spread_rad = FLAK_SPREAD_DEG.to_radians();
-                    for i in 0..FLAK_BOLT_COUNT {
-                        let angle =
-                            calculate_spread_angle(aim.angle, i, FLAK_BOLT_COUNT, spread_rad);
+                WeaponEmitterId::Flak => {
+                    let spread_rad = emitter_def.spread_deg.to_radians();
+                    for i in 0..emitter_def.bolt_count {
+                        let angle = calculate_spread_angle(
+                            aim.angle,
+                            i,
+                            emitter_def.bolt_count,
+                            spread_rad,
+                        );
                         commands.spawn((
                             SectorScoped,
                             LaserProjectile {
@@ -125,10 +116,10 @@ pub fn player_weapons_and_abilities_system(
                                 owner_entity: Some(player_entity),
                                 ammo_type: selected,
                                 angle,
-                                speed: config.laser_speed,
+                                speed: config.laser_speed * emitter_def.speed_mult,
                                 traveled: 0.0,
-                                max_range: config.shooting_range * FLAK_RANGE_MULT,
-                                damage: base_dmg * FLAK_DAMAGE_MULT,
+                                max_range: config.shooting_range * emitter_def.range_mult,
+                                damage: base_dmg * emitter_def.damage_mult,
                                 is_mortar: false,
                                 splash_radius: 0.0,
                             },
@@ -138,15 +129,16 @@ pub fn player_weapons_and_abilities_system(
                         ));
                     }
                 }
-                WeaponArchetype::Railgun => {
-                    let beam_range = config.shooting_range + RAILGUN_EXTRA_RANGE;
+                WeaponEmitterId::Railgun => {
+                    let beam_range =
+                        config.shooting_range * emitter_def.range_mult + emitter_def.extra_range_px;
                     let beam_end_domain = calculate_projectile_endpoint(
                         from_bevy_vec2(origin),
                         aim.angle,
                         beam_range,
                     );
                     let beam_end = to_bevy_vec2(beam_end_domain);
-                    let rail_dmg = base_dmg * RAILGUN_DAMAGE_MULT;
+                    let rail_dmg = base_dmg * emitter_def.damage_mult;
 
                     // Query SpatialIndex along the piercing beam segment and filter to hostile hits
                     let mut segment_candidates = Vec::with_capacity(16);
@@ -179,18 +171,19 @@ pub fn player_weapons_and_abilities_system(
                             selected,
                             now_secs,
                             &config,
-                            loadout.stats.thorns_damage_ratio,
+                            loadout.shield_damage_ratio(),
+                            loadout.thorns_damage_ratio(),
                             &spatial_index,
                             &mut combatants_q,
                             &mut hit_msgs,
                         );
                     }
 
-                    // Apply 12px backward recoil, clamped to world bounds
+                    // Apply backward recoil, clamped to world bounds
                     let recoil_pos = clamp_to_world_bounds(
                         Position::new(
-                            player_pos.x - aim.angle.cos() * RAILGUN_RECOIL_PX,
-                            player_pos.y - aim.angle.sin() * RAILGUN_RECOIL_PX,
+                            player_pos.x - aim.angle.cos() * emitter_def.recoil_px,
+                            player_pos.y - aim.angle.sin() * emitter_def.recoil_px,
                         ),
                         config.world_bounds(),
                     );
@@ -204,7 +197,7 @@ pub fn player_weapons_and_abilities_system(
                         end: beam_end,
                     });
                 }
-                WeaponArchetype::Mortar => {
+                WeaponEmitterId::Mortar => {
                     commands.spawn((
                         SectorScoped,
                         LaserProjectile {
@@ -212,12 +205,12 @@ pub fn player_weapons_and_abilities_system(
                             owner_entity: Some(player_entity),
                             ammo_type: selected,
                             angle: aim.angle,
-                            speed: config.laser_speed * MORTAR_SPEED_MULT,
+                            speed: config.laser_speed * emitter_def.speed_mult,
                             traveled: 0.0,
-                            max_range: config.shooting_range,
-                            damage: base_dmg,
+                            max_range: config.shooting_range * emitter_def.range_mult,
+                            damage: base_dmg * emitter_def.damage_mult,
                             is_mortar: true,
-                            splash_radius: MORTAR_SPLASH_RADIUS,
+                            splash_radius: emitter_def.splash_radius,
                         },
                         Position2D(origin),
                         Transform::from_xyz(origin.x, origin.y, 8.0)
@@ -226,7 +219,7 @@ pub fn player_weapons_and_abilities_system(
                 }
             }
 
-            cooldown.0 = config.player_shoot_delay_secs;
+            cooldown.0 = config.player_shoot_delay_secs * emitter_def.cooldown_mult;
             weapon_msgs.shot.write(PlayerShotMessage {
                 origin,
                 angle: aim.angle,

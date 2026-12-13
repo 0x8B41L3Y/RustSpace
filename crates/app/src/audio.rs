@@ -9,14 +9,14 @@ use bevy::audio::{AudioPlayer, AudioSource, PlaybackSettings, Volume};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use domain::empire::AlertSeverity;
-use domain::models::{AlienType, WeaponArchetype};
+use domain::models::{AlienType, WeaponEmitterId};
 use domain::settings::AudioSettings;
 use sim::{
     AlienDestroyedMessage, ChainLightningMessage, DefenseCoreDestroyedMessage, DefenseTurret,
     DefenseWaveClearedMessage, DefenseWaveStartedMessage, EmpBurstMessage, EmpireAlertMessage,
     FleetOrderIssuedMessage, FleetUnitDestroyedMessage, HomingRocket, LootCollectedMessage,
     MineDetonatedMessage, MortarExplodedMessage, OutpostRaidStartedMessage, PlayerDashMessage,
-    PlayerDestroyedMessage, PlayerHitMessage, PlayerInput, PlayerLoadout, PlayerShotMessage,
+    PlayerDestroyedMessage, PlayerHitMessage, PlayerLoadout, PlayerShotMessage,
     RailgunFiredMessage, RocketExplodedMessage, SectorChangedMessage, ShieldDrainMessage,
     ThornsArcMessage, TransitSquadArrivedMessage,
 };
@@ -370,7 +370,6 @@ fn play_combat_and_world_audio_system(
     settings: Res<AppSettings>,
     assets: Res<SynthAudioAssets>,
     mut cooldowns: ResMut<AudioCooldowns>,
-    player_input: Res<PlayerInput>,
     loadout: Res<PlayerLoadout>,
     added_rockets: Query<Entity, Added<HomingRocket>>,
     added_turrets: Query<Entity, Added<DefenseTurret>>,
@@ -380,12 +379,10 @@ fn play_combat_and_world_audio_system(
     let audio = &settings.audio;
 
     // 1. Weapons
-    let active_archetype = player_input
-        .weapon_archetype_override
-        .unwrap_or(loadout.stats.dominant_weapon_archetype);
+    let active_emitter = loadout.active_weapon_emitter;
     if msgs.shot.read().next().is_some() {
-        match active_archetype {
-            WeaponArchetype::Pulse => {
+        match active_emitter {
+            WeaponEmitterId::Pulse => {
                 try_play_sound(
                     &mut commands,
                     audio,
@@ -395,7 +392,7 @@ fn play_combat_and_world_audio_system(
                     SoundId::LaserPulse,
                 );
             }
-            WeaponArchetype::Flak => {
+            WeaponEmitterId::Flak => {
                 try_play_sound(
                     &mut commands,
                     audio,
@@ -405,7 +402,7 @@ fn play_combat_and_world_audio_system(
                     SoundId::LaserFlak,
                 );
             }
-            WeaponArchetype::Mortar => {
+            WeaponEmitterId::Mortar => {
                 try_play_sound(
                     &mut commands,
                     audio,
@@ -415,7 +412,7 @@ fn play_combat_and_world_audio_system(
                     SoundId::LaserMortar,
                 );
             }
-            WeaponArchetype::Railgun => {
+            WeaponEmitterId::Railgun => {
                 // Railgun emits `RailgunFiredMessage` in the same frame; handled below.
             }
         }

@@ -2,7 +2,10 @@
 
 use bevy::prelude::*;
 use bevy::text::FontSize;
-use domain::config::{ammo_pack_catalog, item_catalog, reactor_core_catalog};
+use domain::config::{
+    ammo_pack_catalog, item_catalog, reactor_core_catalog, shield_modulator_catalog,
+    weapon_emitter_catalog,
+};
 use domain::economy::format_credits_short;
 use domain::fleet::{ALL_FLEET_UNIT_KINDS, dismiss_credit_refund, fleet_unit_stats};
 use domain::models::ItemType;
@@ -26,6 +29,7 @@ pub(super) fn spawn_shop_modal(
     loadout: &PlayerLoadout,
     ammo: &AmmoStock,
     fleet_roster: &[FleetRosterEntry],
+    can_switch_modulator: bool,
 ) {
     let title = format!(
         "STATION SHOP   |   Credits: {} C   |   Scrap: {}   |   Reactor: {:.0} / {:.0} MW",
@@ -371,6 +375,112 @@ pub(super) fn spawn_shop_modal(
                             }
                         }
                         _ => {
+                            if active_tab == ShopTab::Lasers {
+                                spawn_section_header(
+                                    grid,
+                                    "WEAPON EMITTERS (Permanent Primary Firing Modes • Hot-Swap: [Q])",
+                                );
+                                for def in weapon_emitter_catalog() {
+                                    let is_active = loadout.active_weapon_emitter == def.id;
+                                    let unlocked = loadout.owns_weapon_emitter(def.id);
+                                    let affordable = progression.credits >= def.price;
+                                    let (btn_label, style, action) = if is_active {
+                                        (
+                                            "ACTIVE ✓".to_string(),
+                                            UiButtonStyle::disabled(),
+                                            UiAction::SelectWeaponEmitter(def.id),
+                                        )
+                                    } else if unlocked {
+                                        (
+                                            "SELECT".to_string(),
+                                            UiButtonStyle::active(),
+                                            UiAction::SelectWeaponEmitter(def.id),
+                                        )
+                                    } else if affordable {
+                                        (
+                                            format!("UNLOCK ({} C)", format_credits_short(def.price)),
+                                            UiButtonStyle::emerald(),
+                                            UiAction::BuyWeaponEmitter(def.id),
+                                        )
+                                    } else {
+                                        (
+                                            format!("{} C", format_credits_short(def.price)),
+                                            UiButtonStyle::disabled(),
+                                            UiAction::BuyWeaponEmitter(def.id),
+                                        )
+                                    };
+                                    spawn_shop_card(
+                                        grid,
+                                        def.name,
+                                        def.description,
+                                        &btn_label,
+                                        style,
+                                        action,
+                                    );
+                                }
+                                spawn_section_header(
+                                    grid,
+                                    "LASER HARDPOINTS (Pure Primary Damage + Reactor MW)",
+                                );
+                            } else if active_tab == ShopTab::Shields {
+                                let mod_hdr = if can_switch_modulator {
+                                    "SHIELD MODULATORS (Permanent Shield Behaviors • Out-of-Combat Swap)"
+                                } else {
+                                    "SHIELD MODULATORS (Permanent Shield Behaviors • IN COMBAT — Swap Locked)"
+                                };
+                                spawn_section_header(grid, mod_hdr);
+                                for def in shield_modulator_catalog() {
+                                    let is_active = loadout.active_shield_modulator == def.id;
+                                    let unlocked = loadout.owns_shield_modulator(def.id);
+                                    let affordable = progression.credits >= def.price;
+                                    let (btn_label, style, action) = if is_active {
+                                        (
+                                            "ACTIVE ✓".to_string(),
+                                            UiButtonStyle::disabled(),
+                                            UiAction::SelectShieldModulator(def.id),
+                                        )
+                                    } else if unlocked {
+                                        if can_switch_modulator {
+                                            (
+                                                "SELECT".to_string(),
+                                                UiButtonStyle::active(),
+                                                UiAction::SelectShieldModulator(def.id),
+                                            )
+                                        } else {
+                                            (
+                                                "IN COMBAT".to_string(),
+                                                UiButtonStyle::disabled(),
+                                                UiAction::SelectShieldModulator(def.id),
+                                            )
+                                        }
+                                    } else if affordable {
+                                        (
+                                            format!("UNLOCK ({} C)", format_credits_short(def.price)),
+                                            UiButtonStyle::emerald(),
+                                            UiAction::BuyShieldModulator(def.id),
+                                        )
+                                    } else {
+                                        (
+                                            format!("{} C", format_credits_short(def.price)),
+                                            UiButtonStyle::disabled(),
+                                            UiAction::BuyShieldModulator(def.id),
+                                        )
+                                    };
+                                    spawn_shop_card(
+                                        grid,
+                                        def.name,
+                                        def.description,
+                                        &btn_label,
+                                        style,
+                                        action,
+                                    );
+                                }
+                                spawn_section_header(
+                                    grid,
+                                    "SHIELD GENERATORS (Pure Shield Capacity + Reactor MW)",
+                                );
+                            }
+
                             for item in item_catalog() {
                                 let matches_tab = match active_tab {
                                     ShopTab::All => true,
@@ -435,6 +545,18 @@ pub(super) fn spawn_shop_modal(
                     });
         },
     );
+}
+
+fn spawn_section_header(parent: &mut ChildSpawnerCommands, text: &str) {
+    parent
+        .spawn(Node {
+            width: Val::Percent(100.0),
+            padding: UiRect::top(Val::Px(4.0)),
+            ..default()
+        })
+        .with_children(|row| {
+            spawn_label(row, text, 11.5, Color::srgb(0.45, 0.96, 1.0));
+        });
 }
 
 fn spawn_wide_shop_card(

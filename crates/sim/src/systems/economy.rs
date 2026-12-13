@@ -5,12 +5,17 @@ use std::f32::consts::TAU;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use domain::combat::is_destroyed;
-use domain::config::{ammo_pack_for, item_catalog, reactor_core_catalog};
+use domain::config::{
+    ammo_pack_for, item_catalog, reactor_core_catalog, shield_modulator_def, weapon_emitter_def,
+};
 use domain::economy::{
     calculate_upgrade_cost, calculate_upgraded_item, can_afford, can_purchase_item,
     can_upgrade_item, process_purchase,
 };
-use domain::equipment::{can_equip_item, trim_loadout_for_hull, update_shield_with_bonus};
+use domain::equipment::{
+    can_equip_item, can_switch_shield_modulator, next_unlocked_weapon_emitter,
+    trim_loadout_for_hull,
+};
 use domain::fleet::{
     FleetAssignment, FleetUnitKind, MAX_SECTOR_FLEET_UNITS, calculate_escort_slot_position,
     calculate_garrison_patrol_position, fleet_unit_stats, hull_command_capacity,
@@ -20,16 +25,19 @@ use domain::movement::clamp_to_world_bounds;
 use domain::progression::{MAX_SHIP_UPGRADE_TIER, ship_hull_def, ship_upgrade_cost};
 
 use crate::components::{
-    AimState, Combatant, FleetOrder, FleetUnit, Health, MiningHub, Player, Position2D, Shield,
+    AimState, Combatant, FleetOrder, FleetUnit, Health, LastHitTime, MiningHub, Player, Position2D,
+    Shield,
 };
 use crate::messages::{
-    DevCommandMessage, PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage,
-    PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, SelectShipHullMessage,
-    ShipHullChangedMessage, ToggleEquipMessage, UpgradeItemMessage,
+    CycleWeaponEmitterMessage, DevCommandMessage, PurchaseAmmoPackMessage, PurchaseItemMessage,
+    PurchaseReactorMessage, PurchaseShieldModulatorMessage, PurchaseShipHullMessage,
+    PurchaseSystemUpgradeMessage, PurchaseWeaponEmitterMessage, SelectShieldModulatorMessage,
+    SelectShipHullMessage, SelectWeaponEmitterMessage, ShipHullChangedMessage, ToggleEquipMessage,
+    UpgradeItemMessage,
 };
 use crate::resources::{
-    ActiveSector, AmmoStock, FleetCommandState, NextAlienId, PlayerInput, PlayerLoadout,
-    PlayerProgression, SimRng, WorldConfig,
+    ActiveSector, AmmoStock, FleetCommandState, NextAlienId, PlayerLoadout, PlayerProgression,
+    SimRng, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -42,6 +50,11 @@ pub struct EconomyMessages<'w, 's> {
     purchase_item: MessageReader<'w, 's, PurchaseItemMessage>,
     purchase_reactor: MessageReader<'w, 's, PurchaseReactorMessage>,
     purchase_ammo: MessageReader<'w, 's, PurchaseAmmoPackMessage>,
+    purchase_emitter: MessageReader<'w, 's, PurchaseWeaponEmitterMessage>,
+    select_emitter: MessageReader<'w, 's, SelectWeaponEmitterMessage>,
+    cycle_emitter: MessageReader<'w, 's, CycleWeaponEmitterMessage>,
+    purchase_modulator: MessageReader<'w, 's, PurchaseShieldModulatorMessage>,
+    select_modulator: MessageReader<'w, 's, SelectShieldModulatorMessage>,
     purchase_hull: MessageReader<'w, 's, PurchaseShipHullMessage>,
     select_hull: MessageReader<'w, 's, SelectShipHullMessage>,
     purchase_sys_upg: MessageReader<'w, 's, PurchaseSystemUpgradeMessage>,
@@ -51,14 +64,15 @@ pub struct EconomyMessages<'w, 's> {
     hull_changed: MessageWriter<'w, ShipHullChangedMessage>,
 }
 
-/// Processes Shop purchases, Hangar equip/unequip & upgrades, Ship Hull swaps, and Dev Bar commands.
+/// Processes Shop purchases, Hangar equip/unequip & upgrades, Weapon Emitters, Shield Modulators,
+/// Ship Hull swaps, and Dev Bar commands.
 /// Runs in `Update` even while [`crate::SimPaused`] is `true` so UI modals respond immediately.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn process_economy_and_loadout_system(
     mut commands: Commands,
+    sim_time: Res<Time<Fixed>>,
     active_sector: Res<ActiveSector>,
     config: Res<WorldConfig>,
-    mut player_input: ResMut<PlayerInput>,
     mut progression: ResMut<PlayerProgression>,
     mut loadout: ResMut<PlayerLoadout>,
     mut ammo: ResMut<AmmoStock>,
@@ -70,6 +84,7 @@ pub fn process_economy_and_loadout_system(
         (
             &Position2D,
             &AimState,
+            &LastHitTime,
             &mut Health,
             &mut Shield,
             &mut Combatant,
@@ -79,7 +94,20 @@ pub fn process_economy_and_loadout_system(
     fleet_q: Query<(&FleetUnit, &Health), (Without<Player>, Without<MiningHub>)>,
     hubs_q: Query<(&MiningHub, &Position2D, &Health), (Without<Player>, Without<FleetUnit>)>,
 ) {
-    let mut loadout_changed = false;
+    let mut hardware_changed = false;
+    let mut modulator_changed = false;
+    let old_base_shield = loadout.effective_base_shield();
+    let old_shield_bonus = loadout.stats.total_shield_bonus;
+
+    let player_can_switch_modulator =
+        player_q
+            .single()
+            .ok()
+            .is_some_and(|(p_pos, _, last_hit, ..)| {
+                let in_safe_zone = config.is_in_safe_zone(from_bevy_vec2(p_pos.0));
+                let secs_since_damage = (sim_time.elapsed_secs_f64() - last_hit.0) as f32;
+                can_switch_shield_modulator(in_safe_zone, secs_since_damage)
+            });
 
     // 1. Developer Debug Commands (processed first so resource grants apply to same-frame purchases)
     for cmd in msgs.dev_cmd.read() {
@@ -95,13 +123,13 @@ pub fn process_economy_and_loadout_system(
                 ammo.refill_all();
             }
             DevCommandMessage::FullHeal => {
-                if let Ok((_, _, mut hp, mut shield, _)) = player_q.single_mut() {
+                if let Ok((_, _, _, mut hp, mut shield, _)) = player_q.single_mut() {
                     hp.current = hp.max;
                     shield.current = shield.max;
                 }
             }
             DevCommandMessage::SpawnJuggernautNearPlayer => {
-                if let Ok((p_pos, _, _, _, _)) = player_q.single() {
+                if let Ok((p_pos, ..)) = player_q.single() {
                     let candidate = clamp_to_world_bounds(
                         Position::new(p_pos.0.x - 320.0, p_pos.0.y + 120.0),
                         config.world_bounds(),
@@ -121,7 +149,7 @@ pub fn process_economy_and_loadout_system(
                 }
             }
             DevCommandMessage::SpawnTestFleetWing => {
-                if let Ok((p_pos, aim, _, _, _)) = player_q.single() {
+                if let Ok((p_pos, aim, ..)) = player_q.single() {
                     let max_cmd = hull_command_capacity(loadout.active_hull);
                     let mut used_cmd: u32 = 0;
                     let mut wing_count: usize = 0;
@@ -181,7 +209,7 @@ pub fn process_economy_and_loadout_system(
                 }
             }
             DevCommandMessage::SpawnGarrisonArmy => {
-                if let Ok((p_pos, _, _, _, _)) = player_q.single() {
+                if let Ok((p_pos, ..)) = player_q.single() {
                     let mut total_count: usize = fleet_q
                         .iter()
                         .filter(|(_, hp)| !is_destroyed(hp.current))
@@ -276,14 +304,13 @@ pub fn process_economy_and_loadout_system(
             match item_type {
                 ItemType::Laser => {
                     loadout.equipped_lasers.push(item_id);
-                    player_input.weapon_archetype_override = None;
                 }
                 ItemType::ShieldGenerator | ItemType::SpeedGenerator => {
                     loadout.equipped_generators.push(item_id);
                 }
             }
         }
-        loadout_changed = true;
+        hardware_changed = true;
     }
 
     // 3. Purchase Reactor Core Upgrades
@@ -301,7 +328,7 @@ pub fn process_economy_and_loadout_system(
             progression.credits = remaining;
             loadout.purchased_reactors.push(core.id.clone());
             loadout.reactor_bonus_mw += core.bonus_mw;
-            loadout_changed = true;
+            hardware_changed = true;
         }
     }
 
@@ -324,6 +351,56 @@ pub fn process_economy_and_loadout_system(
         }
     }
 
+    // 4b. Purchase / Select / Cycle Weapon Emitters (allowed anytime)
+    for msg in msgs.purchase_emitter.read() {
+        if loadout.owns_weapon_emitter(msg.emitter) {
+            continue;
+        }
+        let def = weapon_emitter_def(msg.emitter);
+        if let Some(remaining) = process_purchase(progression.credits, def.price) {
+            progression.credits = remaining;
+            loadout.unlocked_weapon_emitters.push(msg.emitter);
+            loadout.active_weapon_emitter = msg.emitter;
+        }
+    }
+    for msg in msgs.select_emitter.read() {
+        if loadout.owns_weapon_emitter(msg.emitter) {
+            loadout.active_weapon_emitter = msg.emitter;
+        }
+    }
+    for _ in msgs.cycle_emitter.read() {
+        loadout.active_weapon_emitter = next_unlocked_weapon_emitter(
+            loadout.active_weapon_emitter,
+            &loadout.unlocked_weapon_emitters,
+        );
+    }
+
+    // 4c. Purchase / Select Shield Modulators (switching locked while in combat)
+    for msg in msgs.purchase_modulator.read() {
+        if loadout.owns_shield_modulator(msg.modulator) {
+            continue;
+        }
+        let def = shield_modulator_def(msg.modulator);
+        if let Some(remaining) = process_purchase(progression.credits, def.price) {
+            progression.credits = remaining;
+            loadout.unlocked_shield_modulators.push(msg.modulator);
+            if player_can_switch_modulator {
+                loadout.active_shield_modulator = msg.modulator;
+                modulator_changed = true;
+            }
+        }
+    }
+    for msg in msgs.select_modulator.read() {
+        if !loadout.owns_shield_modulator(msg.modulator)
+            || loadout.active_shield_modulator == msg.modulator
+            || !player_can_switch_modulator
+        {
+            continue;
+        }
+        loadout.active_shield_modulator = msg.modulator;
+        modulator_changed = true;
+    }
+
     // 5. Toggle Equip / Unequip
     for msg in msgs.toggle_equip.read() {
         if let Some(pos) = loadout
@@ -332,8 +409,7 @@ pub fn process_economy_and_loadout_system(
             .position(|id| id == &msg.item_id)
         {
             loadout.equipped_lasers.remove(pos);
-            player_input.weapon_archetype_override = None;
-            loadout_changed = true;
+            hardware_changed = true;
             continue;
         }
         if let Some(pos) = loadout
@@ -342,7 +418,7 @@ pub fn process_economy_and_loadout_system(
             .position(|id| id == &msg.item_id)
         {
             loadout.equipped_generators.remove(pos);
-            loadout_changed = true;
+            hardware_changed = true;
             continue;
         }
 
@@ -364,13 +440,12 @@ pub fn process_economy_and_loadout_system(
             match item.item_type {
                 ItemType::Laser => {
                     loadout.equipped_lasers.push(item.id);
-                    player_input.weapon_archetype_override = None;
                 }
                 ItemType::ShieldGenerator | ItemType::SpeedGenerator => {
                     loadout.equipped_generators.push(item.id);
                 }
             }
-            loadout_changed = true;
+            hardware_changed = true;
         }
     }
 
@@ -388,7 +463,7 @@ pub fn process_economy_and_loadout_system(
             progression.credits -= cost.credits;
             progression.scrap -= cost.scrap;
             loadout.inventory[idx] = upgraded;
-            loadout_changed = true;
+            hardware_changed = true;
         }
     }
 
@@ -416,7 +491,7 @@ pub fn process_economy_and_loadout_system(
             );
             msgs.hull_changed
                 .write(ShipHullChangedMessage { hull: msg.hull });
-            loadout_changed = true;
+            hardware_changed = true;
         }
     }
 
@@ -440,7 +515,7 @@ pub fn process_economy_and_loadout_system(
         );
         msgs.hull_changed
             .write(ShipHullChangedMessage { hull: msg.hull });
-        loadout_changed = true;
+        hardware_changed = true;
     }
 
     // 9. Purchase Permanent Ship System Upgrades (Tier 0 -> Max Tier 4)
@@ -455,19 +530,21 @@ pub fn process_economy_and_loadout_system(
             progression.scrap -= cost.scrap;
             loadout.system_upgrades.increment(msg.kind);
             ammo.sync_capacities(&loadout.system_upgrades);
-            loadout_changed = true;
+            hardware_changed = true;
         }
     }
 
-    // Recompute stats & sync Player max HP and max shield when loadout/hull/upgrades changed
-    if loadout_changed {
-        let old_shield_bonus = loadout.stats.total_shield_bonus;
-        loadout.recalculate_stats();
-        let new_shield_bonus = loadout.stats.total_shield_bonus;
+    // Recompute stats & sync Player max HP and max shield when loadout/hull/upgrades/modulator changed
+    if hardware_changed || modulator_changed {
+        if hardware_changed {
+            loadout.recalculate_stats();
+        }
         let new_max_hp = loadout.effective_max_hp();
-        let base_shield = loadout.effective_base_shield();
+        let new_base_shield = loadout.effective_base_shield();
+        let new_shield_bonus = loadout.stats.total_shield_bonus;
+        let new_max_shield = loadout.effective_max_shield();
 
-        if let Ok((_, _, mut player_hp, mut player_shield, mut player_combatant)) =
+        if let Ok((_, _, _, mut player_hp, mut player_shield, mut player_combatant)) =
             player_q.single_mut()
         {
             player_combatant.hit_radius = loadout.hit_radius();
@@ -475,18 +552,17 @@ pub fn process_economy_and_loadout_system(
             player_hp.max = new_max_hp;
             player_hp.current = (player_hp.current + hp_delta).min(player_hp.max);
 
-            let prev_max_shield = player_shield.max;
-            let new_max_shield = base_shield + new_shield_bonus;
-            let shield_delta = (new_max_shield - prev_max_shield)
-                .max(new_shield_bonus - old_shield_bonus)
-                .max(0.0);
-            let updated = update_shield_with_bonus(
-                base_shield,
-                new_shield_bonus,
-                player_shield.current + shield_delta,
-            );
-            player_shield.max = updated.max_shield;
-            player_shield.current = updated.current_shield;
+            // Never grant free shield HP from switching Shield Modulators (e.g., into Bulwark);
+            // only hardware/hull flat shield gains add to current_shield.
+            let hardware_shield_delta = if hardware_changed {
+                ((new_base_shield + new_shield_bonus) - (old_base_shield + old_shield_bonus))
+                    .max(0.0)
+            } else {
+                0.0
+            };
+            player_shield.max = new_max_shield;
+            player_shield.current =
+                (player_shield.current + hardware_shield_delta).min(player_shield.max);
         }
     }
 }

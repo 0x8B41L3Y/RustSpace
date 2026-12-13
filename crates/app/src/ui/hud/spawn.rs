@@ -89,6 +89,75 @@ fn spawn_telemetry_panel(commands: &mut Commands) {
                     HudReactorBarText,
                     Color::srgb(0.55, 0.45, 1.0),
                 );
+                // Active Weapon Emitter (clickable to cycle) + Active Shield Modulator row
+                panel
+                    .spawn(Node {
+                        width: Val::Percent(100.0),
+                        flex_direction: FlexDirection::Row,
+                        column_gap: Val::Px(6.0),
+                        align_items: AlignItems::Center,
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        let emitter_style = UiButtonStyle::primary();
+                        row.spawn((
+                            UiButton,
+                            Hovered::default(),
+                            UiAction::CycleWeaponEmitter,
+                            emitter_style,
+                            UiTransform::IDENTITY,
+                            Node {
+                                flex_grow: 1.0,
+                                padding: UiRect::axes(Val::Px(6.0), Val::Px(3.0)),
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(4.0)),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                ..default()
+                            },
+                            BackgroundColor(emitter_style.normal_bg),
+                            BorderColor::all(emitter_style.normal_border),
+                        ))
+                        .with_children(|btn| {
+                            btn.spawn((
+                                HudEmitterText,
+                                Pickable::IGNORE,
+                                Text::new("EMIT: PULSE [Q]"),
+                                TextFont {
+                                    font_size: FontSize::Px(10.5),
+                                    ..default()
+                                },
+                                TextColor(Color::srgb(0.45, 0.96, 1.0)),
+                            ));
+                        });
+
+                        row.spawn((
+                            Pickable::IGNORE,
+                            Node {
+                                flex_grow: 1.0,
+                                padding: UiRect::axes(Val::Px(6.0), Val::Px(3.0)),
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(4.0)),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                ..default()
+                            },
+                            BackgroundColor(CARD_BG),
+                            BorderColor::all(DIM_BORDER),
+                        ))
+                        .with_children(|pill| {
+                            pill.spawn((
+                                HudModulatorText,
+                                Pickable::IGNORE,
+                                Text::new("MOD: DEFLECTOR"),
+                                TextFont {
+                                    font_size: FontSize::Px(10.5),
+                                    ..default()
+                                },
+                                TextColor(Color::srgb(0.65, 0.88, 1.0)),
+                            ));
+                        });
+                    });
                 panel.spawn((
                     HudStatusText,
                     Text::new("Initializing telemetry..."),
@@ -154,7 +223,7 @@ fn spawn_telemetry_panel(commands: &mut Commands) {
             .with_children(|p| {
                 spawn_label(
                     p,
-                    "WASD / Arrows: Move (Pilot) / Pan Camera (Tactical)\nTab: Toggle Pilot / Tactical Command View\nC / Home: Center Camera on Flagship (Tactical)\nLMB: Primary Fire (Pilot) | LMB Drag: Select Fleet (Tactical)\nRMB: Rockets (Pilot) | Move / Focus / Garrison Hub (Tactical)\nA+LMB: Attack-Move | S/H: Hold | G: Escort | Q (Tactical): Assign Selected to Sector Sweep\nCtrl+1-4: Bind Control Groups | 1-4: Recall (2x: Center)\nZ / X / V: Fleet Stances (Escort / Engage / Hold)\nSpace / F: Rockets | Shift: Dash | E: EMP | J: Jump Gate\n1-5: Switch Elemental Ammo (Pilot) | Scroll: Live Zoom\nM / F2: Empire Command Dashboard | I: Hangar | B: Shop | O / F10: Settings | `: Dev",
+                    "WASD / Arrows: Move (Pilot) / Pan Camera (Tactical)\nTab: Toggle Pilot / Tactical Command View\nC / Home: Center Camera on Flagship (Tactical)\nLMB: Primary Fire (Pilot) | LMB Drag: Select Fleet (Tactical)\nRMB: Rockets (Pilot) | Move / Focus / Garrison Hub (Tactical)\nQ (Pilot): Cycle Weapon Emitter | Q (Tactical): Assign Selected to Sector Sweep\nA+LMB: Attack-Move | S/H: Hold | G: Escort\nCtrl+1-4: Bind Control Groups | 1-4: Recall (2x: Center)\nZ / X / V: Fleet Stances (Escort / Engage / Hold)\nSpace / F: Rockets | Shift: Dash | E: EMP | J: Jump Gate\n1-5: Switch Elemental Ammo (Pilot) | Scroll: Live Zoom\nM / F2: Empire Command Dashboard | I: Hangar | B: Shop | O / F10: Settings | `: Dev",
                     11.5,
                     Color::srgb(0.78, 0.88, 0.95),
                 );

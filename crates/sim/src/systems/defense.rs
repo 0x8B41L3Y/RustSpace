@@ -200,7 +200,8 @@ pub fn defense_turret_system(
 ) {
     let dt = time.delta_secs();
     let now_secs = time.elapsed_secs_f64();
-    let thorns_ratio = loadout.stats.thorns_damage_ratio;
+    let player_shield_ratio = loadout.shield_damage_ratio();
+    let thorns_ratio = loadout.thorns_damage_ratio();
 
     let snapshots: Vec<TurretSnapshot> = turrets_q
         .iter()
@@ -313,6 +314,7 @@ pub fn defense_turret_system(
                                 LaserAmmoType::Plasma,
                                 now_secs,
                                 &config,
+                                player_shield_ratio,
                                 thorns_ratio,
                                 &spatial_index,
                                 &mut combatants_q,
@@ -351,6 +353,7 @@ pub fn defense_turret_system(
                                 LaserAmmoType::Cryo,
                                 now_secs,
                                 &config,
+                                player_shield_ratio,
                                 thorns_ratio,
                                 &spatial_index,
                                 &mut combatants_q,

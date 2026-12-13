@@ -8,7 +8,7 @@ use domain::industry::{
     FactoryKind, ForgeRecipe, ShipyardOutputMode, ShipyardRecipe, StructureKind,
 };
 use domain::loot::{LootKind, LootReward};
-use domain::models::{AlienType, AmmoPackKind, LaserAmmoType};
+use domain::models::{AlienType, AmmoPackKind, LaserAmmoType, ShieldModulatorId, WeaponEmitterId};
 use domain::progression::{ShipHullId, ShipUpgradeKind};
 use domain::save::SaveData;
 use domain::sector::SectorId;
@@ -178,6 +178,34 @@ pub struct LootCollectedMessage {
 pub struct MineDetonatedMessage {
     pub pos: Vec2,
     pub radius: f32,
+}
+
+/// Request to purchase and immediately activate a permanent Weapon Emitter.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PurchaseWeaponEmitterMessage {
+    pub emitter: WeaponEmitterId,
+}
+
+/// Request to activate an already-unlocked Weapon Emitter.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectWeaponEmitterMessage {
+    pub emitter: WeaponEmitterId,
+}
+
+/// Request to cycle to the next unlocked Weapon Emitter (in-flight hot-swap).
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CycleWeaponEmitterMessage;
+
+/// Request to purchase a permanent Shield Modulator (auto-activates only if out of combat).
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PurchaseShieldModulatorMessage {
+    pub modulator: ShieldModulatorId,
+}
+
+/// Request to switch to an already-unlocked Shield Modulator (blocked while in combat).
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectShieldModulatorMessage {
+    pub modulator: ShieldModulatorId,
 }
 
 /// Request to purchase a new playable Ship Hull (auto-equips upon purchase).

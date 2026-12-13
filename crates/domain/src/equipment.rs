@@ -1,9 +1,9 @@
 //! Equipment slot validation, Reactor MW power grid checks, and stat aggregation.
 
-use crate::config::{
-    AUTO_REPAIR_DELAY_MS, AUTO_REPAIR_MIN_DELAY_MS, MAX_THORNS_RATIO, laser_ammo_stats,
+use crate::config::{SHIELD_MODULATOR_COMBAT_LOCK_SECS, laser_ammo_stats, shield_modulator_def};
+use crate::models::{
+    CalculatedStats, InventoryItem, ItemType, LaserAmmoType, ShieldModulatorId, WeaponEmitterId,
 };
-use crate::models::{CalculatedStats, InventoryItem, ItemType, LaserAmmoType, WeaponArchetype};
 
 /// Result of updating max shield with equipment bonuses.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -58,7 +58,7 @@ pub fn calculate_total_power_draw(
     draw
 }
 
-/// Calculates aggregated stats from all currently equipped lasers and generators.
+/// Calculates aggregated pure hardware stats from all currently equipped lasers and generators.
 #[must_use]
 pub fn calculate_equipment_bonuses(
     inventory: &[InventoryItem],
@@ -70,10 +70,6 @@ pub fn calculate_equipment_bonuses(
     let mut total_shield_bonus = 0.0_f32;
     let mut total_speed_multiplier = 1.0_f32;
     let mut total_power_draw = 0.0_f32;
-    let mut regen_delay_reduction_ms = 0.0_f32;
-    let mut thorns_sum = 0.0_f32;
-
-    let mut archetype_counts = [0usize; 4];
 
     for item_id in equipped_lasers {
         if let Some(item) = inventory.iter().find(|i| &i.id == item_id) {
@@ -81,12 +77,6 @@ pub fn calculate_equipment_bonuses(
                 total_damage_bonus += dmg;
             }
             total_power_draw += item.stats.power_draw;
-
-            let archetype = item
-                .stats
-                .weapon_archetype
-                .unwrap_or(WeaponArchetype::Pulse);
-            archetype_counts[archetype_index(archetype)] += 1;
         }
     }
 
@@ -98,20 +88,9 @@ pub fn calculate_equipment_bonuses(
             if let Some(speed_bonus) = item.stats.speed_bonus {
                 total_speed_multiplier += speed_bonus;
             }
-            if let Some(reduction) = item.stats.regen_delay_reduction_ms {
-                regen_delay_reduction_ms += reduction;
-            }
-            if let Some(thorns) = item.stats.thorns_ratio {
-                thorns_sum += thorns;
-            }
             total_power_draw += item.stats.power_draw;
         }
     }
-
-    let dominant_weapon_archetype = select_dominant_archetype(archetype_counts);
-    let effective_regen_delay_ms =
-        (AUTO_REPAIR_DELAY_MS - regen_delay_reduction_ms).max(AUTO_REPAIR_MIN_DELAY_MS);
-    let thorns_damage_ratio = thorns_sum.clamp(0.0, MAX_THORNS_RATIO);
 
     CalculatedStats {
         total_damage_bonus,
@@ -120,38 +99,46 @@ pub fn calculate_equipment_bonuses(
         ammo_consumption: equipped_lasers.len().max(1) as u32,
         total_power_draw,
         max_power_capacity,
-        dominant_weapon_archetype,
-        effective_regen_delay_ms,
-        thorns_damage_ratio,
     }
 }
 
-const fn archetype_index(archetype: WeaponArchetype) -> usize {
-    match archetype {
-        WeaponArchetype::Pulse => 0,
-        WeaponArchetype::Flak => 1,
-        WeaponArchetype::Railgun => 2,
-        WeaponArchetype::Mortar => 3,
-    }
+/// Returns `true` when the player is allowed to switch their active [`ShieldModulatorId`]:
+/// either inside the Base Safe Zone OR at least `5.0s` have elapsed since taking damage.
+#[must_use]
+pub fn can_switch_shield_modulator(in_safe_zone: bool, secs_since_damage: f32) -> bool {
+    in_safe_zone
+        || (secs_since_damage.is_finite() && secs_since_damage >= SHIELD_MODULATOR_COMBAT_LOCK_SECS)
 }
 
-fn select_dominant_archetype(counts: [usize; 4]) -> WeaponArchetype {
-    const ORDER: [WeaponArchetype; 4] = [
-        WeaponArchetype::Pulse,
-        WeaponArchetype::Flak,
-        WeaponArchetype::Railgun,
-        WeaponArchetype::Mortar,
-    ];
+/// Computes effective max shield after applying the active [`ShieldModulatorId`]'s multiplier
+/// (`(base_max_shield + shield_bonus) * max_shield_mult`).
+#[must_use]
+pub fn calculate_effective_max_shield(
+    base_max_shield: f32,
+    shield_bonus: f32,
+    modulator: ShieldModulatorId,
+) -> f32 {
+    (base_max_shield + shield_bonus) * shield_modulator_def(modulator).max_shield_mult
+}
 
-    let mut best_idx = 0;
-    let mut best_count = 0;
-    for (i, &count) in counts.iter().enumerate() {
-        if count > best_count {
-            best_count = count;
-            best_idx = i;
-        }
+/// Cycles to the next unlocked [`WeaponEmitterId`] in canonical progression order,
+/// wrapping around to the first unlocked emitter.
+#[must_use]
+pub fn next_unlocked_weapon_emitter(
+    active: WeaponEmitterId,
+    unlocked: &[WeaponEmitterId],
+) -> WeaponEmitterId {
+    let ordered: Vec<WeaponEmitterId> = WeaponEmitterId::all()
+        .into_iter()
+        .filter(|id| unlocked.contains(id))
+        .collect();
+    if ordered.is_empty() {
+        return WeaponEmitterId::Pulse;
     }
-    ORDER[best_idx]
+    let Some(pos) = ordered.iter().position(|&id| id == active) else {
+        return ordered[0];
+    };
+    ordered[(pos + 1) % ordered.len()]
 }
 
 /// Returns the damage multiplier for `ammo_type`.
@@ -247,54 +234,54 @@ mod tests {
     #[test]
     fn can_equip_enforces_slot_limits_uniqueness_and_reactor_mw_cap() {
         let inv = sample_inventory();
-        let las_9 = inv.iter().find(|i| i.id == "las_9").unwrap(); // 22 MW
+        let las_4 = inv.iter().find(|i| i.id == "las_4").unwrap(); // 46 MW
 
         // Fits within 100 MW
         assert!(can_equip_item(
-            las_9,
+            las_4,
             &inv,
             &[],
             &[],
-            10,
-            10,
+            4,
+            5,
             PLAYER_BASE_REACTOR_POWER_MW
         ));
 
         // Duplicate rejected
         assert!(!can_equip_item(
-            las_9,
+            las_4,
             &inv,
-            &["las_9".to_string()],
+            &["las_4".to_string()],
             &[],
-            10,
-            10,
+            4,
+            5,
             PLAYER_BASE_REACTOR_POWER_MW
         ));
 
-        // Exceeds reactor MW budget (22 + 22 > 30 MW)
+        // Exceeds reactor MW budget (46 + 44 > 80 MW)
         assert!(!can_equip_item(
-            inv.iter().find(|i| i.id == "shd_9").unwrap(), // 22 MW
+            inv.iter().find(|i| i.id == "shd_4").unwrap(), // 44 MW
             &inv,
-            &["las_9".to_string()],
+            &["las_4".to_string()],
             &[],
-            10,
-            10,
-            30.0
+            4,
+            5,
+            80.0
         ));
     }
 
     #[test]
-    fn calculate_equipment_bonuses_aggregates_stats_archetype_regen_and_capped_thorns() {
+    fn calculate_equipment_bonuses_aggregates_pure_hardware_stats() {
         let inv = sample_inventory();
         let equipped_lasers = vec![
-            "las_6".to_string(),
-            "las_7".to_string(),
             "las_1".to_string(),
+            "las_2".to_string(),
+            "las_3".to_string(),
         ];
         let equipped_generators = vec![
-            "shd_1".to_string(), // Deflector (-250ms)
-            "shd_8".to_string(), // Reactive (0.15 thorns)
-            "spd_9".to_string(), // +12% speed
+            "shd_1".to_string(),
+            "shd_4".to_string(),
+            "spd_4".to_string(), // +16% speed
         ];
 
         let stats = calculate_equipment_bonuses(
@@ -304,61 +291,76 @@ mod tests {
             PLAYER_BASE_REACTOR_POWER_MW,
         );
 
-        assert!(approximately(stats.total_damage_bonus, 800.0, 1e-4));
-        assert!(approximately(stats.total_shield_bonus, 30_000.0, 1e-4));
-        assert!(approximately(stats.total_speed_multiplier, 1.12, 1e-4));
-        assert_eq!(stats.ammo_consumption, 3);
-        assert_eq!(stats.dominant_weapon_archetype, WeaponArchetype::Railgun);
         assert!(approximately(
-            stats.effective_regen_delay_ms,
-            AUTO_REPAIR_DELAY_MS - 250.0,
+            stats.total_damage_bonus,
+            180.0 + 350.0 + 600.0,
             1e-4
         ));
-        assert!(approximately(stats.thorns_damage_ratio, 0.15, 1e-4));
+        assert!(approximately(
+            stats.total_shield_bonus,
+            8_000.0 + 45_000.0,
+            1e-4
+        ));
+        assert!(approximately(stats.total_speed_multiplier, 1.16, 1e-4));
+        assert_eq!(stats.ammo_consumption, 3);
         assert!(approximately(
             stats.total_power_draw,
-            14.0 + 16.0 + 6.0 + 5.0 + 18.0 + 18.0,
+            14.0 + 22.0 + 32.0 + 12.0 + 44.0 + 34.0,
             1e-4
         ));
     }
 
     #[test]
-    fn thorns_ratio_is_capped_at_max() {
-        let mut custom = Vec::new();
-        let mut gen_ids = Vec::new();
-        for idx in 0..5 {
-            let id = format!("reactive_{idx}");
-            let mut item = InventoryItem::from(
-                item_catalog()
-                    .into_iter()
-                    .find(|i| i.id == "shd_8")
-                    .unwrap(),
-            );
-            item.id = id.clone();
-            custom.push(item);
-            gen_ids.push(id);
-        }
+    fn emitter_cycling_and_modulator_combat_lock_rules() {
+        assert_eq!(
+            next_unlocked_weapon_emitter(WeaponEmitterId::Pulse, &[WeaponEmitterId::Pulse]),
+            WeaponEmitterId::Pulse
+        );
+        let unlocked = vec![WeaponEmitterId::Pulse, WeaponEmitterId::Railgun];
+        assert_eq!(
+            next_unlocked_weapon_emitter(WeaponEmitterId::Pulse, &unlocked),
+            WeaponEmitterId::Railgun
+        );
+        assert_eq!(
+            next_unlocked_weapon_emitter(WeaponEmitterId::Railgun, &unlocked),
+            WeaponEmitterId::Pulse
+        );
 
-        let stats = calculate_equipment_bonuses(&custom, &[], &gen_ids, 200.0);
+        assert!(!can_switch_shield_modulator(false, 0.0));
+        assert!(!can_switch_shield_modulator(false, 4.99));
+        assert!(can_switch_shield_modulator(false, 5.0));
+        assert!(can_switch_shield_modulator(true, 0.0));
+
         assert!(approximately(
-            stats.thorns_damage_ratio,
-            MAX_THORNS_RATIO,
-            1e-5
+            calculate_effective_max_shield(6_000.0, 8_000.0, ShieldModulatorId::Deflector),
+            14_000.0,
+            1e-3
+        ));
+        assert!(approximately(
+            calculate_effective_max_shield(6_000.0, 8_000.0, ShieldModulatorId::Bulwark),
+            18_200.0,
+            1e-3
         ));
     }
 
     #[test]
     fn trim_loadout_for_hull_unequips_overflow_slots_and_power_without_deleting_inventory() {
         let inv = sample_inventory();
-        let mut lasers: Vec<String> = (1..=8).map(|i| format!("las_{i}")).collect();
-        let mut gens: Vec<String> = (1..=7).map(|i| format!("shd_{i}")).collect();
+        let mut lasers: Vec<String> = (1..=4).map(|i| format!("las_{i}")).collect();
+        let mut gens: Vec<String> = vec![
+            "shd_1".to_string(),
+            "shd_2".to_string(),
+            "shd_3".to_string(),
+            "shd_4".to_string(),
+            "spd_1".to_string(),
+        ];
 
-        // Trim to DartMk1 (6 lasers, 6 gens, 100 MW)
-        let removed = trim_loadout_for_hull(&inv, &mut lasers, &mut gens, 6, 6, 100.0);
+        // Trim from AegisTitan (4L / 5G) to DartMk1 (2L / 2G, 100 MW)
+        let removed = trim_loadout_for_hull(&inv, &mut lasers, &mut gens, 2, 2, 100.0);
         assert!(!removed.is_empty());
-        assert!(lasers.len() <= 6);
-        assert!(gens.len() <= 6);
+        assert!(lasers.len() <= 2);
+        assert!(gens.len() <= 2);
         assert!(calculate_total_power_draw(&inv, &lasers, &gens) <= 100.0 + 1e-4);
-        assert_eq!(inv.len(), 27, "inventory must remain untouched");
+        assert_eq!(inv.len(), 12, "inventory must remain untouched");
     }
 }

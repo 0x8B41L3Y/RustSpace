@@ -10,7 +10,7 @@ use domain::fleet::{EmpireReservePool, FleetAssignment, FleetStance, FleetUnitKi
 use domain::industry::{
     FactoryKind, ForgeRecipe, ShipyardOutputMode, StructureKind, sector_asteroid_nodes,
 };
-use domain::models::LaserAmmoType;
+use domain::models::{LaserAmmoType, ShieldModulatorId, WeaponEmitterId};
 use domain::progression::{ShipHullId, ShipUpgradeKind};
 use domain::save::{decode_and_validate_save, encode_save};
 use domain::sector::SectorId;
@@ -20,8 +20,9 @@ use sim::{
     FleetUnit, Health, LaunchSectorSweepMessage, LoadSaveDataMessage, MiningHub, NextAlienId,
     OutpostFactory, PlaceOutpostStructureMessage, Player, PlayerInput, PlayerLoadout,
     PlayerProgression, Position2D, PurchaseItemMessage, PurchaseReactorMessage,
-    PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, RecruitFleetUnitMessage,
-    ResetProgressMessage, SectorChangedMessage, SectorRaidEntry, SectorRaidState, SectorRegistry,
+    PurchaseShieldModulatorMessage, PurchaseShipHullMessage, PurchaseSystemUpgradeMessage,
+    PurchaseWeaponEmitterMessage, RecruitFleetUnitMessage, ResetProgressMessage,
+    SectorChangedMessage, SectorRaidEntry, SectorRaidState, SectorRegistry,
     SetFactoryPausedMessage, SetFactoryRecipeMessage, SetFleetStanceMessage,
     SetGlobalShipyardPauseMessage, Shield, ShipHullChangedMessage, SimClockTimers, SimTickCounter,
     UpgradeMiningHubMessage, extract_save_data_from_world, to_bevy_vec2,
@@ -34,7 +35,7 @@ fn save_encode_decode_reset_and_restore_full_state() {
     // 1. Grant resources & progression
     {
         let mut prog = app.world_mut().resource_mut::<PlayerProgression>();
-        prog.credits = 500_000;
+        prog.credits = 2_000_000;
         prog.scrap = 300;
         prog.ore = 1_450;
         prog.xp = 4_250;
@@ -44,10 +45,17 @@ fn save_encode_decode_reset_and_restore_full_state() {
         .resource_mut::<DefenseWaveState>()
         .highest_wave_cleared = 7;
 
-    // 2. Buy Bastion hull, equipment, reactor core, and permanent system upgrades
+    // 2. Buy Bastion hull, equipment, emitters/modulators, reactor core, and permanent system upgrades
     app.world_mut().write_message(PurchaseShipHullMessage {
         hull: ShipHullId::Bastion,
     });
+    app.world_mut().write_message(PurchaseWeaponEmitterMessage {
+        emitter: WeaponEmitterId::Mortar,
+    });
+    app.world_mut()
+        .write_message(PurchaseShieldModulatorMessage {
+            modulator: ShieldModulatorId::Bulwark,
+        });
     app.world_mut().write_message(PurchaseItemMessage {
         item_id: "las_4".to_string(),
     });
@@ -224,6 +232,19 @@ fn save_encode_decode_reset_and_restore_full_state() {
     let validated = decode_and_validate_save(&encoded).expect("decode & validate must succeed");
     assert_eq!(validated.sector, SectorId::AmberBelt);
     assert_eq!(validated.active_hull, ShipHullId::Bastion);
+    assert_eq!(validated.active_weapon_emitter, WeaponEmitterId::Mortar);
+    assert_eq!(
+        validated.unlocked_weapon_emitters,
+        vec![WeaponEmitterId::Pulse, WeaponEmitterId::Mortar]
+    );
+    assert_eq!(
+        validated.active_shield_modulator,
+        ShieldModulatorId::Bulwark
+    );
+    assert_eq!(
+        validated.unlocked_shield_modulators,
+        vec![ShieldModulatorId::Deflector, ShieldModulatorId::Bulwark]
+    );
     assert_eq!(validated.fleet_units.len(), 2);
     assert_eq!(validated.highest_defense_wave, 7);
     assert_eq!(validated.ore, 1_250);
@@ -318,6 +339,19 @@ fn save_encode_decode_reset_and_restore_full_state() {
         let loadout = app.world().resource::<PlayerLoadout>();
         assert_eq!(loadout.active_hull, ShipHullId::DartMk1);
         assert_eq!(loadout.owned_hulls, vec![ShipHullId::DartMk1]);
+        assert_eq!(loadout.active_weapon_emitter, WeaponEmitterId::Pulse);
+        assert_eq!(
+            loadout.unlocked_weapon_emitters,
+            vec![WeaponEmitterId::Pulse]
+        );
+        assert_eq!(
+            loadout.active_shield_modulator,
+            ShieldModulatorId::Deflector
+        );
+        assert_eq!(
+            loadout.unlocked_shield_modulators,
+            vec![ShieldModulatorId::Deflector]
+        );
         assert!(loadout.inventory.is_empty());
         assert!(loadout.purchased_reactors.is_empty());
         assert_eq!(loadout.system_upgrades.munitions_bay, 0);
@@ -385,6 +419,12 @@ fn save_encode_decode_reset_and_restore_full_state() {
         assert_eq!(loadout.active_hull, ShipHullId::Bastion);
         assert!(loadout.owns_hull(ShipHullId::Bastion));
         assert!(loadout.owns_hull(ShipHullId::DartMk1));
+        assert_eq!(loadout.active_weapon_emitter, WeaponEmitterId::Mortar);
+        assert!(loadout.owns_weapon_emitter(WeaponEmitterId::Pulse));
+        assert!(loadout.owns_weapon_emitter(WeaponEmitterId::Mortar));
+        assert_eq!(loadout.active_shield_modulator, ShieldModulatorId::Bulwark);
+        assert!(loadout.owns_shield_modulator(ShieldModulatorId::Deflector));
+        assert!(loadout.owns_shield_modulator(ShieldModulatorId::Bulwark));
         assert!(loadout.owns_item("las_4"));
         assert!(loadout.owns_item("shd_3"));
         assert!(loadout.is_equipped("las_4"));
@@ -411,7 +451,15 @@ fn save_encode_decode_reset_and_restore_full_state() {
         let (pos, hp, sh) = q.single(app.world()).unwrap();
         assert!(pos.0.distance(to_bevy_vec2(validated.player_pos)) < 1.0);
         assert!((hp.current - validated.player_hp).abs() < 1.0);
-        assert!((sh.current - validated.player_shield).abs() < 1.0);
+        // Bulwark expands max_shield by +30% without free HP on swap, so 2 ticks of out-of-combat
+        // regen after load may regenerate a small amount toward sh.max.
+        assert!(
+            sh.current >= validated.player_shield - 1.0 && sh.current <= sh.max + 1e-3,
+            "restored shield {} should be >= saved {} and <= max {}",
+            sh.current,
+            validated.player_shield,
+            sh.max
+        );
         assert!(hp.max >= 23_000.0);
     }
     {

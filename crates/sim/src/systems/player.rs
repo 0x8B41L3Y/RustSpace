@@ -130,7 +130,7 @@ pub fn player_auto_repair_system(
     let dt = time.delta_secs();
     let now_ms = (time.elapsed_secs_f64() * 1000.0) as f32;
     let last_hit_ms = (last_hit.0 * 1000.0) as f32;
-    let delay_ms = loadout.stats.effective_regen_delay_ms;
+    let delay_ms = loadout.effective_regen_delay_ms();
 
     let repairing = should_start_repair(
         health.current,

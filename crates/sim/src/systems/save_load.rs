@@ -87,6 +87,10 @@ pub fn extract_save_data(input: SaveSnapshotInput<'_>) -> SaveData {
         equipped_lasers: input.loadout.equipped_lasers.clone(),
         equipped_generators: input.loadout.equipped_generators.clone(),
         purchased_reactors: input.loadout.purchased_reactors.clone(),
+        active_weapon_emitter: input.loadout.active_weapon_emitter,
+        unlocked_weapon_emitters: input.loadout.unlocked_weapon_emitters.clone(),
+        active_shield_modulator: input.loadout.active_shield_modulator,
+        unlocked_shield_modulators: input.loadout.unlocked_shield_modulators.clone(),
         system_upgrades: input.loadout.system_upgrades,
         ammo_plasma: input.ammo.plasma,
         ammo_cryo: input.ammo.cryo,
@@ -308,7 +312,7 @@ pub fn save_load_system(
 
         let spawn_pos = to_bevy_vec2(PLAYER_SPAWN_POSITION);
         let max_hp = loadout.effective_max_hp();
-        let max_shield = loadout.effective_base_shield() + loadout.stats.total_shield_bonus;
+        let max_shield = loadout.effective_max_shield();
 
         if let Ok((
             mut pos,
@@ -370,6 +374,10 @@ pub fn save_load_system(
 
     loadout.active_hull = data.active_hull;
     loadout.owned_hulls = data.owned_hulls;
+    loadout.active_weapon_emitter = data.active_weapon_emitter;
+    loadout.unlocked_weapon_emitters = data.unlocked_weapon_emitters;
+    loadout.active_shield_modulator = data.active_shield_modulator;
+    loadout.unlocked_shield_modulators = data.unlocked_shield_modulators;
     loadout.system_upgrades = data.system_upgrades;
     loadout.inventory = data.inventory;
     loadout.equipped_lasers = data.equipped_lasers;
@@ -391,7 +399,6 @@ pub fn save_load_system(
     );
     loadout.recalculate_stats();
     player_input.selected_ammo = data.selected_ammo;
-    player_input.weapon_archetype_override = None;
 
     // 3. Restore ammo capacities and clamped reserves
     ammo.sync_capacities(&loadout.system_upgrades);
@@ -448,7 +455,7 @@ pub fn save_load_system(
     let clamped_pos = clamp_to_world_bounds(data.player_pos, sector_def.world_bounds);
     let arrival_pos = to_bevy_vec2(clamped_pos);
     let new_max_hp = loadout.effective_max_hp();
-    let new_max_shield = loadout.effective_base_shield() + loadout.stats.total_shield_bonus;
+    let new_max_shield = loadout.effective_max_shield();
 
     if let Ok((
         mut pos,

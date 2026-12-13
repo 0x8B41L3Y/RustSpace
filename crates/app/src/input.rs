@@ -9,17 +9,19 @@ use bevy::ui::Pressed;
 use bevy::ui_widgets::Button as UiButton;
 use bevy::window::PrimaryWindow;
 use domain::combat::is_destroyed;
+use domain::config::weapon_emitter_def;
 use domain::defense::{TurretKind, turret_sell_refund};
+use domain::equipment::next_unlocked_weapon_emitter;
 use domain::fleet::rect_from_drag_points;
 use domain::industry::{StructureKind, sector_supports_outposts};
-use domain::models::{Faction, LaserAmmoType, WeaponArchetype};
+use domain::models::{Faction, LaserAmmoType};
 use domain::sector::SectorId;
 use sim::{
     ActiveSector, AssignFleetToGarrisonMessage, AssignUnitsToSweepMessage, Combatant,
-    DefenseTurret, FleetOrderCommand, FleetStance, FleetUnit, FleetUnitDestroyedMessage, Health,
-    IssueFleetOrderMessage, MiningHub, OutpostFactory, PlaceOutpostStructureMessage,
-    PlaceTurretMessage, Player, PlayerInput, Position2D, SellTurretMessage, SetFleetStanceMessage,
-    from_bevy_vec2,
+    CycleWeaponEmitterMessage, DefenseTurret, FleetOrderCommand, FleetStance, FleetUnit,
+    FleetUnitDestroyedMessage, Health, IssueFleetOrderMessage, MiningHub, OutpostFactory,
+    PlaceOutpostStructureMessage, PlaceTurretMessage, Player, PlayerInput, PlayerLoadout,
+    Position2D, SellTurretMessage, SetFleetStanceMessage, from_bevy_vec2,
 };
 
 use crate::audio::UiSoundEvent;
@@ -207,10 +209,14 @@ pub fn bridge_os_input(
     mouse_buttons: Res<ButtonInput<MouseButton>>,
     control_mode: Res<ControlMode>,
     ui_state: Res<UiState>,
+    loadout: Res<PlayerLoadout>,
     ui_hovered: Query<(&Hovered, Has<Pressed>), With<UiButton>>,
     window_q: Query<&Window, With<PrimaryWindow>>,
     camera_q: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
     mut player_input: ResMut<PlayerInput>,
+    mut cycle_emitter_msgs: MessageWriter<CycleWeaponEmitterMessage>,
+    mut toast_msgs: MessageWriter<UiToastMessage>,
+    mut sound_msgs: MessageWriter<UiSoundEvent>,
 ) {
     // Always keep aim_world_pos synced to cursor for world hover/reticle/tactical queries
     if let (Ok(window), Ok((camera, cam_transform))) = (window_q.single(), camera_q.single())
@@ -235,27 +241,6 @@ pub fn bridge_os_input(
         }
     }
 
-    // Quick-test weapon archetype hotkeys: F1, F3, F4 (F2 toggles Empire Command Dashboard; F5 resets to loadout)
-    let hotkey_archetype = if keys.just_pressed(KeyCode::F1) {
-        Some(WeaponArchetype::Pulse)
-    } else if keys.just_pressed(KeyCode::F3) {
-        Some(WeaponArchetype::Railgun)
-    } else if keys.just_pressed(KeyCode::F4) {
-        Some(WeaponArchetype::Mortar)
-    } else {
-        None
-    };
-    if let Some(arch) = hotkey_archetype {
-        player_input.weapon_archetype_override =
-            if player_input.weapon_archetype_override == Some(arch) {
-                None
-            } else {
-                Some(arch)
-            };
-    } else if keys.just_pressed(KeyCode::F5) {
-        player_input.weapon_archetype_override = None;
-    }
-
     // In TacticalCommand mode, suppress flagship movement and weapon/ability firing so
     // WASD pans the tactical camera and LMB/RMB remain free for RTS selection & commands.
     if *control_mode == ControlMode::TacticalCommand {
@@ -269,6 +254,27 @@ pub fn bridge_os_input(
     }
 
     let blocked_by_ui = ui_blocks_world_input(&ui_state, &ui_hovered);
+
+    // In-flight Weapon Emitter hot-swap: Q (Pilot mode only; Q in Tactical assigns Sector Sweep)
+    if !blocked_by_ui && keys.just_pressed(KeyCode::KeyQ) {
+        if loadout.unlocked_weapon_emitters.len() > 1 {
+            let next = next_unlocked_weapon_emitter(
+                loadout.active_weapon_emitter,
+                &loadout.unlocked_weapon_emitters,
+            );
+            cycle_emitter_msgs.write(CycleWeaponEmitterMessage);
+            toast_msgs.write(UiToastMessage {
+                kind: ToastKind::Info,
+                text: format!("Weapon Emitter: {}", weapon_emitter_def(next).name),
+            });
+            sound_msgs.write(UiSoundEvent::Click);
+        } else {
+            toast_msgs.write(UiToastMessage {
+                kind: ToastKind::Info,
+                text: "Only Pulse Emitter unlocked (Unlock more in Shop [B])".to_string(),
+            });
+        }
+    }
 
     let up = keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp);
     let down = keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown);

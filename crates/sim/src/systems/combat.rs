@@ -92,6 +92,7 @@ pub(super) fn apply_combat_hit(
     ammo_type: LaserAmmoType,
     now_secs: f64,
     config: &WorldConfig,
+    player_shield_damage_ratio: f32,
     player_thorns_ratio: f32,
     spatial_index: &SpatialIndex,
     combatants_q: &mut CombatantHitQuery,
@@ -187,8 +188,12 @@ pub(super) fn apply_combat_hit(
             }
             (drain.drained_amount, 0.0)
         } else {
-            let dmg =
-                distribute_damage(damage, shield.current, health.current, SHIELD_DAMAGE_RATIO);
+            let shield_ratio = if is_player {
+                player_shield_damage_ratio
+            } else {
+                SHIELD_DAMAGE_RATIO
+            };
+            let dmg = distribute_damage(damage, shield.current, health.current, shield_ratio);
             shield.current = dmg.remaining_shield;
             health.current = dmg.remaining_hp;
             (dmg.shield_damage, dmg.hp_damage)

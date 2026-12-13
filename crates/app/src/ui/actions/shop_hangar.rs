@@ -1,6 +1,9 @@
 //! Shop, Hangar, Settings, and Save/Load pointer-click action handlers.
 
-use domain::config::{MAX_UPGRADE_TIER, ammo_pack_for, item_catalog, reactor_core_catalog};
+use domain::config::{
+    MAX_UPGRADE_TIER, ammo_pack_for, item_catalog, reactor_core_catalog, shield_modulator_def,
+    weapon_emitter_def,
+};
 use domain::economy::{can_afford, can_purchase_item, can_upgrade_item};
 use domain::equipment::can_equip_item;
 use domain::models::InventoryItem;
@@ -9,8 +12,10 @@ use domain::progression::{
 };
 use domain::settings::DisplaySettings;
 use sim::{
-    PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage, PurchaseShipHullMessage,
-    PurchaseSystemUpgradeMessage, SelectShipHullMessage, ToggleEquipMessage, UpgradeItemMessage,
+    PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage,
+    PurchaseShieldModulatorMessage, PurchaseShipHullMessage, PurchaseSystemUpgradeMessage,
+    PurchaseWeaponEmitterMessage, SelectShieldModulatorMessage, SelectShipHullMessage,
+    SelectWeaponEmitterMessage, ToggleEquipMessage, UpgradeItemMessage,
 };
 
 use crate::audio::{AudioCategory, UiSoundEvent};
@@ -25,6 +30,7 @@ pub(super) fn handle_shop_and_hangar(
     action: &UiAction,
     res: &UiActionResources,
     msgs: &mut UiActionMessages,
+    can_switch_modulator: bool,
 ) -> ClickResult {
     let out = match action {
         UiAction::BuyItem(id) => {
@@ -132,6 +138,104 @@ pub(super) fn handle_shop_and_hangar(
                     format!("+{} {}", pack.amount, pack.name),
                 );
                 (FLASH_GREEN, Some(UiSoundEvent::Success))
+            }
+        }
+        UiAction::BuyWeaponEmitter(emitter) => {
+            let def = weapon_emitter_def(*emitter);
+            if res.loadout.owns_weapon_emitter(*emitter) {
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            } else if !can_afford(res.progression.credits, def.price) {
+                toast(
+                    &mut msgs.toasts,
+                    ToastKind::Error,
+                    format!("Insufficient Credits for {} Emitter", def.name),
+                );
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            } else {
+                msgs.buy_emitter
+                    .write(PurchaseWeaponEmitterMessage { emitter: *emitter });
+                toast(
+                    &mut msgs.toasts,
+                    ToastKind::Success,
+                    format!("Unlocked & Activated {} Emitter", def.name),
+                );
+                (FLASH_GREEN, Some(UiSoundEvent::Success))
+            }
+        }
+        UiAction::SelectWeaponEmitter(emitter) => {
+            let def = weapon_emitter_def(*emitter);
+            if res.loadout.owns_weapon_emitter(*emitter)
+                && res.loadout.active_weapon_emitter != *emitter
+            {
+                msgs.select_emitter
+                    .write(SelectWeaponEmitterMessage { emitter: *emitter });
+                toast(
+                    &mut msgs.toasts,
+                    ToastKind::Info,
+                    format!("Weapon Emitter: {}", def.name),
+                );
+                (FLASH_CYAN, Some(UiSoundEvent::Click))
+            } else {
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            }
+        }
+        UiAction::BuyShieldModulator(modulator) => {
+            let def = shield_modulator_def(*modulator);
+            if res.loadout.owns_shield_modulator(*modulator) {
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            } else if !can_afford(res.progression.credits, def.price) {
+                toast(
+                    &mut msgs.toasts,
+                    ToastKind::Error,
+                    format!("Insufficient Credits for {} Modulator", def.name),
+                );
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            } else {
+                msgs.buy_modulator.write(PurchaseShieldModulatorMessage {
+                    modulator: *modulator,
+                });
+                if can_switch_modulator {
+                    toast(
+                        &mut msgs.toasts,
+                        ToastKind::Success,
+                        format!("Unlocked & Activated {} Shield Modulator", def.name),
+                    );
+                } else {
+                    toast(
+                        &mut msgs.toasts,
+                        ToastKind::Warning,
+                        format!(
+                            "Unlocked {} Shield Modulator (Equip out of combat in Hangar)",
+                            def.name
+                        ),
+                    );
+                }
+                (FLASH_GREEN, Some(UiSoundEvent::Success))
+            }
+        }
+        UiAction::SelectShieldModulator(modulator) => {
+            let def = shield_modulator_def(*modulator);
+            if !res.loadout.owns_shield_modulator(*modulator)
+                || res.loadout.active_shield_modulator == *modulator
+            {
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            } else if !can_switch_modulator {
+                toast(
+                    &mut msgs.toasts,
+                    ToastKind::Error,
+                    "Cannot switch Shield Modulator while in combat (wait 5s or dock at Base)",
+                );
+                (FLASH_RED, Some(UiSoundEvent::Error))
+            } else {
+                msgs.select_modulator.write(SelectShieldModulatorMessage {
+                    modulator: *modulator,
+                });
+                toast(
+                    &mut msgs.toasts,
+                    ToastKind::Success,
+                    format!("Shield Modulator: {}", def.name),
+                );
+                (FLASH_CYAN, Some(UiSoundEvent::Success))
             }
         }
         UiAction::BuyShipHull(hull) => {

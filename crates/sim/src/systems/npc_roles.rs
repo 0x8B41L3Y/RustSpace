@@ -332,7 +332,8 @@ pub fn sapper_mine_system(
 ) {
     let dt = time.delta_secs();
     let now_secs = time.elapsed_secs_f64();
-    let thorns_ratio = loadout.stats.thorns_damage_ratio;
+    let player_shield_ratio = loadout.shield_damage_ratio();
+    let thorns_ratio = loadout.thorns_damage_ratio();
 
     let mut nearby: Vec<Entity> = Vec::with_capacity(16);
     let mut blast_targets: Vec<Entity> = Vec::with_capacity(16);
@@ -449,6 +450,7 @@ pub fn sapper_mine_system(
                     LaserAmmoType::Plasma,
                     now_secs,
                     &config,
+                    player_shield_ratio,
                     thorns_ratio,
                     &spatial_index,
                     &mut combatants_q,

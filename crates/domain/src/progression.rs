@@ -68,8 +68,8 @@ pub const fn ship_hull_def(hull: ShipHullId) -> ShipHullDef {
             class_label: "Starter Fighter",
             price: 0,
             hit_radius: 28.0,
-            laser_slots: 6,
-            generator_slots: 6,
+            laser_slots: 2,
+            generator_slots: 2,
             base_hp: 10_000.0,
             base_shield: 6_000.0,
             base_reactor_mw: 100.0,
@@ -85,8 +85,8 @@ pub const fn ship_hull_def(hull: ShipHullId) -> ShipHullDef {
             class_label: "Interceptor",
             price: 65_000,
             hit_radius: 24.0,
-            laser_slots: 7,
-            generator_slots: 8,
+            laser_slots: 3,
+            generator_slots: 3,
             base_hp: 9_000.0,
             base_shield: 6_500.0,
             base_reactor_mw: 115.0,
@@ -102,8 +102,8 @@ pub const fn ship_hull_def(hull: ShipHullId) -> ShipHullDef {
             class_label: "Heavy Cruiser",
             price: 160_000,
             hit_radius: 34.0,
-            laser_slots: 10,
-            generator_slots: 10,
+            laser_slots: 3,
+            generator_slots: 4,
             base_hp: 20_000.0,
             base_shield: 10_000.0,
             base_reactor_mw: 145.0,
@@ -119,8 +119,8 @@ pub const fn ship_hull_def(hull: ShipHullId) -> ShipHullDef {
             class_label: "Dreadnought",
             price: 350_000,
             hit_radius: 40.0,
-            laser_slots: 12,
-            generator_slots: 12,
+            laser_slots: 4,
+            generator_slots: 5,
             base_hp: 32_000.0,
             base_shield: 16_000.0,
             base_reactor_mw: 185.0,
@@ -380,11 +380,13 @@ mod tests {
         let titan = ship_hull_def(ShipHullId::AegisTitan);
 
         assert_eq!(dart.price, 0);
-        assert_eq!((dart.laser_slots, dart.generator_slots), (6, 6));
+        assert_eq!((dart.laser_slots, dart.generator_slots), (2, 2));
+        assert_eq!((valk.laser_slots, valk.generator_slots), (3, 3));
+        assert_eq!((bastion.laser_slots, bastion.generator_slots), (3, 4));
         assert!(approximately(valk.dash_cooldown_mult, 0.65, 1e-4));
         assert!(approximately(bastion.weapon_damage_mult, 1.15, 1e-4));
         assert_eq!(titan.rocket_salvo_count, 5);
-        assert_eq!((titan.laser_slots, titan.generator_slots), (12, 12));
+        assert_eq!((titan.laser_slots, titan.generator_slots), (4, 5));
     }
 
     #[test]

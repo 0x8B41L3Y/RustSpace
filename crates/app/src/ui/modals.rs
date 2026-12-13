@@ -8,13 +8,15 @@ use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui_widgets::Button as UiButton;
 use domain::combat::is_destroyed;
+use domain::equipment::can_switch_shield_modulator;
 use domain::fleet::FleetAssignment;
 use domain::industry::structure_stats;
 use sim::{
     AmmoStock, DefenseCoreDestroyedMessage, DefenseWaveClearedMessage, DefenseWaveStartedMessage,
-    EmpireOverviewCache, EmpireReserveState, FleetTransitRegistry, FleetUnit, Health,
+    EmpireOverviewCache, EmpireReserveState, FleetTransitRegistry, FleetUnit, Health, LastHitTime,
     OutpostRaidStartedMessage, OutpostStructureDestroyedMessage, OutpostStructurePlacedMessage,
-    PlayerLoadout, PlayerProgression, SectorRegistry, Shield, SimPaused,
+    Player, PlayerLoadout, PlayerProgression, Position2D, SectorRegistry, Shield, SimPaused,
+    WorldConfig, from_bevy_vec2,
 };
 
 use crate::audio::UiSoundEvent;
@@ -134,6 +136,8 @@ pub(super) struct ModalRebuildTracker {
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct ModalRebuildResources<'w> {
+    sim_time: Res<'w, Time<Fixed>>,
+    config: Res<'w, WorldConfig>,
     settings: Res<'w, AppSettings>,
     save_state: Res<'w, SaveRuntimeState>,
     progression: Res<'w, PlayerProgression>,
@@ -149,6 +153,7 @@ pub(super) fn rebuild_modal_if_dirty(
     mut commands: Commands,
     mut ui_state: ResMut<UiState>,
     res: ModalRebuildResources,
+    player_q: Query<(&Position2D, &LastHitTime), With<Player>>,
     fleet_q: Query<(&FleetUnit, &Health, &Shield)>,
     mut tracker: Local<ModalRebuildTracker>,
     existing_modal_q: Query<Entity, With<ModalRoot>>,
@@ -221,6 +226,12 @@ pub(super) fn rebuild_modal_if_dirty(
             roster.sort_by_key(|e| e.id);
             tracker.last_wing_count = roster.len();
 
+            let can_switch_modulator = player_q.single().ok().is_some_and(|(pos, last_hit)| {
+                let in_safe_zone = res.config.is_in_safe_zone(from_bevy_vec2(pos.0));
+                let secs_since_damage = (res.sim_time.elapsed_secs_f64() - last_hit.0) as f32;
+                can_switch_shield_modulator(in_safe_zone, secs_since_damage)
+            });
+
             if active_modal == ActiveModal::Shop {
                 shop::spawn_shop_modal(
                     &mut commands,
@@ -229,9 +240,16 @@ pub(super) fn rebuild_modal_if_dirty(
                     &res.loadout,
                     &res.ammo,
                     &roster,
+                    can_switch_modulator,
                 );
             } else {
-                hangar::spawn_hangar_modal(&mut commands, &res.progression, &res.loadout, &roster);
+                hangar::spawn_hangar_modal(
+                    &mut commands,
+                    &res.progression,
+                    &res.loadout,
+                    &roster,
+                    can_switch_modulator,
+                );
             }
         }
         ActiveModal::Settings => {

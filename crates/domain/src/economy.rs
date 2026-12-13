@@ -147,10 +147,10 @@ mod tests {
 
     #[test]
     fn shop_queries_filter_by_category() {
-        assert_eq!(get_shop_items(ShopCategory::All).len(), 27);
-        assert_eq!(get_shop_items(ShopCategory::Lasers).len(), 9);
-        assert_eq!(get_shop_items(ShopCategory::Shields).len(), 9);
-        assert_eq!(get_shop_items(ShopCategory::Speed).len(), 9);
+        assert_eq!(get_shop_items(ShopCategory::All).len(), 12);
+        assert_eq!(get_shop_items(ShopCategory::Lasers).len(), 4);
+        assert_eq!(get_shop_items(ShopCategory::Shields).len(), 4);
+        assert_eq!(get_shop_items(ShopCategory::Speed).len(), 4);
     }
 
     #[test]
@@ -194,7 +194,7 @@ mod tests {
 
         let upgraded = calculate_upgraded_item(&item).unwrap();
         assert_eq!(upgraded.tier, 2);
-        assert!(approximately(upgraded.stats.damage.unwrap(), 115.0, 1e-4));
+        assert!(approximately(upgraded.stats.damage.unwrap(), 207.0, 1e-4));
 
         item.tier = MAX_UPGRADE_TIER;
         assert!(!can_upgrade_item(&item, u32::MAX, u32::MAX));

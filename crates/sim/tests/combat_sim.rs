@@ -10,11 +10,12 @@ use bevy::ecs::schedule::{LogLevel, ScheduleBuildSettings, SingleThreadedExecuto
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use domain::config::alien_hit_radius;
-use domain::models::{AlienBehavior, AlienType, Faction, LaserAmmoType, WeaponArchetype};
+use domain::models::{AlienBehavior, AlienType, Faction, LaserAmmoType, WeaponEmitterId};
 use sim::{
     Alien, AlienWander, AmmoStock, Combatant, DashState, FireCooldown, Health, HomingRocket,
     LaserProjectile, LastHitTime, Player, PlayerDestroyedMessage, PlayerInput, PlayerProgression,
-    Position2D, SIM_FIXED_HZ, Shield, SimPlugin, SniperTelegraph, StatusEffects, WorldConfig,
+    Position2D, PurchaseWeaponEmitterMessage, SIM_FIXED_HZ, Shield, SimPlugin, SniperTelegraph,
+    StatusEffects, WorldConfig,
 };
 
 fn build_headless_sim_app(shuffle_seed: u64) -> App {
@@ -593,11 +594,16 @@ fn test_elemental_ammo_status_effects_and_chain_lightning() {
 }
 
 #[test]
-fn test_weapon_archetypes_flak_railgun_mortar() {
+fn test_weapon_emitters_flak_railgun_mortar() {
     // --- 1. Flak spawns 5 projectiles ---
     {
         let mut app = build_headless_sim_app(0xAAAA_0001);
         clear_all_aliens(&mut app);
+        app.world_mut().resource_mut::<PlayerProgression>().credits = 500_000;
+        app.world_mut().write_message(PurchaseWeaponEmitterMessage {
+            emitter: WeaponEmitterId::Flak,
+        });
+        step_fixed_ticks(&mut app, 1);
         {
             let mut q = app
                 .world_mut()
@@ -607,7 +613,6 @@ fn test_weapon_archetypes_flak_railgun_mortar() {
         {
             let mut input = app.world_mut().resource_mut::<PlayerInput>();
             input.aim_world_pos = Vec2::new(2500.0, 2000.0);
-            input.weapon_archetype_override = Some(WeaponArchetype::Flak);
             input.fire_primary = true;
         }
         step_fixed_ticks(&mut app, 1);
@@ -624,6 +629,11 @@ fn test_weapon_archetypes_flak_railgun_mortar() {
     {
         let mut app = build_headless_sim_app(0xAAAA_0002);
         clear_all_aliens(&mut app);
+        app.world_mut().resource_mut::<PlayerProgression>().credits = 500_000;
+        app.world_mut().write_message(PurchaseWeaponEmitterMessage {
+            emitter: WeaponEmitterId::Railgun,
+        });
+        step_fixed_ticks(&mut app, 1);
         {
             let mut q = app
                 .world_mut()
@@ -650,7 +660,6 @@ fn test_weapon_archetypes_flak_railgun_mortar() {
         {
             let mut input = app.world_mut().resource_mut::<PlayerInput>();
             input.aim_world_pos = Vec2::new(2500.0, 2000.0);
-            input.weapon_archetype_override = Some(WeaponArchetype::Railgun);
             input.fire_primary = true;
         }
         step_fixed_ticks(&mut app, 1);
@@ -670,6 +679,11 @@ fn test_weapon_archetypes_flak_railgun_mortar() {
     {
         let mut app = build_headless_sim_app(0xAAAA_0003);
         clear_all_aliens(&mut app);
+        app.world_mut().resource_mut::<PlayerProgression>().credits = 500_000;
+        app.world_mut().write_message(PurchaseWeaponEmitterMessage {
+            emitter: WeaponEmitterId::Mortar,
+        });
+        step_fixed_ticks(&mut app, 1);
         {
             let mut q = app
                 .world_mut()
@@ -696,7 +710,6 @@ fn test_weapon_archetypes_flak_railgun_mortar() {
         {
             let mut input = app.world_mut().resource_mut::<PlayerInput>();
             input.aim_world_pos = Vec2::new(2160.0, 2000.0);
-            input.weapon_archetype_override = Some(WeaponArchetype::Mortar);
             input.fire_primary = true;
         }
         step_fixed_ticks(&mut app, 1);

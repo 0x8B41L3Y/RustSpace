@@ -48,14 +48,13 @@ This repository is a clean, high-performance **Rust + Bevy 0.20.1** port of a pr
 ## 6. Spec-Driven Execution Rule
 - When given a feature spec without explicit file paths, inspect `ARCHITECTURE.md` and the relevant modules first, plan the cleanest placement within existing crate/module boundaries, and add headless `crates/sim` tests covering every stated acceptance scenario (including off-screen simulation and save/load/reset paths where applicable).
 
-## 7. Save-Schema Synchronization Rule & Backward Compatibility
-- Whenever ANY task adds, renames, or modifies persistent player state (e.g., progression counters, inventory/equipment, ship hulls, system upgrades, sectors, quests/bounties, or ammo types), you MUST audit and update:
+## 7. Save-Schema Synchronization Rule (Pre-Launch Policy)
+- Whenever ANY task adds, renames, or modifies persistent player state (e.g., progression counters, inventory/equipment, weapon emitters, shield modulators, ship hulls, system upgrades, sectors, or ammo types), you MUST audit and update:
   1. `crates/domain/src/save.rs` (`SaveData` fields + `decode_and_validate_save` validation checks).
   2. `crates/sim` (`extract_save_data` and `LoadSaveDataMessage` / `ResetProgressMessage` handlers).
-  3. `crates/sim/tests/save_load.rs` (asserting the new field survives a full save -> encode -> decode -> restore round-trip).
-- **Backward Compatibility Policy:**
-  - Additive fields on `SaveData` MUST use `#[serde(default)]` so existing `saves/autosave.json` and exported save files remain loadable.
-  - Breaking structural changes MUST increment `SAVE_FORMAT_VERSION` and include an explicit migration step from previous versions in `decode_and_validate_save`.
+  3. `crates/sim/tests/save_load.rs` (asserting the new field survives a full save -> encode -> decode -> restore round-trip and reset).
+- **Pre-Launch Policy:**
+  - Backward-compatible save-file migrations are **deferred until launch**. Do NOT keep dead legacy fields or frozen obsolete save fixtures—bump `SAVE_FORMAT_VERSION` cleanly so incompatible older saves are rejected by version mismatch, and update save test fixtures to match the current schema.
 
 ## 8. Mandatory Verification Gate
 Before marking ANY task complete, run `./scripts/verify.sh` and confirm all 5 checks pass with 0 warnings and 0 errors:

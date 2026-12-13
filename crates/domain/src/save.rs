@@ -7,7 +7,9 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{MAX_UPGRADE_TIER, item_catalog, reactor_core_catalog};
-use crate::equipment::{calculate_equipment_bonuses, trim_loadout_for_hull};
+use crate::equipment::{
+    calculate_effective_max_shield, calculate_equipment_bonuses, trim_loadout_for_hull,
+};
 use crate::fleet::{
     EmpireReservePool, FleetStance, FleetUnitKind, MAX_SECTOR_FLEET_UNITS, SavedGarrisonUnit,
     TransitSquad, calculate_transit_duration, fleet_unit_stats, hull_command_capacity,
@@ -16,7 +18,9 @@ use crate::industry::{
     MAX_MINING_HUB_TIER, SavedOffscreenRaid, SavedSectorRaidState, SavedSectorState,
     sector_is_contested_for_raids, sector_supports_outposts, structure_max_pools,
 };
-use crate::models::{InventoryItem, ItemType, LaserAmmoType, Position};
+use crate::models::{
+    InventoryItem, ItemType, LaserAmmoType, Position, ShieldModulatorId, WeaponEmitterId,
+};
 use crate::movement::clamp_to_world_bounds;
 use crate::progression::{
     MAX_SHIP_UPGRADE_TIER, ShipHullId, ShipSystemUpgrades, calculate_effective_ammo_capacities,
@@ -25,7 +29,7 @@ use crate::progression::{
 use crate::sector::{SectorId, sector_definition};
 
 /// Current save file schema version.
-pub const SAVE_FORMAT_VERSION: u32 = 1;
+pub const SAVE_FORMAT_VERSION: u32 = 2;
 
 /// Maximum accepted raw JSON size (1 MiB) to guard against oversized/corrupt inputs.
 pub const MAX_SAVE_JSON_BYTES: usize = 1024 * 1024;
@@ -81,6 +85,10 @@ pub struct SaveData {
     pub equipped_lasers: Vec<String>,
     pub equipped_generators: Vec<String>,
     pub purchased_reactors: Vec<String>,
+    pub active_weapon_emitter: WeaponEmitterId,
+    pub unlocked_weapon_emitters: Vec<WeaponEmitterId>,
+    pub active_shield_modulator: ShieldModulatorId,
+    pub unlocked_shield_modulators: Vec<ShieldModulatorId>,
     pub system_upgrades: ShipSystemUpgrades,
     pub ammo_plasma: u32,
     pub ammo_cryo: u32,
@@ -134,6 +142,8 @@ pub enum SaveValidationError {
         tier: u8,
     },
     ActiveHullNotOwned,
+    ActiveWeaponEmitterNotUnlocked,
+    ActiveShieldModulatorNotUnlocked,
     EquippedItemNotInInventory(String),
     DuplicateSectorOutpost(SectorId),
     InvalidTransitDestination(SectorId),
@@ -165,6 +175,13 @@ impl fmt::Display for SaveValidationError {
                 tier,
             } => write!(f, "Invalid upgrade tier {tier} for {item_or_system}"),
             Self::ActiveHullNotOwned => write!(f, "Active ship hull is not in owned hulls list"),
+            Self::ActiveWeaponEmitterNotUnlocked => {
+                write!(f, "Active weapon emitter is not in unlocked emitters list")
+            }
+            Self::ActiveShieldModulatorNotUnlocked => write!(
+                f,
+                "Active shield modulator is not in unlocked modulators list"
+            ),
             Self::EquippedItemNotInInventory(id) => {
                 write!(f, "Equipped item '{id}' is missing from inventory")
             }
@@ -347,12 +364,6 @@ pub fn validate_and_normalize_save_data(
         if let Some(speed) = item.stats.speed_bonus {
             check_non_negative_finite(speed, "item.stats.speed_bonus")?;
         }
-        if let Some(regen_red) = item.stats.regen_delay_reduction_ms {
-            check_non_negative_finite(regen_red, "item.stats.regen_delay_reduction_ms")?;
-        }
-        if let Some(thorns) = item.stats.thorns_ratio {
-            check_non_negative_finite(thorns, "item.stats.thorns_ratio")?;
-        }
     }
 
     // 3. Validate purchased reactor core IDs
@@ -380,9 +391,21 @@ pub fn validate_and_normalize_save_data(
         }
     }
 
-    // 5. Validate hull ownership
+    // 5. Validate hull, weapon emitter, and shield modulator ownership
     if !data.owned_hulls.contains(&data.active_hull) {
         return Err(SaveValidationError::ActiveHullNotOwned);
+    }
+    if !data
+        .unlocked_weapon_emitters
+        .contains(&data.active_weapon_emitter)
+    {
+        return Err(SaveValidationError::ActiveWeaponEmitterNotUnlocked);
+    }
+    if !data
+        .unlocked_shield_modulators
+        .contains(&data.active_shield_modulator)
+    {
+        return Err(SaveValidationError::ActiveShieldModulatorNotUnlocked);
     }
 
     // 6. Validate every equipped laser/generator exists in inventory, is unique, and matches slot type
@@ -434,6 +457,34 @@ pub fn validate_and_normalize_save_data(
     }
     data.owned_hulls = unique_hulls;
 
+    let mut unique_emitters = Vec::with_capacity(data.unlocked_weapon_emitters.len().max(1));
+    if !data
+        .unlocked_weapon_emitters
+        .contains(&WeaponEmitterId::Pulse)
+    {
+        unique_emitters.push(WeaponEmitterId::Pulse);
+    }
+    for emitter in data.unlocked_weapon_emitters {
+        if !unique_emitters.contains(&emitter) {
+            unique_emitters.push(emitter);
+        }
+    }
+    data.unlocked_weapon_emitters = unique_emitters;
+
+    let mut unique_modulators = Vec::with_capacity(data.unlocked_shield_modulators.len().max(1));
+    if !data
+        .unlocked_shield_modulators
+        .contains(&ShieldModulatorId::Deflector)
+    {
+        unique_modulators.push(ShieldModulatorId::Deflector);
+    }
+    for modulator in data.unlocked_shield_modulators {
+        if !unique_modulators.contains(&modulator) {
+            unique_modulators.push(modulator);
+        }
+    }
+    data.unlocked_shield_modulators = unique_modulators;
+
     let mut unique_reactors = Vec::with_capacity(data.purchased_reactors.len());
     let mut reactor_bonus_mw = 0.0_f32;
     for reactor_id in data.purchased_reactors {
@@ -470,9 +521,11 @@ pub fn validate_and_normalize_save_data(
         max_power_mw,
     );
     data.player_hp = data.player_hp.clamp(1.0, hull_stats.max_hp);
-    data.player_shield = data
-        .player_shield
-        .min(hull_stats.base_shield + eq_stats.total_shield_bonus);
+    data.player_shield = data.player_shield.min(calculate_effective_max_shield(
+        hull_stats.base_shield,
+        eq_stats.total_shield_bonus,
+        data.active_shield_modulator,
+    ));
 
     // Clamp ammo & rocket stocks to effective upgraded capacities and reserve pool to sanity ceiling
     let ammo_caps = calculate_effective_ammo_capacities(&data.system_upgrades);
@@ -680,6 +733,13 @@ mod tests {
             equipped_lasers: vec!["las_1".to_string()],
             equipped_generators: vec!["shd_1".to_string()],
             purchased_reactors: vec!["reactor_1".to_string()],
+            active_weapon_emitter: WeaponEmitterId::Mortar,
+            unlocked_weapon_emitters: vec![WeaponEmitterId::Pulse, WeaponEmitterId::Mortar],
+            active_shield_modulator: ShieldModulatorId::Bulwark,
+            unlocked_shield_modulators: vec![
+                ShieldModulatorId::Deflector,
+                ShieldModulatorId::Bulwark,
+            ],
             system_upgrades: ShipSystemUpgrades {
                 munitions_bay: 2,
                 missile_silo: 1,
@@ -888,13 +948,29 @@ mod tests {
         );
 
         let mut missing_eq = sample_save_data();
-        missing_eq.equipped_lasers.push("las_9".to_string());
+        missing_eq.equipped_lasers.push("las_4".to_string());
         let encoded = encode_save(&missing_eq, 100).unwrap();
         assert_eq!(
             decode_and_validate_save(&encoded),
             Err(SaveValidationError::EquippedItemNotInInventory(
-                "las_9".to_string()
+                "las_4".to_string()
             ))
+        );
+
+        let mut locked_emitter = sample_save_data();
+        locked_emitter.active_weapon_emitter = WeaponEmitterId::Railgun;
+        let encoded = encode_save(&locked_emitter, 100).unwrap();
+        assert_eq!(
+            decode_and_validate_save(&encoded),
+            Err(SaveValidationError::ActiveWeaponEmitterNotUnlocked)
+        );
+
+        let mut locked_modulator = sample_save_data();
+        locked_modulator.active_shield_modulator = ShieldModulatorId::Reactive;
+        let encoded = encode_save(&locked_modulator, 100).unwrap();
+        assert_eq!(
+            decode_and_validate_save(&encoded),
+            Err(SaveValidationError::ActiveShieldModulatorNotUnlocked)
         );
     }
 
@@ -949,6 +1025,10 @@ mod tests {
             equipped_lasers: laser_ids,
             equipped_generators: vec![],
             purchased_reactors: vec![],
+            active_weapon_emitter: WeaponEmitterId::Pulse,
+            unlocked_weapon_emitters: vec![WeaponEmitterId::Pulse],
+            active_shield_modulator: ShieldModulatorId::Deflector,
+            unlocked_shield_modulators: vec![ShieldModulatorId::Deflector],
             system_upgrades: ShipSystemUpgrades::default(),
             ammo_plasma: 500,
             ammo_cryo: 0,
@@ -979,87 +1059,53 @@ mod tests {
     }
 
     #[test]
-    fn golden_v1_save_remains_loadable() {
-        // Frozen v1 SaveFileEnvelope JSON fixture — DO NOT regenerate unless bumping
-        // SAVE_FORMAT_VERSION with a verified migration path in `decode_and_validate_save`.
-        const FROZEN_V1_SAVE_JSON: &str = r#"{
-  "version": 1,
-  "checksum": 3946468669727667133,
-  "saved_at_unix": 1733600000,
-  "data": {
-    "sector": "AmberBelt",
-    "player_pos": {
-      "x": 1500.0,
-      "y": 2200.0
-    },
-    "player_hp": 18500.0,
-    "player_shield": 9200.0,
-    "xp": 12340,
-    "credits": 85000,
-    "scrap": 140,
-    "aliens_defeated": 42,
-    "active_hull": "Bastion",
-    "owned_hulls": [
-      "DartMk1",
-      "Bastion"
-    ],
-    "inventory": [
-      {
-        "id": "las_1",
-        "name": "Pulse Laser Mk-I",
-        "item_type": "Laser",
-        "tier": 1,
-        "price": 10000,
-        "description": "Entry-level rapid pulse cannon",
-        "stats": {
-          "damage": 100.0,
-          "shield": null,
-          "speed_bonus": null,
-          "power_draw": 6.0,
-          "weapon_archetype": "Pulse",
-          "shield_archetype": null,
-          "regen_delay_reduction_ms": null,
-          "thorns_ratio": null
-        },
-        "equipped": true
-      }
-    ],
-    "equipped_lasers": [
-      "las_1"
-    ],
-    "equipped_generators": [],
-    "purchased_reactors": [
-      "reactor_1"
-    ],
-    "system_upgrades": {
-      "munitions_bay": 2,
-      "missile_silo": 1,
-      "tractor_beam": 3,
-      "nanite_repair": 1,
-      "hull_plating": 2
-    },
-    "ammo_plasma": 1800,
-    "ammo_cryo": 120,
-    "ammo_acid": 60,
-    "ammo_arc": 25,
-    "ammo_sab": 900,
-    "ammo_rockets": 45
-  }
-}"#;
+    fn rejects_old_v1_save_version_cleanly() {
+        let data = sample_save_data();
+        let envelope = SaveFileEnvelope {
+            version: 1,
+            checksum: compute_save_checksum(&data).unwrap(),
+            saved_at_unix: 1_733_600_000,
+            data,
+        };
+        let raw = serde_json::to_string_pretty(&envelope).unwrap();
+        assert_eq!(
+            decode_and_validate_save(&raw),
+            Err(SaveValidationError::UnsupportedVersion {
+                found: 1,
+                expected: SAVE_FORMAT_VERSION,
+            })
+        );
+    }
 
-        let decoded = decode_and_validate_save(FROZEN_V1_SAVE_JSON)
-            .expect("frozen v1 golden save must remain loadable");
-        assert_eq!(decoded.sector, SectorId::AmberBelt);
-        assert_eq!(decoded.active_hull, ShipHullId::Bastion);
-        assert_eq!(decoded.credits, 85_000);
-        assert_eq!(decoded.scrap, 140);
-        assert_eq!(decoded.equipped_lasers, vec!["las_1".to_string()]);
-        assert_eq!(decoded.purchased_reactors, vec!["reactor_1".to_string()]);
-        assert_eq!(decoded.system_upgrades.munitions_bay, 2);
-        assert_eq!(decoded.ammo_rockets, 45);
-        assert_eq!(decoded.default_stance, FleetStance::Escort);
-        assert_eq!(decoded.selected_ammo, LaserAmmoType::Plasma);
-        assert!(decoded.offscreen_raids.is_empty());
+    #[test]
+    fn normalizes_missing_default_emitter_and_modulator_into_unlocked_sets() {
+        let mut data = sample_save_data();
+        data.unlocked_weapon_emitters = vec![WeaponEmitterId::Mortar, WeaponEmitterId::Mortar];
+        data.active_weapon_emitter = WeaponEmitterId::Mortar;
+        data.unlocked_shield_modulators =
+            vec![ShieldModulatorId::Bulwark, ShieldModulatorId::Bulwark];
+        data.active_shield_modulator = ShieldModulatorId::Bulwark;
+
+        let encoded = encode_save(&data, 250).unwrap();
+        let decoded = decode_and_validate_save(&encoded).expect("valid v2 save must decode");
+        assert!(
+            decoded
+                .unlocked_weapon_emitters
+                .contains(&WeaponEmitterId::Pulse)
+        );
+        assert_eq!(
+            decoded.unlocked_weapon_emitters,
+            vec![WeaponEmitterId::Pulse, WeaponEmitterId::Mortar]
+        );
+        assert!(
+            decoded
+                .unlocked_shield_modulators
+                .contains(&ShieldModulatorId::Deflector)
+        );
+        assert_eq!(
+            decoded.unlocked_shield_modulators,
+            vec![ShieldModulatorId::Deflector, ShieldModulatorId::Bulwark]
+        );
     }
 
     #[test]

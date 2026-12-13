@@ -4,9 +4,9 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use domain::combat::is_destroyed;
-use domain::config::laser_ammo_stats;
+use domain::config::{laser_ammo_stats, shield_modulator_def, weapon_emitter_def};
 use domain::industry::sector_is_contested_for_raids;
-use domain::models::{LaserAmmoType, WeaponArchetype};
+use domain::models::{LaserAmmoType, ShieldModulatorId, WeaponEmitterId};
 use domain::sector::{SectorId, sector_definition};
 use sim::{
     AbilityCooldowns, ActiveSector, AmmoStock, DashState, EmpireOverviewCache, EmpireReserveState,
@@ -25,7 +25,6 @@ use super::*;
 pub(in super::super) struct HudTelemetryRes<'w> {
     active_sector: Res<'w, ActiveSector>,
     config: Res<'w, WorldConfig>,
-    input: Res<'w, PlayerInput>,
     progression: Res<'w, PlayerProgression>,
     loadout: Res<'w, PlayerLoadout>,
     raid_state: Res<'w, SectorRaidState>,
@@ -39,6 +38,8 @@ pub(in super::super) struct HudTelemetryCache {
     hp_pair: Option<(i32, i32)>,
     shield_pair: Option<(i32, i32)>,
     mw_pair: Option<(i32, i32)>,
+    emitter: Option<WeaponEmitterId>,
+    modulator: Option<ShieldModulatorId>,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -57,6 +58,8 @@ pub(in super::super) fn update_hud_telemetry_bars_system(
         Query<&mut Text, With<HudReactorBarText>>,
         Query<&mut Text, With<ShopNavLabel>>,
         Query<(&mut Text, &mut TextColor), With<HudSectorText>>,
+        Query<&mut Text, With<HudEmitterText>>,
+        Query<&mut Text, With<HudModulatorText>>,
     )>,
     mut bar_q: ParamSet<(
         Query<(&mut Node, &mut BackgroundColor), With<HudHpBarFill>>,
@@ -177,17 +180,32 @@ pub(in super::super) fn update_hud_telemetry_bars_system(
         }
     }
 
+    // Active Weapon Emitter & Shield Modulator pills (quantized/cached)
+    let active_emitter = res.loadout.active_weapon_emitter;
+    if cache.emitter != Some(active_emitter)
+        && let Ok(mut text) = text_q.p6().single_mut()
+    {
+        cache.emitter = Some(active_emitter);
+        let next = format!(
+            "EMIT: {} [Q]",
+            weapon_emitter_def(active_emitter).name.to_uppercase()
+        );
+        set_text_if_changed(&mut text, &next);
+    }
+
+    let active_modulator = res.loadout.active_shield_modulator;
+    if cache.modulator != Some(active_modulator)
+        && let Ok(mut text) = text_q.p7().single_mut()
+    {
+        cache.modulator = Some(active_modulator);
+        let next = format!(
+            "MOD: {}",
+            shield_modulator_def(active_modulator).name.to_uppercase()
+        );
+        set_text_if_changed(&mut text, &next);
+    }
+
     // Telemetry footer line (reads empire_cache.economy.ore_produced_per_min directly)
-    let archetype = res
-        .input
-        .weapon_archetype_override
-        .unwrap_or(res.loadout.stats.dominant_weapon_archetype);
-    let archetype_label = match archetype {
-        WeaponArchetype::Pulse => "Pulse",
-        WeaponArchetype::Flak => "Flak",
-        WeaponArchetype::Railgun => "Railgun",
-        WeaponArchetype::Mortar => "Mortar",
-    };
     let in_base = res.config.is_in_safe_zone(from_bevy_vec2(pos.0));
 
     if let Ok(mut text) = text_q.p0().single_mut() {
@@ -223,9 +241,8 @@ pub(in super::super) fn update_hud_telemetry_bars_system(
         };
 
         let next = format!(
-            "Hull: {}  |  Weapon: {}{}\nXP: {}  |  {} C  |  Scrap: {}  |  Ore: {}{}\nFleet: {} / {} CMD{}{}",
+            "Hull: {}{}\nXP: {}  |  {} C  |  Scrap: {}  |  Ore: {}{}\nFleet: {} / {} CMD{}{}",
             res.loadout.active_hull_def().name,
-            archetype_label,
             if in_base { "  |  [DOCKED]" } else { "" },
             res.progression.xp,
             res.progression.credits,

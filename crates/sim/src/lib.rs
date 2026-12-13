@@ -22,20 +22,22 @@ pub use components::{
 pub use messages::{
     AlienDestroyedMessage, AlienHitMessage, AssignFleetToGarrisonMessage,
     AssignUnitsToSweepMessage, CancelSectorSweepMessage, ChainLightningMessage,
-    DefenseCoreDestroyedMessage, DefenseWaveClearedMessage, DefenseWaveStartedMessage,
-    DeployFromReserveMessage, DevCommandMessage, DismissFleetUnitMessage,
-    DispatchCrossSectorTransitMessage, EmpBurstMessage, EmpireAlertMessage,
-    FactoryCycleCompletedMessage, FleetOrderCommand, FleetOrderIssuedMessage,
+    CycleWeaponEmitterMessage, DefenseCoreDestroyedMessage, DefenseWaveClearedMessage,
+    DefenseWaveStartedMessage, DeployFromReserveMessage, DevCommandMessage,
+    DismissFleetUnitMessage, DispatchCrossSectorTransitMessage, EmpBurstMessage,
+    EmpireAlertMessage, FactoryCycleCompletedMessage, FleetOrderCommand, FleetOrderIssuedMessage,
     FleetUnitDestroyedMessage, IssueFleetOrderMessage, LaunchSectorSweepMessage,
     LoadSaveDataMessage, LootCollectedMessage, MineDetonatedMessage, MortarExplodedMessage,
     OreDepositedMessage, OutpostRaidStartedMessage, OutpostStructureDestroyedMessage,
     OutpostStructurePlacedMessage, PlaceOutpostStructureMessage, PlaceTurretMessage,
     PlayerDashMessage, PlayerDestroyedMessage, PlayerHitMessage, PlayerShotMessage,
-    PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage, PurchaseShipHullMessage,
-    PurchaseSystemUpgradeMessage, RailgunFiredMessage, RecallGarrisonToWingMessage,
+    PurchaseAmmoPackMessage, PurchaseItemMessage, PurchaseReactorMessage,
+    PurchaseShieldModulatorMessage, PurchaseShipHullMessage, PurchaseSystemUpgradeMessage,
+    PurchaseWeaponEmitterMessage, RailgunFiredMessage, RecallGarrisonToWingMessage,
     RecallToReserveMessage, RecruitFleetUnitMessage, RepairOutpostAllMessage,
     RepairStructureMessage, ResetProgressMessage, RocketExplodedMessage, SectorChangedMessage,
-    SelectShipHullMessage, SellOutpostStructureMessage, SellTurretMessage, SetFactoryPausedMessage,
+    SelectShieldModulatorMessage, SelectShipHullMessage, SelectWeaponEmitterMessage,
+    SellOutpostStructureMessage, SellTurretMessage, SetFactoryPausedMessage,
     SetFactoryRecipeMessage, SetFleetStanceMessage, SetGlobalShipyardPauseMessage,
     SetShipyardOutputModeMessage, ShieldDrainMessage, ShipHullChangedMessage,
     StartDefenseWaveEarlyMessage, ThornsArcMessage, ToggleEquipMessage,
@@ -159,6 +161,11 @@ impl Plugin for SimPlugin {
             .add_message::<PurchaseItemMessage>()
             .add_message::<PurchaseReactorMessage>()
             .add_message::<PurchaseAmmoPackMessage>()
+            .add_message::<PurchaseWeaponEmitterMessage>()
+            .add_message::<SelectWeaponEmitterMessage>()
+            .add_message::<CycleWeaponEmitterMessage>()
+            .add_message::<PurchaseShieldModulatorMessage>()
+            .add_message::<SelectShieldModulatorMessage>()
             .add_message::<ToggleEquipMessage>()
             .add_message::<UpgradeItemMessage>()
             .add_message::<DevCommandMessage>()

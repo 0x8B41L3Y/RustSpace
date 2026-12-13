@@ -72,6 +72,12 @@ pub(super) struct HudSectorText;
 pub(super) struct HudStatusText;
 
 #[derive(Component)]
+pub(super) struct HudEmitterText;
+
+#[derive(Component)]
+pub(super) struct HudModulatorText;
+
+#[derive(Component)]
 pub(super) struct JumpGatePromptPill;
 
 #[derive(Component)]

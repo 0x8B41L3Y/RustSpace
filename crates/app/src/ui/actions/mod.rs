@@ -10,22 +10,27 @@ use bevy::ecs::system::SystemParam;
 use bevy::picking::events::PointerClick;
 use bevy::prelude::*;
 use domain::combat::is_destroyed;
+use domain::config::weapon_emitter_def;
 use domain::defense::turret_stats;
+use domain::equipment::{can_switch_shield_modulator, next_unlocked_weapon_emitter};
 use domain::fleet::{dismiss_credit_refund, fleet_unit_stats};
 use domain::industry::structure_stats;
 use sim::{
     ActiveSector, AmmoStock, AssignFleetToGarrisonMessage, AssignUnitsToSweepMessage,
-    CancelSectorSweepMessage, DeployFromReserveMessage, DevCommandMessage, DismissFleetUnitMessage,
-    DispatchCrossSectorTransitMessage, EmpireOverviewCache, EmpireReserveState, FleetOrderCommand,
-    FleetStance, FleetUnit, Health, IssueFleetOrderMessage, LaunchSectorSweepMessage, MiningHub,
-    OutpostFactory, PlayerInput, PlayerLoadout, PlayerProgression, PurchaseAmmoPackMessage,
-    PurchaseItemMessage, PurchaseReactorMessage, PurchaseShipHullMessage,
-    PurchaseSystemUpgradeMessage, RecallGarrisonToWingMessage, RecallToReserveMessage,
-    RecruitFleetUnitMessage, RepairOutpostAllMessage, RepairStructureMessage,
-    SelectShipHullMessage, SellOutpostStructureMessage, SetFactoryPausedMessage,
+    CancelSectorSweepMessage, CycleWeaponEmitterMessage, DeployFromReserveMessage,
+    DevCommandMessage, DismissFleetUnitMessage, DispatchCrossSectorTransitMessage,
+    EmpireOverviewCache, EmpireReserveState, FleetOrderCommand, FleetStance, FleetUnit, Health,
+    IssueFleetOrderMessage, LastHitTime, LaunchSectorSweepMessage, MiningHub, OutpostFactory,
+    PlayerInput, PlayerLoadout, PlayerProgression, PurchaseAmmoPackMessage, PurchaseItemMessage,
+    PurchaseReactorMessage, PurchaseShieldModulatorMessage, PurchaseShipHullMessage,
+    PurchaseSystemUpgradeMessage, PurchaseWeaponEmitterMessage, RecallGarrisonToWingMessage,
+    RecallToReserveMessage, RecruitFleetUnitMessage, RepairOutpostAllMessage,
+    RepairStructureMessage, SelectShieldModulatorMessage, SelectShipHullMessage,
+    SelectWeaponEmitterMessage, SellOutpostStructureMessage, SetFactoryPausedMessage,
     SetFactoryRecipeMessage, SetFleetStanceMessage, SetGlobalShipyardPauseMessage,
     SetShipyardOutputModeMessage, StartDefenseWaveEarlyMessage, ToggleEquipMessage,
-    ToggleSectorAutoReinforceMessage, UpgradeItemMessage, UpgradeMiningHubMessage,
+    ToggleSectorAutoReinforceMessage, UpgradeItemMessage, UpgradeMiningHubMessage, WorldConfig,
+    from_bevy_vec2,
 };
 
 use crate::audio::UiSoundEvent;
@@ -54,6 +59,11 @@ pub(super) struct UiActionMessages<'w> {
     buy_item: MessageWriter<'w, PurchaseItemMessage>,
     buy_reactor: MessageWriter<'w, PurchaseReactorMessage>,
     buy_ammo: MessageWriter<'w, PurchaseAmmoPackMessage>,
+    buy_emitter: MessageWriter<'w, PurchaseWeaponEmitterMessage>,
+    select_emitter: MessageWriter<'w, SelectWeaponEmitterMessage>,
+    cycle_emitter: MessageWriter<'w, CycleWeaponEmitterMessage>,
+    buy_modulator: MessageWriter<'w, PurchaseShieldModulatorMessage>,
+    select_modulator: MessageWriter<'w, SelectShieldModulatorMessage>,
     buy_hull: MessageWriter<'w, PurchaseShipHullMessage>,
     select_hull: MessageWriter<'w, SelectShipHullMessage>,
     buy_sys_upg: MessageWriter<'w, PurchaseSystemUpgradeMessage>,
@@ -97,6 +107,8 @@ pub(super) struct UiActionResources<'w> {
     settings: ResMut<'w, AppSettings>,
     save_state: ResMut<'w, SaveRuntimeState>,
     player_input: ResMut<'w, PlayerInput>,
+    sim_time: Res<'w, Time<Fixed>>,
+    config: Res<'w, WorldConfig>,
     active_sector: Res<'w, ActiveSector>,
     reserve_state: Res<'w, EmpireReserveState>,
     progression: Res<'w, PlayerProgression>,
@@ -124,7 +136,7 @@ type FactoryClickQuery<'w, 's> = Query<
 
 #[derive(SystemParam)]
 pub(super) struct UiClickQueries<'w, 's> {
-    player: Query<'w, 's, &'static sim::Position2D, With<sim::Player>>,
+    player: Query<'w, 's, (&'static sim::Position2D, &'static LastHitTime), With<sim::Player>>,
     fleet: Query<'w, 's, (&'static FleetUnit, &'static Health), Without<sim::Player>>,
     hubs: HubClickQuery<'w, 's>,
     factories: FactoryClickQuery<'w, 's>,
@@ -158,17 +170,29 @@ pub(super) fn handle_ui_button_clicks(
         | UiAction::CloseModal
         | UiAction::SelectShopTab(_)
         | UiAction::SelectAmmo(_)
+        | UiAction::CycleWeaponEmitter
         | UiAction::ToggleOutpostBar
         | UiAction::Dev(_) => handle_navigation_and_misc(action, &mut res, &mut msgs, &queries),
 
         UiAction::BuyItem(_)
         | UiAction::BuyReactor(_)
         | UiAction::BuyAmmo(_)
+        | UiAction::BuyWeaponEmitter(_)
+        | UiAction::SelectWeaponEmitter(_)
+        | UiAction::BuyShieldModulator(_)
+        | UiAction::SelectShieldModulator(_)
         | UiAction::BuyShipHull(_)
         | UiAction::SelectShipHull(_)
         | UiAction::BuySystemUpgrade(_)
         | UiAction::ToggleEquip(_)
-        | UiAction::UpgradeItem(_) => shop_hangar::handle_shop_and_hangar(action, &res, &mut msgs),
+        | UiAction::UpgradeItem(_) => {
+            let can_switch_modulator = queries.player.single().ok().is_some_and(|(p, last_hit)| {
+                let in_safe = res.config.is_in_safe_zone(from_bevy_vec2(p.0));
+                let secs = (res.sim_time.elapsed_secs_f64() - last_hit.0) as f32;
+                can_switch_shield_modulator(in_safe, secs)
+            });
+            shop_hangar::handle_shop_and_hangar(action, &res, &mut msgs, can_switch_modulator)
+        }
 
         UiAction::RecruitFleetUnit(_)
         | UiAction::DismissFleetUnit(_)
@@ -249,7 +273,7 @@ fn handle_navigation_and_misc(
 ) -> ClickResult {
     let out = match action {
         UiAction::ToggleControlMode => {
-            let player_pos = queries.player.single().ok().map(|p| p.0);
+            let player_pos = queries.player.single().ok().map(|(p, _)| p.0);
             toggle_control_mode(
                 &mut res.control_mode,
                 &mut res.live_cam,
@@ -341,6 +365,28 @@ fn handle_navigation_and_misc(
         UiAction::SelectAmmo(ammo_type) => {
             res.player_input.selected_ammo = *ammo_type;
             (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::CycleWeaponEmitter => {
+            if res.loadout.unlocked_weapon_emitters.len() > 1 {
+                let next = next_unlocked_weapon_emitter(
+                    res.loadout.active_weapon_emitter,
+                    &res.loadout.unlocked_weapon_emitters,
+                );
+                msgs.cycle_emitter.write(CycleWeaponEmitterMessage);
+                toast(
+                    &mut msgs.toasts,
+                    ToastKind::Info,
+                    format!("Weapon Emitter: {}", weapon_emitter_def(next).name),
+                );
+                (FLASH_CYAN, Some(UiSoundEvent::Click))
+            } else {
+                toast(
+                    &mut msgs.toasts,
+                    ToastKind::Info,
+                    "Only Pulse Emitter unlocked (Unlock more in Shop [B])",
+                );
+                (FLASH_AMBER, Some(UiSoundEvent::Click))
+            }
         }
         UiAction::Dev(cmd) => {
             msgs.dev_cmd.write(*cmd);
@@ -454,7 +500,7 @@ fn handle_fleet_and_defense(
                         .player
                         .single()
                         .ok()
-                        .map_or(res.player_input.aim_world_pos, |p| p.0);
+                        .map_or(res.player_input.aim_world_pos, |(p, _)| p.0);
                     FleetOrderCommand::AttackMove(target)
                 }
                 FleetStance::Hold => FleetOrderCommand::HoldPosition,
@@ -524,7 +570,7 @@ fn ensure_tactical_mode(
     queries: &UiClickQueries,
 ) {
     if *res.control_mode != ControlMode::TacticalCommand {
-        let player_pos = queries.player.single().ok().map(|p| p.0);
+        let player_pos = queries.player.single().ok().map(|(p, _)| p.0);
         toggle_control_mode(
             &mut res.control_mode,
             &mut res.live_cam,

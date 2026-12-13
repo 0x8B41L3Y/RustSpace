@@ -8,13 +8,14 @@ use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use domain::config::alien_hit_radius;
 use domain::loot::{LootKind, LootReward};
-use domain::models::{AlienBehavior, AlienType, Faction};
+use domain::models::{AlienBehavior, AlienType, Faction, ShieldModulatorId, WeaponEmitterId};
 use domain::progression::{ShipHullId, ShipUpgradeKind};
 use sim::{
     Alien, AlienWander, AmmoStock, Combatant, FireCooldown, Health, HomingRocket, LootPickup,
     Player, PlayerDashMessage, PlayerInput, PlayerLoadout, PlayerProgression, Position2D,
-    PurchaseItemMessage, PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, SIM_FIXED_HZ,
-    SelectShipHullMessage, Shield, ShipHullChangedMessage, SimPlugin, StatusEffects,
+    PurchaseItemMessage, PurchaseReactorMessage, PurchaseShieldModulatorMessage,
+    PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, PurchaseWeaponEmitterMessage,
+    SIM_FIXED_HZ, SelectShipHullMessage, Shield, ShipHullChangedMessage, SimPlugin, StatusEffects,
 };
 
 fn build_headless_sim_app(shuffle_seed: u64) -> App {
@@ -95,24 +96,35 @@ fn test_purchase_and_switch_ship_hulls_applies_perks_and_trims_overflow() {
     assert_eq!(rockets_before - rockets_after, 5);
     assert_eq!(active_rockets, 5);
 
-    // Buy & auto-equip 8 lasers on AegisTitan (12 laser slots, 185 MW)
+    // Unlock & activate Mortar emitter + Bulwark modulator, plus Reactor Core Mk-III (+100 MW)
+    app.world_mut().write_message(PurchaseWeaponEmitterMessage {
+        emitter: WeaponEmitterId::Mortar,
+    });
+    app.world_mut()
+        .write_message(PurchaseShieldModulatorMessage {
+            modulator: ShieldModulatorId::Bulwark,
+        });
+    app.world_mut().write_message(PurchaseReactorMessage {
+        reactor_id: "reactor_3".to_string(),
+    });
+    step_ticks(&mut app, 1);
+
+    // Buy & auto-equip 4 lasers and 5 generators on AegisTitan (4L / 5G, 285 MW)
     for id in [
-        "las_1", "las_2", "las_3", "las_4", "las_5", "las_6", "las_7", "las_8",
+        "las_1", "las_2", "las_3", "las_4", "shd_1", "shd_2", "shd_3", "shd_4", "spd_1",
     ] {
         app.world_mut().write_message(PurchaseItemMessage {
             item_id: id.to_string(),
         });
     }
     step_ticks(&mut app, 1);
-    assert_eq!(
-        app.world()
-            .resource::<PlayerLoadout>()
-            .equipped_lasers
-            .len(),
-        8
-    );
+    {
+        let loadout = app.world().resource::<PlayerLoadout>();
+        assert_eq!(loadout.equipped_lasers.len(), 4);
+        assert_eq!(loadout.equipped_generators.len(), 5);
+    }
 
-    // Switch back to starter DartMk1 (6 laser slots, 100 MW) -> must trim overflow safely
+    // Switch back to starter DartMk1 (2L / 2G, 200 MW with Reactor Core Mk-III) -> trims overflow safely
     app.world_mut().write_message(SelectShipHullMessage {
         hull: ShipHullId::DartMk1,
     });
@@ -121,17 +133,31 @@ fn test_purchase_and_switch_ship_hulls_applies_perks_and_trims_overflow() {
     let loadout = app.world().resource::<PlayerLoadout>();
     assert_eq!(loadout.active_hull, ShipHullId::DartMk1);
     assert!(
-        loadout.equipped_lasers.len() <= 6,
-        "equipped lasers must be trimmed to DartMk1's 6 slots"
+        loadout.equipped_lasers.len() <= 2,
+        "equipped lasers must be trimmed to DartMk1's 2 slots"
+    );
+    assert!(
+        loadout.equipped_generators.len() <= 2,
+        "equipped generators must be trimmed to DartMk1's 2 slots"
     );
     assert!(
         loadout.stats.total_power_draw <= loadout.max_power_capacity() + 1e-4,
-        "power draw must fit within DartMk1's 100 MW"
+        "power draw must fit within DartMk1's reactor capacity"
     );
     assert_eq!(
         loadout.inventory.len(),
-        8,
-        "all 8 lasers must remain safely in inventory"
+        9,
+        "all 9 items must remain safely in inventory"
+    );
+    assert_eq!(
+        loadout.active_weapon_emitter,
+        WeaponEmitterId::Mortar,
+        "hull swap must not alter active Weapon Emitter"
+    );
+    assert_eq!(
+        loadout.active_shield_modulator,
+        ShieldModulatorId::Bulwark,
+        "hull swap must not alter active Shield Modulator"
     );
 }
 

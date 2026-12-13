@@ -36,7 +36,8 @@ pub fn step_projectiles_system(
     let dt = time.delta_secs();
     let now_secs = time.elapsed_secs_f64();
     let bounds = config.world_bounds();
-    let thorns_ratio = loadout.stats.thorns_damage_ratio;
+    let player_shield_ratio = loadout.shield_damage_ratio();
+    let thorns_ratio = loadout.thorns_damage_ratio();
 
     let mut candidates: Vec<Entity> = Vec::with_capacity(16);
     let mut splash_targets: Vec<Entity> = Vec::with_capacity(16);
@@ -77,6 +78,7 @@ pub fn step_projectiles_system(
                 proj.ammo_type,
                 now_secs,
                 &config,
+                player_shield_ratio,
                 thorns_ratio,
                 &spatial_index,
                 &mut combatants_q,
@@ -114,6 +116,7 @@ pub fn step_projectiles_system(
                     proj.ammo_type,
                     now_secs,
                     &config,
+                    player_shield_ratio,
                     thorns_ratio,
                     &spatial_index,
                     &mut combatants_q,
@@ -150,7 +153,8 @@ pub fn step_homing_rockets_system(
     let dt = time.delta_secs();
     let now_secs = time.elapsed_secs_f64();
     let bounds = config.world_bounds();
-    let thorns_ratio = loadout.stats.thorns_damage_ratio;
+    let player_shield_ratio = loadout.shield_damage_ratio();
+    let thorns_ratio = loadout.thorns_damage_ratio();
 
     let mut candidates: Vec<Entity> = Vec::with_capacity(32);
     let mut domain_candidates: Vec<TargetCandidate> = Vec::with_capacity(32);
@@ -231,6 +235,7 @@ pub fn step_homing_rockets_system(
                 LaserAmmoType::Plasma,
                 now_secs,
                 &config,
+                player_shield_ratio,
                 thorns_ratio,
                 &spatial_index,
                 &mut combatants_q,
