@@ -32,6 +32,68 @@ pub const TURRET_SELL_REFUND_RATIO: f32 = 0.70;
 /// Default prep-phase countdown between defense waves (seconds).
 pub const DEFENSE_PREP_DURATION_SECS: f32 = 20.0;
 
+/// Wave number that unleashes the Galaxy Gate Warden boss and triggers Defense Gate Victory.
+pub const DEFENSE_VICTORY_WAVE: u32 = 10;
+
+/// One-time-per-run Gate Clear Victory bonus payout (on top of standard Wave 10 clear reward).
+pub const GATE_VICTORY_CREDITS: u32 = 75_000;
+pub const GATE_VICTORY_SCRAP: u32 = 250;
+pub const GATE_VICTORY_ORE: u32 = 400;
+pub const GATE_VICTORY_ROCKETS: u32 = 25;
+
+/// Permanent Galaxy Gate Mastery bonus (+15% turret DMG/Shield & +15% fleet DMG).
+pub const GALAXY_GATE_MASTERY_BONUS: f32 = 0.15;
+
+/// Returns `true` when the player has permanently unlocked Galaxy Gate Mastery (`clears >= 1`).
+#[must_use]
+pub const fn has_defense_gate_mastery(clears: u32) -> bool {
+    clears >= 1
+}
+
+/// Returns the permanent turret damage multiplier (`1.15` with Mastery, `1.0` otherwise).
+#[must_use]
+pub const fn turret_damage_mult(has_mastery: bool) -> f32 {
+    if has_mastery {
+        1.0 + GALAXY_GATE_MASTERY_BONUS
+    } else {
+        1.0
+    }
+}
+
+/// Returns the permanent turret max shield multiplier (`1.15` with Mastery, `1.0` otherwise).
+#[must_use]
+pub const fn turret_shield_mult(has_mastery: bool) -> f32 {
+    if has_mastery {
+        1.0 + GALAXY_GATE_MASTERY_BONUS
+    } else {
+        1.0
+    }
+}
+
+/// Returns the permanent allied fleet damage multiplier (`1.15` with Mastery, `1.0` otherwise).
+#[must_use]
+pub const fn fleet_damage_mult(has_mastery: bool) -> f32 {
+    if has_mastery {
+        1.0 + GALAXY_GATE_MASTERY_BONUS
+    } else {
+        1.0
+    }
+}
+
+/// Returns `true` when 1-based `wave` spawns a 3-phase Galaxy Gate Warden boss (`10, 20, 30, ...`).
+#[must_use]
+pub const fn wave_spawns_warden_boss(wave: u32) -> bool {
+    wave >= DEFENSE_VICTORY_WAVE && wave.is_multiple_of(DEFENSE_VICTORY_WAVE)
+}
+
+/// Returns the HP/Shield scaling factor for a Galaxy Gate Warden spawned on 1-based `wave`
+/// (`1.0` on Wave 10; `+35%` per subsequent Endless 10th wave).
+#[must_use]
+pub fn warden_boss_scale_for_wave(wave: u32) -> f32 {
+    let tier = (wave / DEFENSE_VICTORY_WAVE).saturating_sub(1);
+    1.0 + 0.35 * (tier as f32)
+}
+
 /// The 4 procedural Defense Turret types buildable in `SectorId::DefenseGate`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum TurretKind {
@@ -198,17 +260,21 @@ pub struct DefenseWavePlan {
     pub enemies: Vec<AlienType>,
     pub spawn_interval_secs: f32,
     pub is_boss_wave: bool,
+    pub warden_boss: bool,
 }
 
 /// Generates an escalating enemy wave plan for 1-based `wave`.
 ///
 /// - Wave 1: approachable (`6 Swarmers`, `2 Skirmishers`).
 /// - Waves 2–4: adds `Sapper`s, `Sniper`s, and `AegisWeaver`s.
-/// - Every 5th wave (`5, 10, 15, ...`): Boss wave with `HiveCarrier`s & multi-`Juggernaut`s.
+/// - Wave 5 (and 15, 25, ...): Mini-boss wave with `HiveCarrier`s & multi-`Juggernaut`s.
+/// - Every 10th wave (`10, 20, 30, ...`): `warden_boss = true` spawning the 3-phase `GalaxyGateWarden`
+///   alongside a curated escort squad.
 #[must_use]
 pub fn generate_defense_wave(wave: u32) -> DefenseWavePlan {
     let w = wave.max(1);
     let is_boss_wave = w.is_multiple_of(5);
+    let warden_boss = wave_spawns_warden_boss(w);
     let mut enemies = Vec::new();
 
     if w == 1 {
@@ -223,6 +289,35 @@ pub fn generate_defense_wave(wave: u32) -> DefenseWavePlan {
             enemies,
             spawn_interval_secs: 1.15,
             is_boss_wave: false,
+            warden_boss: false,
+        };
+    }
+
+    if warden_boss {
+        let endless_tier = (w / DEFENSE_VICTORY_WAVE).saturating_sub(1) as usize;
+        let swarmers = (2 + endless_tier * 2).min(6);
+        let skirmishers = (3 + endless_tier * 2).min(7);
+        let snipers = (2 + endless_tier).min(4);
+        let juggernauts = (1 + endless_tier).min(3);
+        for _ in 0..swarmers {
+            enemies.push(AlienType::Swarmer);
+        }
+        for _ in 0..skirmishers {
+            enemies.push(AlienType::Skirmisher);
+        }
+        for _ in 0..snipers {
+            enemies.push(AlienType::Sniper);
+        }
+        enemies.push(AlienType::AegisWeaver);
+        for _ in 0..juggernauts {
+            enemies.push(AlienType::Juggernaut);
+        }
+        return DefenseWavePlan {
+            wave: w,
+            enemies,
+            spawn_interval_secs: 0.75,
+            is_boss_wave: true,
+            warden_boss: true,
         };
     }
 
@@ -285,6 +380,7 @@ pub fn generate_defense_wave(wave: u32) -> DefenseWavePlan {
         enemies,
         spawn_interval_secs,
         is_boss_wave,
+        warden_boss: false,
     }
 }
 
@@ -425,5 +521,40 @@ mod tests {
         assert!(c5 > c1 * 2);
         assert!(s5 > s1 * 2);
         assert!(r5 > r1);
+    }
+
+    #[test]
+    fn wave_10_warden_boss_and_mastery_multipliers_match_spec() {
+        assert!(!has_defense_gate_mastery(0));
+        assert!(has_defense_gate_mastery(1));
+        assert!(has_defense_gate_mastery(3));
+        assert_eq!(turret_damage_mult(false), 1.0);
+        assert!((turret_damage_mult(true) - 1.15).abs() < 1e-6);
+        assert_eq!(turret_shield_mult(false), 1.0);
+        assert!((turret_shield_mult(true) - 1.15).abs() < 1e-6);
+        assert_eq!(fleet_damage_mult(false), 1.0);
+        assert!((fleet_damage_mult(true) - 1.15).abs() < 1e-6);
+
+        assert!(!wave_spawns_warden_boss(5));
+        assert!(wave_spawns_warden_boss(10));
+        assert!(!wave_spawns_warden_boss(11));
+        assert!(wave_spawns_warden_boss(20));
+
+        assert!((warden_boss_scale_for_wave(10) - 1.0).abs() < 1e-6);
+        assert!((warden_boss_scale_for_wave(20) - 1.35).abs() < 1e-6);
+
+        let w5 = generate_defense_wave(5);
+        assert!(w5.is_boss_wave);
+        assert!(!w5.warden_boss);
+
+        let w10 = generate_defense_wave(10);
+        assert!(w10.is_boss_wave);
+        assert!(w10.warden_boss);
+        assert!(!w10.enemies.is_empty());
+        assert!(w10.enemies.contains(&AlienType::Juggernaut));
+
+        let w20 = generate_defense_wave(20);
+        assert!(w20.warden_boss);
+        assert!(w20.enemies.len() > w10.enemies.len());
     }
 }

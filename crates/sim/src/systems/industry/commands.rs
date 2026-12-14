@@ -8,7 +8,8 @@ use domain::industry::{
     FactoryKind, ForgeRecipe, MAX_MINING_HUB_TIER, MINING_HUB_TETHER_RADIUS, SavedSectorStructure,
     ShipyardOutputMode, ShipyardRecipe, StructureKind, can_place_outpost_structure,
     mining_hub_tier_stats, mining_hub_upgrade_cost, sector_asteroid_nodes,
-    sector_supports_outposts, structure_sell_refund_full, structure_stats,
+    sector_supports_outposts, structure_max_pools_with_mastery, structure_sell_refund_full,
+    structure_stats,
 };
 use domain::models::Position;
 use domain::sector::SectorId;
@@ -24,8 +25,8 @@ use crate::messages::{
     UpgradeMiningHubMessage,
 };
 use crate::resources::{
-    ActiveSector, EmpireOverviewCache, EmpireReserveState, FleetCommandState, PlayerProgression,
-    SectorRegistry, SimClockTimers,
+    ActiveSector, DefenseWaveState, EmpireOverviewCache, EmpireReserveState, FleetCommandState,
+    PlayerProgression, SectorRegistry, SimClockTimers,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -59,6 +60,7 @@ pub struct OutpostCommandMessages<'w, 's> {
 #[derive(SystemParam)]
 pub struct OutpostCommandResources<'w> {
     pub(super) active_sector: Res<'w, ActiveSector>,
+    pub(super) defense_state: Res<'w, DefenseWaveState>,
     pub(super) progression: ResMut<'w, PlayerProgression>,
     pub(super) registry: ResMut<'w, SectorRegistry>,
     pub(super) reserve_state: ResMut<'w, EmpireReserveState>,
@@ -508,6 +510,7 @@ fn handle_place_structures(
                     msg.position,
                     None,
                     None,
+                    res.defense_state.has_mastery(),
                 );
             }
             StructureKind::Factory(factory_kind) => {
@@ -539,6 +542,8 @@ fn handle_place_structures(
             }
         }
 
+        let (_, saved_max_shield) =
+            structure_max_pools_with_mastery(msg.kind, 1, res.defense_state.has_mastery());
         let elapsed = res.clock_timers.sim_elapsed_secs;
         let entry = res.registry.sectors.entry(sector).or_default();
         entry.last_sim_elapsed_secs = elapsed;
@@ -547,7 +552,7 @@ fn handle_place_structures(
             kind: msg.kind,
             position: candidate,
             hp: stats.hp,
-            shield: stats.shield,
+            shield: saved_max_shield,
             tier: 1,
             parent_hub_id,
             forge_recipe: ForgeRecipe::default(),

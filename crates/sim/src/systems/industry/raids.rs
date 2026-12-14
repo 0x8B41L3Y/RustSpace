@@ -22,8 +22,8 @@ use crate::messages::{
     EmpireAlertMessage, OutpostRaidStartedMessage, OutpostStructureDestroyedMessage,
 };
 use crate::resources::{
-    ActiveOffscreenRaid, ActiveSector, NextAlienId, SectorRaidState, SectorRegistry,
-    SimClockTimers, SimRng, WorldConfig,
+    ActiveOffscreenRaid, ActiveSector, DefenseWaveState, NextAlienId, SectorRaidState,
+    SectorRegistry, SimClockTimers, SimRng, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -35,6 +35,7 @@ const OFFSCREEN_RAID_STEP_SECS: f32 = 2.0;
 #[derive(SystemParam)]
 pub struct RaidSystemResources<'w> {
     active_sector: Res<'w, ActiveSector>,
+    defense_state: Res<'w, DefenseWaveState>,
     config: Res<'w, WorldConfig>,
     rng: ResMut<'w, SimRng>,
     next_alien_id: ResMut<'w, NextAlienId>,
@@ -365,7 +366,13 @@ fn step_active_offscreen_raids(
             }
         }
 
-        let defender_power = calculate_defender_power(vanguards, aegis, frigates, turret_count);
+        let defender_power = calculate_defender_power(
+            vanguards,
+            aegis,
+            frigates,
+            turret_count,
+            res.defense_state.has_mastery(),
+        );
         let step = calculate_offscreen_raid_step(
             raid.raider_power,
             defender_power,

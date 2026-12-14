@@ -13,6 +13,7 @@ mod settings_modal;
 mod shop;
 mod theme;
 pub(crate) mod toast;
+mod victory_modal;
 mod widgets;
 
 pub(crate) use alerts::HudAlertFeed;
@@ -50,6 +51,7 @@ pub enum ActiveModal {
     Hangar,
     Settings,
     Empire,
+    DefenseVictory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -131,6 +133,7 @@ pub struct UiState {
     pub show_dev_bar: bool,
     pub show_outpost_bar: bool,
     pub modal_dirty: bool,
+    pub defense_victory_summary: Option<sim::DefenseGateVictoryMessage>,
 }
 
 impl UiState {
@@ -141,6 +144,7 @@ impl UiState {
         self.empire_redeploy_dest = None;
         self.empire_highlight_hub = None;
         self.show_outpost_bar = false;
+        self.defense_victory_summary = None;
         self.modal_dirty = true;
     }
 }
@@ -245,6 +249,8 @@ pub(super) enum UiAction {
     RepairSelectedFactory,
     SellSelectedFactory,
     StartDefenseWaveEarly,
+    ExtractDefenseGate,
+    ContinueDefenseEndless,
     BuySystemUpgrade(ShipUpgradeKind),
     BuyAutoRocketCpu,
     ToggleAutoRocketCpu,
@@ -327,6 +333,7 @@ impl Plugin for GameUiPlugin {
                 Update,
                 (
                     (
+                        modals::handle_defense_victory_system,
                         modals::handle_ui_hotkeys,
                         modals::sync_sim_pause,
                         hud::sync_hud_visibility_system,

@@ -28,7 +28,7 @@ use crate::components::{
 use crate::from_bevy_vec2;
 use crate::messages::EmpireAlertMessage;
 use crate::resources::{
-    ActiveSector, EmpireOverviewCache, EmpireReserveState, FleetTransitRegistry,
+    ActiveSector, DefenseWaveState, EmpireOverviewCache, EmpireReserveState, FleetTransitRegistry,
     PersistentSectorData, SectorRaidState, SectorRegistry, SimClockTimers,
 };
 
@@ -40,6 +40,7 @@ const BOTTLENECK_ALERT_COOLDOWN_SECS: f32 = 90.0;
 #[derive(SystemParam)]
 pub struct OverviewResources<'w> {
     active_sector: Res<'w, ActiveSector>,
+    defense_state: Res<'w, DefenseWaveState>,
     registry: Res<'w, SectorRegistry>,
     transit_registry: Res<'w, FleetTransitRegistry>,
     reserve_state: Res<'w, EmpireReserveState>,
@@ -116,6 +117,7 @@ pub fn refresh_empire_overview_system(
     res.clock_timers.overview_refresh_timer = EMPIRE_CACHE_REFRESH_SECS;
 
     let active = res.active_sector.current;
+    let has_mastery = res.defense_state.has_mastery();
     let mut acc = OverviewAccumulator {
         outposts: Vec::new(),
         econ_hubs: Vec::new(),
@@ -127,6 +129,7 @@ pub fn refresh_empire_overview_system(
     snapshot_live_sector(
         active,
         res.reserve_state.shipyards_globally_paused,
+        has_mastery,
         &q,
         &mut acc,
     );
@@ -140,6 +143,7 @@ pub fn refresh_empire_overview_system(
             data,
             &res.raid_state,
             res.reserve_state.shipyards_globally_paused,
+            has_mastery,
             &mut acc,
         );
     }
@@ -190,6 +194,7 @@ pub fn refresh_empire_overview_system(
 fn snapshot_live_sector(
     active: SectorId,
     shipyards_globally_paused: bool,
+    has_mastery: bool,
     q: &OverviewQueries,
     acc: &mut OverviewAccumulator,
 ) {
@@ -311,7 +316,8 @@ fn snapshot_live_sector(
             .filter(|rpos| rpos.distance(hub_pos) <= 120.0)
             .count();
         let under_attack = active_raiders > 0;
-        let def_power = calculate_defender_power(vanguards, aegis_drones, frigates, turret_count);
+        let def_power =
+            calculate_defender_power(vanguards, aegis_drones, frigates, turret_count, has_mastery);
         let defense_rating =
             calculate_outpost_defense_rating(active, def_power, hp / max_hp, under_attack);
 
@@ -356,6 +362,7 @@ fn snapshot_saved_sector(
     data: &PersistentSectorData,
     raid_state: &SectorRaidState,
     shipyards_globally_paused: bool,
+    has_mastery: bool,
     acc: &mut OverviewAccumulator,
 ) {
     let sec_asteroids = sector_asteroid_nodes(sec);
@@ -463,8 +470,13 @@ fn snapshot_saved_sector(
                 let under_attack = active_raid.is_some();
                 let active_raiders = active_raid.map_or(0, |r| r.remaining_raiders);
 
-                let def_power =
-                    calculate_defender_power(vanguards, aegis_drones, frigates, turret_count);
+                let def_power = calculate_defender_power(
+                    vanguards,
+                    aegis_drones,
+                    frigates,
+                    turret_count,
+                    has_mastery,
+                );
                 let defense_rating =
                     calculate_outpost_defense_rating(sec, def_power, st.hp / max_hp, under_attack);
 

@@ -196,18 +196,23 @@ pub struct OffscreenRaidStep {
     pub garrison_attrition_damage: f32,
 }
 
-/// Computes aggregate combat defense power for an outpost's stationed garrison and perimeter turrets.
+/// Computes aggregate combat defense power for an outpost's stationed garrison and perimeter turrets,
+/// applying Galaxy Gate Mastery's `+15%` turret and fleet damage multipliers when unlocked.
 #[must_use]
 pub fn calculate_defender_power(
     vanguards: u32,
     aegis_drones: u32,
     frigates: u32,
     turret_count: usize,
+    has_mastery: bool,
 ) -> f32 {
-    (vanguards as f32) * 10.0
-        + (aegis_drones as f32) * 12.0
-        + (frigates as f32) * 26.0
-        + (turret_count as f32) * 18.0
+    let fleet_mult = crate::defense::fleet_damage_mult(has_mastery);
+    let turret_mult = crate::defense::turret_damage_mult(has_mastery);
+    let fleet_power =
+        ((vanguards as f32) * 10.0 + (aegis_drones as f32) * 12.0 + (frigates as f32) * 26.0)
+            * fleet_mult;
+    let turret_power = ((turret_count as f32) * 18.0) * turret_mult;
+    fleet_power + turret_power
 }
 
 /// Computes aggregate offensive raid power for a generated alien raiding squad.
@@ -447,13 +452,15 @@ mod tests {
 
     #[test]
     fn offscreen_raid_step_repels_when_fortified_and_damages_when_undefended() {
-        let fortified_power = calculate_defender_power(4, 2, 2, 4);
-        assert!(fortified_power > 150.0);
+        let base_power = calculate_defender_power(4, 2, 2, 4, false);
+        let mastery_power = calculate_defender_power(4, 2, 2, 4, true);
+        assert!(base_power > 150.0);
+        assert!((mastery_power - base_power * 1.15).abs() < 1e-3);
 
         let mut raider_power = 90.0_f32;
         let mut total_struct_dmg = 0.0_f32;
         for _ in 0..20 {
-            let step = calculate_offscreen_raid_step(raider_power, fortified_power, 2.0);
+            let step = calculate_offscreen_raid_step(raider_power, base_power, 2.0);
             raider_power = (raider_power - step.raider_power_lost).max(0.0);
             total_struct_dmg += step.structure_damage;
         }

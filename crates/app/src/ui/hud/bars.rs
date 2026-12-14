@@ -4,19 +4,21 @@
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use domain::combat::is_destroyed;
-use domain::defense::turret_stats;
+use domain::defense::{turret_stats, wave_spawns_warden_boss};
 use domain::fleet::FleetAssignment;
 use domain::industry::{StructureKind, sector_supports_outposts, structure_stats};
 use domain::sector::SectorId;
 use domain::settings::DisplaySettings;
 use sim::{
-    ActiveSector, Alien, AsteroidNode, DefensePhase, DefenseWaveState, FleetCommandState,
-    FleetStance, FleetUnit, Health, MiningHub, OutpostFactory, Player, PlayerProgression,
-    Position2D, SectorRegistry, WarpCore,
+    ActiveSector, Alien, AsteroidNode, Boss, BossShieldPylon, DefensePhase, DefenseWaveState,
+    FleetCommandState, FleetStance, FleetUnit, Health, MiningHub, OutpostFactory, Player,
+    PlayerProgression, Position2D, SectorRegistry, WarpCore,
 };
 
 use crate::input::{ControlMode, FleetSelection};
 use crate::settings::AppSettings;
+
+use super::super::dev_bar::DevSkipWave10Button;
 
 use super::super::theme::{
     CYAN_BORDER, EMERALD_BORDER, PANEL_BG, UiButtonStyle, active_glow_shadow, panel_shadow,
@@ -293,12 +295,23 @@ pub(in super::super) fn update_defense_hud_system(
     fleet_selection: Res<FleetSelection>,
     core_q: Query<&Health, With<WarpCore>>,
     aliens_q: Query<&Health, (With<Alien>, Without<WarpCore>)>,
+    bosses_q: Query<&Health, (With<Boss>, Without<Alien>, Without<WarpCore>)>,
+    pylons_q: Query<
+        &Health,
+        (
+            With<BossShieldPylon>,
+            Without<Boss>,
+            Without<Alien>,
+            Without<WarpCore>,
+        ),
+    >,
     mut banner_q: Query<
         &mut Node,
         (
             With<DefenseWaveBanner>,
             Without<DefenseBuildBar>,
             Without<StartWaveEarlyButton>,
+            Without<DevSkipWave10Button>,
         ),
     >,
     mut banner_text_q: Query<&mut Text, With<DefenseWaveBannerText>>,
@@ -308,6 +321,7 @@ pub(in super::super) fn update_defense_hud_system(
             With<DefenseBuildBar>,
             Without<DefenseWaveBanner>,
             Without<StartWaveEarlyButton>,
+            Without<DevSkipWave10Button>,
         ),
     >,
     mut start_btn_q: Query<
@@ -316,6 +330,16 @@ pub(in super::super) fn update_defense_hud_system(
             With<StartWaveEarlyButton>,
             Without<DefenseWaveBanner>,
             Without<DefenseBuildBar>,
+            Without<DevSkipWave10Button>,
+        ),
+    >,
+    mut dev_skip_q: Query<
+        &mut Node,
+        (
+            With<DevSkipWave10Button>,
+            Without<DefenseWaveBanner>,
+            Without<DefenseBuildBar>,
+            Without<StartWaveEarlyButton>,
         ),
     >,
     mut turret_btns_q: Query<(&DefenseTurretButton, &mut UiButtonStyle, &mut BoxShadow)>,
@@ -333,6 +357,9 @@ pub(in super::super) fn update_defense_hud_system(
     if let Ok(mut node) = build_bar_q.single_mut() {
         node.display = display;
     }
+    if let Ok(mut node) = dev_skip_q.single_mut() {
+        node.display = display;
+    }
 
     if !in_defense {
         return;
@@ -348,25 +375,70 @@ pub(in super::super) fn update_defense_hud_system(
 
     if let Ok(mut text) = banner_text_q.single_mut() {
         let next = match defense_state.phase {
-            DefensePhase::Prep { remaining_secs } => format!(
-                "PREP PHASE: {:.0}s — PLACE TURRETS  •  NEXT: WAVE {}  •  CORE: {:.0}%",
-                remaining_secs.ceil(),
-                defense_state.wave_number.max(1),
-                core_pct
-            ),
+            DefensePhase::Prep { remaining_secs } => {
+                let w = defense_state.wave_number.max(1);
+                if w == 10 && !defense_state.endless_mode {
+                    format!(
+                        "FINAL WAVE 10 PREP: {:.0}s — GALAXY GATE WARDEN INBOUND  •  CORE: {:.0}%",
+                        remaining_secs.ceil(),
+                        core_pct
+                    )
+                } else if defense_state.endless_mode {
+                    format!(
+                        "ENDLESS PREP: {:.0}s  •  NEXT: WAVE {w}  •  CORE: {:.0}%",
+                        remaining_secs.ceil(),
+                        core_pct
+                    )
+                } else {
+                    format!(
+                        "PREP PHASE: {:.0}s — PLACE TURRETS  •  NEXT: WAVE {w}  •  CORE: {:.0}%",
+                        remaining_secs.ceil(),
+                        core_pct
+                    )
+                }
+            }
             DefensePhase::Combat => {
                 let live_aliens = aliens_q
                     .iter()
                     .filter(|hp| !is_destroyed(hp.current))
                     .count();
-                let remaining = live_aliens + defense_state.enemies_remaining_to_spawn.len();
-                format!(
-                    "WAVE {}  •  HOSTILES: {}  •  CORE: {:.0}%  •  BEST: W{}",
-                    defense_state.wave_number,
-                    remaining,
-                    core_pct,
-                    defense_state.highest_wave_cleared
-                )
+                let live_bosses = bosses_q
+                    .iter()
+                    .filter(|hp| !is_destroyed(hp.current))
+                    .count();
+                let live_pylons = pylons_q
+                    .iter()
+                    .filter(|hp| !is_destroyed(hp.current))
+                    .count();
+                let remaining = live_aliens
+                    + live_bosses
+                    + live_pylons
+                    + defense_state.enemies_remaining_to_spawn.len();
+                let w = defense_state.wave_number;
+                if wave_spawns_warden_boss(w) && !defense_state.endless_mode {
+                    format!(
+                        "FINAL WAVE {w} • BOSS: GALAXY GATE WARDEN • HOSTILES: {remaining} • CORE: {:.0}%",
+                        core_pct
+                    )
+                } else if wave_spawns_warden_boss(w) {
+                    format!(
+                        "ENDLESS WAVE {w} • BOSS: GALAXY GATE WARDEN • HOSTILES: {remaining} • CORE: {:.0}%",
+                        core_pct
+                    )
+                } else if defense_state.endless_mode {
+                    format!(
+                        "ENDLESS WAVE {w}  •  HOSTILES: {remaining}  •  CORE: {:.0}%  •  BEST: W{}",
+                        core_pct, defense_state.highest_wave_cleared
+                    )
+                } else {
+                    format!(
+                        "WAVE {w}  •  HOSTILES: {remaining}  •  CORE: {:.0}%  •  BEST: W{}",
+                        core_pct, defense_state.highest_wave_cleared
+                    )
+                }
+            }
+            DefensePhase::Victory => {
+                format!("GALAXY DEFENSE GATE CLEARED!  •  CORE: {:.0}%", core_pct)
             }
             DefensePhase::Inactive | DefensePhase::Defeated => {
                 format!("GALAXY DEFENSE GATE  •  CORE: {:.0}%", core_pct)

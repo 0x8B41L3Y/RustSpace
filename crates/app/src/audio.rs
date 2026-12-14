@@ -13,13 +13,14 @@ use domain::models::{AlienType, WeaponEmitterId};
 use domain::settings::AudioSettings;
 use sim::{
     AlienDestroyedMessage, BossDefeatedMessage, BossLockdownBrokenMessage, BossPhaseChangedMessage,
-    BossPylonDestroyedMessage, ChainLightningMessage, DefenseCoreDestroyedMessage, DefenseTurret,
-    DefenseWaveClearedMessage, DefenseWaveStartedMessage, EmpBurstMessage, EmpireAlertMessage,
-    FleetOrderIssuedMessage, FleetUnitDestroyedMessage, HomingRocket, LootCollectedMessage,
-    MineDetonatedMessage, MortarExplodedMessage, OutpostRaidStartedMessage, PlayerDashMessage,
-    PlayerDestroyedMessage, PlayerHitMessage, PlayerLoadout, PlayerShotMessage,
-    RailgunFiredMessage, RocketExplodedMessage, SectorChangedMessage, ShieldDrainMessage,
-    TelegraphCueMessage, ThornsArcMessage, TransitSquadArrivedMessage,
+    BossPylonDestroyedMessage, ChainLightningMessage, DefenseCoreDestroyedMessage,
+    DefenseGateVictoryMessage, DefenseTurret, DefenseWaveClearedMessage, DefenseWaveStartedMessage,
+    EmpBurstMessage, EmpireAlertMessage, FleetOrderIssuedMessage, FleetUnitDestroyedMessage,
+    HomingRocket, LootCollectedMessage, MineDetonatedMessage, MortarExplodedMessage,
+    OutpostRaidStartedMessage, PlayerDashMessage, PlayerDestroyedMessage, PlayerHitMessage,
+    PlayerLoadout, PlayerShotMessage, RailgunFiredMessage, RocketExplodedMessage,
+    SectorChangedMessage, ShieldDrainMessage, TelegraphCueMessage, ThornsArcMessage,
+    TransitSquadArrivedMessage,
 };
 
 use crate::AppSet;
@@ -94,10 +95,11 @@ pub enum SoundId {
     BossPhaseShift = 21,
     PylonShatter = 22,
     BossDefeated = 23,
+    GateVictory = 24,
 }
 
 impl SoundId {
-    const COUNT: usize = 24;
+    const COUNT: usize = 25;
 
     #[must_use]
     const fn category(self) -> AudioCategory {
@@ -120,7 +122,9 @@ impl SoundId {
             | Self::RaidKlaxon
             | Self::TelegraphWarn
             | Self::BossPhaseShift => AudioCategory::DamageAlerts,
-            Self::UiHover | Self::UiClick | Self::UiSuccess | Self::UiError => AudioCategory::Ui,
+            Self::UiHover | Self::UiClick | Self::UiSuccess | Self::UiError | Self::GateVictory => {
+                AudioCategory::Ui
+            }
         }
     }
 
@@ -137,7 +141,9 @@ impl SoundId {
             Self::UiClick | Self::UiSuccess | Self::UiError => 0.05,
             Self::RaidKlaxon => 0.25,
             Self::TelegraphWarn => 0.14,
-            Self::BossPhaseShift | Self::PylonShatter | Self::BossDefeated => 0.10,
+            Self::BossPhaseShift | Self::PylonShatter | Self::BossDefeated | Self::GateVictory => {
+                0.10
+            }
         }
     }
 
@@ -169,6 +175,7 @@ impl SoundId {
             Self::BossPhaseShift => 0.76,
             Self::PylonShatter => 0.74,
             Self::BossDefeated => 0.90,
+            Self::GateVictory => 0.80,
         }
     }
 }
@@ -210,6 +217,7 @@ pub struct SynthAudioAssets {
     pub boss_phase_shift: Handle<AudioSource>,
     pub pylon_shatter: Handle<AudioSource>,
     pub boss_defeated: Handle<AudioSource>,
+    pub gate_victory: Handle<AudioSource>,
 }
 
 impl SynthAudioAssets {
@@ -240,6 +248,7 @@ impl SynthAudioAssets {
             SoundId::BossPhaseShift => self.boss_phase_shift.clone(),
             SoundId::PylonShatter => self.pylon_shatter.clone(),
             SoundId::BossDefeated => self.boss_defeated.clone(),
+            SoundId::GateVictory => self.gate_victory.clone(),
         }
     }
 }
@@ -364,6 +373,7 @@ fn init_synth_audio_assets(mut commands: Commands, mut audio_assets: ResMut<Asse
         boss_phase_shift: add_wav(&mut audio_assets, synth_boss_phase_shift()),
         pylon_shatter: add_wav(&mut audio_assets, synth_pylon_shatter()),
         boss_defeated: add_wav(&mut audio_assets, synth_boss_defeated()),
+        gate_victory: add_wav(&mut audio_assets, synth_gate_victory()),
     };
 
     commands.insert_resource(assets);
@@ -381,6 +391,7 @@ fn play_boss_and_telegraph_audio_system(
     mut pylon_msgs: MessageReader<BossPylonDestroyedMessage>,
     mut lockdown_msgs: MessageReader<BossLockdownBrokenMessage>,
     mut defeated_msgs: MessageReader<BossDefeatedMessage>,
+    mut victory_msgs: MessageReader<DefenseGateVictoryMessage>,
 ) {
     let now = time.elapsed_secs();
     let audio = &settings.audio;
@@ -423,6 +434,16 @@ fn play_boss_and_telegraph_audio_system(
             &mut cooldowns,
             now,
             SoundId::BossDefeated,
+        );
+    }
+    if victory_msgs.read().next().is_some() {
+        try_play_sound(
+            &mut commands,
+            audio,
+            &assets,
+            &mut cooldowns,
+            now,
+            SoundId::GateVictory,
         );
     }
 }
@@ -1440,6 +1461,32 @@ fn synth_boss_defeated() -> Vec<f32> {
     out
 }
 
+/// `gate_victory`: Uplifting 4-note sci-fi victory arpeggio (`640ms`).
+fn synth_gate_victory() -> Vec<f32> {
+    let n = sample_count_ms(640);
+    let dur = n as f32 / SAMPLE_RATE_F;
+    let mut out = Vec::with_capacity(n);
+    let notes = [
+        (0.0_f32, 523.25_f32),  // C5
+        (0.11_f32, 659.25_f32), // E5
+        (0.22_f32, 783.99_f32), // G5
+        (0.33_f32, 1046.5_f32), // C6
+    ];
+    for i in 0..n {
+        let t = i as f32 / SAMPLE_RATE_F;
+        let mut s = 0.0_f32;
+        for (start, freq) in notes {
+            if t >= start {
+                let tn = t - start;
+                let e = env_attack_exp(tn, dur - start, 0.005, 6.5);
+                s += ((TAU * freq * tn).sin() * 0.62 + (TAU * freq * 2.0 * tn).sin() * 0.18) * e;
+            }
+        }
+        out.push((s * 0.55).clamp(-1.0, 1.0));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1472,6 +1519,7 @@ mod tests {
             ("boss_phase_shift", synth_boss_phase_shift()),
             ("pylon_shatter", synth_pylon_shatter()),
             ("boss_defeated", synth_boss_defeated()),
+            ("gate_victory", synth_gate_victory()),
         ];
 
         for (name, samples) in clips {

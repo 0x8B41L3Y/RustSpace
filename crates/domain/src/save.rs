@@ -7,6 +7,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{MAX_UPGRADE_TIER, item_catalog, reactor_core_catalog};
+use crate::defense::has_defense_gate_mastery;
 use crate::equipment::{
     calculate_effective_max_shield, calculate_equipment_bonuses, trim_loadout_for_hull,
 };
@@ -16,7 +17,7 @@ use crate::fleet::{
 };
 use crate::industry::{
     MAX_MINING_HUB_TIER, SavedOffscreenRaid, SavedSectorRaidState, SavedSectorState,
-    sector_is_contested_for_raids, sector_supports_outposts, structure_max_pools,
+    sector_is_contested_for_raids, sector_supports_outposts, structure_max_pools_with_mastery,
 };
 use crate::models::{
     InventoryItem, ItemType, LaserAmmoType, Position, ShieldModulatorId, WeaponEmitterId,
@@ -29,7 +30,7 @@ use crate::progression::{
 use crate::sector::{SectorId, sector_definition};
 
 /// Current save file schema version.
-pub const SAVE_FORMAT_VERSION: u32 = 3;
+pub const SAVE_FORMAT_VERSION: u32 = 4;
 
 /// Maximum accepted raw JSON size (1 MiB) to guard against oversized/corrupt inputs.
 pub const MAX_SAVE_JSON_BYTES: usize = 1024 * 1024;
@@ -102,6 +103,8 @@ pub struct SaveData {
     pub fleet_units: Vec<SavedFleetUnit>,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub highest_defense_wave: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub defense_gate_clears: u32,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub ore: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -570,6 +573,7 @@ pub fn validate_and_normalize_save_data(
 
     // 9. Normalize persistent sector outposts: reject duplicate sectors, keep only open sectors,
     // deduplicate IDs, cap structures & combined garrison+sweep units, clamp coords/HP/shield/progress
+    let has_mastery = has_defense_gate_mastery(data.defense_gate_clears);
     let mut seen_outpost_sectors: Vec<SectorId> = Vec::with_capacity(data.sector_outposts.len());
     let mut seen_structure_ids: Vec<u64> = Vec::new();
     let mut normalized_outposts: Vec<SavedSectorState> =
@@ -596,7 +600,8 @@ pub fn validate_and_normalize_save_data(
                 continue;
             }
             st.tier = st.tier.clamp(1, MAX_MINING_HUB_TIER);
-            let (max_hp, max_shield) = structure_max_pools(st.kind, st.tier);
+            let (max_hp, max_shield) =
+                structure_max_pools_with_mastery(st.kind, st.tier, has_mastery);
             st.position = clamp_to_world_bounds(st.position, sec_bounds);
             st.hp = st.hp.min(max_hp);
             st.shield = st.shield.min(max_shield);
@@ -774,6 +779,7 @@ mod tests {
                 },
             ],
             highest_defense_wave: 4,
+            defense_gate_clears: 1,
             ore: 350,
             sector_outposts: vec![SavedSectorState {
                 sector: SectorId::AmberBelt,
@@ -1048,6 +1054,7 @@ mod tests {
             ammo_rockets: 10,
             fleet_units: vec![],
             highest_defense_wave: 0,
+            defense_gate_clears: 0,
             ore: 0,
             sector_outposts: vec![],
             raid_states: vec![],
@@ -1069,10 +1076,10 @@ mod tests {
     }
 
     #[test]
-    fn rejects_old_v1_save_version_cleanly() {
+    fn rejects_old_v3_save_version_cleanly() {
         let data = sample_save_data();
         let envelope = SaveFileEnvelope {
-            version: 1,
+            version: 3,
             checksum: compute_save_checksum(&data).unwrap(),
             saved_at_unix: 1_733_600_000,
             data,
@@ -1081,10 +1088,56 @@ mod tests {
         assert_eq!(
             decode_and_validate_save(&raw),
             Err(SaveValidationError::UnsupportedVersion {
-                found: 1,
+                found: 3,
                 expected: SAVE_FORMAT_VERSION,
             })
         );
+    }
+
+    #[test]
+    fn mastery_preserves_boosted_turret_shield_and_clamps_without_mastery() {
+        let turret_kind = crate::defense::TurretKind::FlakBattery;
+        let base_sh = crate::defense::turret_stats(turret_kind).shield;
+        let boosted_sh = base_sh * 1.15;
+
+        let mut with_mastery = sample_save_data();
+        with_mastery.defense_gate_clears = 1;
+        with_mastery.sector_outposts[0]
+            .structures
+            .push(crate::industry::SavedSectorStructure {
+                structure_id: 99,
+                kind: crate::industry::StructureKind::Turret(turret_kind),
+                position: Position::new(2_220.0, 2_860.0),
+                hp: 4_500.0,
+                shield: boosted_sh,
+                tier: 1,
+                parent_hub_id: 0,
+                forge_recipe: crate::industry::ForgeRecipe::default(),
+                shipyard_recipe: crate::industry::ShipyardRecipe::default(),
+                paused: false,
+                output_mode: crate::industry::ShipyardOutputMode::default(),
+                cycle_progress: 0.0,
+            });
+
+        let decoded_mastery =
+            decode_and_validate_save(&encode_save(&with_mastery, 300).unwrap()).unwrap();
+        let saved_turret = decoded_mastery.sector_outposts[0]
+            .structures
+            .iter()
+            .find(|s| s.structure_id == 99)
+            .unwrap();
+        assert!((saved_turret.shield - boosted_sh).abs() < 1e-3);
+
+        let mut without_mastery = with_mastery;
+        without_mastery.defense_gate_clears = 0;
+        let decoded_locked =
+            decode_and_validate_save(&encode_save(&without_mastery, 300).unwrap()).unwrap();
+        let locked_turret = decoded_locked.sector_outposts[0]
+            .structures
+            .iter()
+            .find(|s| s.structure_id == 99)
+            .unwrap();
+        assert!((locked_turret.shield - base_sh).abs() < 1e-3);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::f32::consts::TAU;
 
 use bevy::prelude::*;
 use domain::combat::is_destroyed;
-use domain::defense::{TurretKind, turret_stats};
+use domain::defense::{TurretKind, turret_shield_mult, turret_stats};
 use domain::fleet::{
     FleetAssignment, MAX_SECTOR_FLEET_UNITS, SavedGarrisonUnit, calculate_garrison_patrol_position,
 };
@@ -156,7 +156,8 @@ pub(super) fn spawn_mining_hub(
 }
 
 /// Spawns a [`DefenseTurret`] combatant entity (`structure_id == 0` for `DefenseGate` arena turrets,
-/// `structure_id > 0` for persistent open-sector turrets).
+/// `structure_id > 0` for persistent open-sector turrets), applying Galaxy Gate Mastery's `+15%`
+/// shield bonus when `has_mastery` is `true`.
 pub(crate) fn spawn_outpost_turret(
     commands: &mut Commands,
     structure_id: u64,
@@ -164,12 +165,12 @@ pub(crate) fn spawn_outpost_turret(
     pos: Vec2,
     hp_override: Option<f32>,
     shield_override: Option<f32>,
+    has_mastery: bool,
 ) {
     let stats = turret_stats(kind);
+    let max_shield = stats.shield * turret_shield_mult(has_mastery);
     let hp = hp_override.unwrap_or(stats.hp).clamp(1.0, stats.hp);
-    let shield = shield_override
-        .unwrap_or(stats.shield)
-        .clamp(0.0, stats.shield);
+    let shield = shield_override.unwrap_or(max_shield).clamp(0.0, max_shield);
 
     commands.spawn((
         SectorScoped,
@@ -192,7 +193,7 @@ pub(crate) fn spawn_outpost_turret(
         },
         Shield {
             current: shield,
-            max: stats.shield,
+            max: max_shield,
         },
         CombatDamageTimer::default(),
         FireCooldown(0.0),
@@ -251,6 +252,7 @@ pub(crate) fn restore_sector_outposts(
     sector_id: SectorId,
     registry: &SectorRegistry,
     fleet_state: &mut FleetCommandState,
+    has_mastery: bool,
 ) {
     if !sector_supports_outposts(sector_id) {
         return;
@@ -284,6 +286,7 @@ pub(crate) fn restore_sector_outposts(
                     pos,
                     Some(st.hp),
                     Some(st.shield),
+                    has_mastery,
                 );
             }
             StructureKind::Factory(factory_kind) => {

@@ -17,9 +17,10 @@ use domain::fleet::{dismiss_credit_refund, fleet_unit_stats};
 use domain::industry::structure_stats;
 use sim::{
     ActiveSector, AmmoStock, AssignFleetToGarrisonMessage, AssignUnitsToSweepMessage,
-    CancelSectorSweepMessage, CycleWeaponEmitterMessage, DeployFromReserveMessage,
-    DevCommandMessage, DismissFleetUnitMessage, DispatchCrossSectorTransitMessage,
-    EmpireOverviewCache, EmpireReserveState, FleetOrderCommand, FleetStance, FleetUnit, Health,
+    CancelSectorSweepMessage, ContinueDefenseEndlessMessage, CycleWeaponEmitterMessage,
+    DeployFromReserveMessage, DevCommandMessage, DismissFleetUnitMessage,
+    DispatchCrossSectorTransitMessage, EmpireOverviewCache, EmpireReserveState,
+    ExtractDefenseGateMessage, FleetOrderCommand, FleetStance, FleetUnit, Health,
     IssueFleetOrderMessage, LastHitTime, LaunchSectorSweepMessage, MiningHub, OutpostFactory,
     PlayerInput, PlayerLoadout, PlayerProgression, PurchaseAmmoPackMessage,
     PurchaseAutoRocketCpuMessage, PurchaseItemMessage, PurchaseReactorMessage,
@@ -78,6 +79,8 @@ pub(super) struct UiActionMessages<'w> {
     recall_garrison: MessageWriter<'w, RecallGarrisonToWingMessage>,
     dispatch_transit: MessageWriter<'w, DispatchCrossSectorTransitMessage>,
     start_defense_wave: MessageWriter<'w, StartDefenseWaveEarlyMessage>,
+    extract_defense: MessageWriter<'w, ExtractDefenseGateMessage>,
+    continue_endless: MessageWriter<'w, ContinueDefenseEndlessMessage>,
     upgrade_hub: MessageWriter<'w, UpgradeMiningHubMessage>,
     repair_structure: MessageWriter<'w, RepairStructureMessage>,
     repair_outpost: MessageWriter<'w, RepairOutpostAllMessage>,
@@ -204,7 +207,9 @@ pub(super) fn handle_ui_button_clicks(
         | UiAction::SetFleetStance(_)
         | UiAction::ArmTurretPlacement(_)
         | UiAction::ArmOutpostPlacement(_)
-        | UiAction::StartDefenseWaveEarly => {
+        | UiAction::StartDefenseWaveEarly
+        | UiAction::ExtractDefenseGate
+        | UiAction::ContinueDefenseEndless => {
             handle_fleet_and_defense(action, &mut res, &mut msgs, &queries)
         }
 
@@ -313,16 +318,25 @@ fn handle_navigation_and_misc(
             (FLASH_AMBER, Some(UiSoundEvent::Click))
         }
         UiAction::OpenShop => {
+            if res.ui_state.active_modal == ActiveModal::DefenseVictory {
+                return None;
+            }
             res.ui_state.active_modal = ActiveModal::Shop;
             res.ui_state.modal_dirty = true;
             (FLASH_GREEN, Some(UiSoundEvent::Click))
         }
         UiAction::OpenHangar => {
+            if res.ui_state.active_modal == ActiveModal::DefenseVictory {
+                return None;
+            }
             res.ui_state.active_modal = ActiveModal::Hangar;
             res.ui_state.modal_dirty = true;
             (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::OpenSettings => {
+            if res.ui_state.active_modal == ActiveModal::DefenseVictory {
+                return None;
+            }
             res.ui_state.active_modal = if res.ui_state.active_modal == ActiveModal::Settings {
                 ActiveModal::None
             } else {
@@ -334,6 +348,9 @@ fn handle_navigation_and_misc(
             (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::OpenEmpire => {
+            if res.ui_state.active_modal == ActiveModal::DefenseVictory {
+                return None;
+            }
             res.ui_state.active_modal = if res.ui_state.active_modal == ActiveModal::Empire {
                 ActiveModal::None
             } else {
@@ -352,6 +369,9 @@ fn handle_navigation_and_misc(
             hub_id,
             alert_id,
         } => {
+            if res.ui_state.active_modal == ActiveModal::DefenseVictory {
+                return None;
+            }
             res.ui_state.active_modal = ActiveModal::Empire;
             res.ui_state.empire_tab = EmpireTab::Outposts;
             res.ui_state.empire_highlight_hub = hub_id.map(|id| (*sector, id));
@@ -364,6 +384,9 @@ fn handle_navigation_and_misc(
             (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::CloseModal => {
+            if res.ui_state.active_modal == ActiveModal::DefenseVictory {
+                return None;
+            }
             res.ui_state.active_modal = ActiveModal::None;
             res.save_state.reset_confirm_armed = false;
             res.ui_state.modal_dirty = true;
@@ -411,6 +434,13 @@ fn handle_navigation_and_misc(
                 DevCommandMessage::GrantIndustryResources => "+2,000 Ore Granted",
                 DevCommandMessage::SpawnGarrisonArmy => "Garrison Army (+24) Deployed",
                 DevCommandMessage::SpawnBoss(_) => "Boss Threat Spawned",
+                DevCommandMessage::SkipToDefenseWave10 => {
+                    if res.active_sector.current == domain::sector::SectorId::DefenseGate {
+                        "Skipped to Wave 10 Prep (Warden Boss)"
+                    } else {
+                        "Enter Galaxy Defense Gate first"
+                    }
+                }
             };
             toast(&mut msgs.toasts, ToastKind::Success, msg);
             (FLASH_AMBER, Some(UiSoundEvent::Success))
@@ -570,6 +600,30 @@ fn handle_fleet_and_defense(
         }
         UiAction::StartDefenseWaveEarly => {
             msgs.start_defense_wave.write(StartDefenseWaveEarlyMessage);
+            (FLASH_AMBER, Some(UiSoundEvent::Success))
+        }
+        UiAction::ExtractDefenseGate => {
+            msgs.extract_defense.write(ExtractDefenseGateMessage);
+            res.ui_state.active_modal = ActiveModal::None;
+            res.ui_state.defense_victory_summary = None;
+            res.ui_state.modal_dirty = true;
+            toast(
+                &mut msgs.toasts,
+                ToastKind::Success,
+                "Extracted safely to Frontier Bay with full rewards!",
+            );
+            (FLASH_CYAN, Some(UiSoundEvent::Success))
+        }
+        UiAction::ContinueDefenseEndless => {
+            msgs.continue_endless.write(ContinueDefenseEndlessMessage);
+            res.ui_state.active_modal = ActiveModal::None;
+            res.ui_state.defense_victory_summary = None;
+            res.ui_state.modal_dirty = true;
+            toast(
+                &mut msgs.toasts,
+                ToastKind::Warning,
+                "Endless Mode Engaged — Prepare for Wave 11!",
+            );
             (FLASH_AMBER, Some(UiSoundEvent::Success))
         }
         _ => return None,

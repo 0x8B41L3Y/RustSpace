@@ -10,7 +10,7 @@ use domain::industry::{
     FactoryKind, ForgeRecipe, MINING_HUB_TETHER_RADIUS, ShipyardOutputMode, ShipyardRecipe,
     StructureKind, best_asteroid_grade_near, calculate_offscreen_ore_yield, factory_has_power,
     factory_stats, sector_asteroid_nodes, sector_supports_outposts, step_factory_cycle,
-    structure_max_pools,
+    structure_max_pools_with_mastery,
 };
 use domain::repair::{
     FLEET_HULL_REPAIR_RATE_PER_SEC, SHIP_SHIELD_REGEN_RATE_PER_SEC,
@@ -24,8 +24,8 @@ use crate::messages::{
     OutpostStructureDestroyedMessage,
 };
 use crate::resources::{
-    ActiveSector, AmmoStock, EmpireReserveState, FleetTransitRegistry, PlayerProgression,
-    SectorRaidState, SectorRegistry, SimClockTimers,
+    ActiveSector, AmmoStock, DefenseWaveState, EmpireReserveState, FleetTransitRegistry,
+    PlayerProgression, SectorRaidState, SectorRegistry, SimClockTimers,
 };
 use crate::to_bevy_vec2;
 
@@ -51,6 +51,7 @@ struct PendingOffscreenFactory {
 #[derive(SystemParam)]
 pub struct BackgroundProdResources<'w> {
     active_sector: Res<'w, ActiveSector>,
+    defense_state: Res<'w, DefenseWaveState>,
     clock_timers: ResMut<'w, SimClockTimers>,
     registry: ResMut<'w, SectorRegistry>,
     raid_state: Res<'w, SectorRaidState>,
@@ -95,6 +96,7 @@ pub fn background_sector_production_system(
     }
 
     let now_elapsed = res.clock_timers.sim_elapsed_secs;
+    let has_mastery = res.defense_state.has_mastery();
 
     let active_hub_count = active_hubs_q
         .iter()
@@ -135,7 +137,8 @@ pub fn background_sector_production_system(
                 if st.hp <= 0.0 {
                     continue;
                 }
-                let (_, max_shield) = structure_max_pools(st.kind, st.tier);
+                let (_, max_shield) =
+                    structure_max_pools_with_mastery(st.kind, st.tier, has_mastery);
                 st.shield = calculate_out_of_combat_regen(
                     st.shield,
                     max_shield,

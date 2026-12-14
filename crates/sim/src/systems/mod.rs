@@ -165,6 +165,7 @@ pub fn spawn_initial_world(
         &mut next_squad_id,
         &sector_registry,
         &mut fleet_state,
+        false,
     );
 }
 

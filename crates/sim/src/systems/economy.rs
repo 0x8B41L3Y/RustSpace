@@ -305,6 +305,9 @@ pub fn process_economy_and_loadout_system(
                     );
                 }
             }
+            DevCommandMessage::SkipToDefenseWave10 => {
+                // Handled in `process_defense_commands_system`.
+            }
         }
     }
 

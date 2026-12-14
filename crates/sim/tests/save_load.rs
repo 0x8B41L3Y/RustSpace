@@ -6,6 +6,7 @@ mod common;
 use bevy::prelude::*;
 use common::{build_headless_sim_app, step_ticks, warp_to_sector};
 use domain::config::{BASE_SAFE_ZONE, PLAYER_SPAWN_POSITION};
+use domain::defense::{TurretKind, turret_shield_mult, turret_stats};
 use domain::fleet::{EmpireReservePool, FleetAssignment, FleetStance, FleetUnitKind};
 use domain::industry::{
     FactoryKind, ForgeRecipe, ShipyardOutputMode, StructureKind, sector_asteroid_nodes,
@@ -42,9 +43,11 @@ fn save_encode_decode_reset_and_restore_full_state() {
         prog.xp = 4_250;
         prog.aliens_defeated = 19;
     }
-    app.world_mut()
-        .resource_mut::<DefenseWaveState>()
-        .highest_wave_cleared = 7;
+    {
+        let mut dstate = app.world_mut().resource_mut::<DefenseWaveState>();
+        dstate.highest_wave_cleared = 7;
+        dstate.defense_gate_clears = 2;
+    }
 
     // 2. Buy Bastion hull, equipment, emitters/modulators, reactor core, and permanent system upgrades
     app.world_mut().write_message(PurchaseShipHullMessage {
@@ -125,11 +128,17 @@ fn save_encode_decode_reset_and_restore_full_state() {
     });
     step_ticks(&mut app, 2);
 
-    // Also place a MunitionsForge with custom AcidX3 recipe and set AmberBelt raid threat
+    // Also place a MunitionsForge with custom AcidX3 recipe and a Mastery-buffed FlakBattery turret,
+    // and set AmberBelt raid threat
     let forge_pos = Vec2::new(hub_pos.x + 150.0, hub_pos.y);
     app.world_mut().write_message(PlaceOutpostStructureMessage {
         kind: StructureKind::Factory(FactoryKind::MunitionsForge),
         position: forge_pos,
+    });
+    let turret_pos = Vec2::new(hub_pos.x - 150.0, hub_pos.y);
+    app.world_mut().write_message(PlaceOutpostStructureMessage {
+        kind: StructureKind::Turret(TurretKind::FlakBattery),
+        position: turret_pos,
     });
     step_ticks(&mut app, 2);
 
@@ -254,6 +263,7 @@ fn save_encode_decode_reset_and_restore_full_state() {
     assert!(!validated.auto_rocket_cpu_enabled);
     assert_eq!(validated.fleet_units.len(), 2);
     assert_eq!(validated.highest_defense_wave, 7);
+    assert_eq!(validated.defense_gate_clears, 2);
     assert_eq!(validated.ore, 1_250);
     assert_eq!(validated.default_stance, FleetStance::Engage);
     assert_eq!(validated.selected_ammo, LaserAmmoType::Arc);
@@ -262,7 +272,7 @@ fn save_encode_decode_reset_and_restore_full_state() {
     assert_eq!(validated.offscreen_raids[0].target_hub_id, 99);
     assert_eq!(validated.offscreen_raids[0].remaining_raiders, 4);
     assert_eq!(validated.sector_outposts.len(), 1);
-    assert_eq!(validated.sector_outposts[0].structures.len(), 2);
+    assert_eq!(validated.sector_outposts[0].structures.len(), 3);
     assert_eq!(validated.sector_outposts[0].structures[0].tier, 2);
     let saved_forge = validated.sector_outposts[0]
         .structures
@@ -369,12 +379,12 @@ fn save_encode_decode_reset_and_restore_full_state() {
         let mut fq = app.world_mut().query::<&FleetUnit>();
         assert_eq!(fq.iter(app.world()).count(), 0);
     }
-    assert_eq!(
-        app.world()
-            .resource::<DefenseWaveState>()
-            .highest_wave_cleared,
-        0
-    );
+    {
+        let dstate = app.world().resource::<DefenseWaveState>();
+        assert_eq!(dstate.highest_wave_cleared, 0);
+        assert_eq!(dstate.defense_gate_clears, 0);
+        assert!(!dstate.has_mastery());
+    }
     {
         let mut q = app
             .world_mut()
@@ -510,12 +520,27 @@ fn save_encode_decode_reset_and_restore_full_state() {
         assert_eq!(transit.squads[0].to_sector, SectorId::FrontierBay);
         assert_eq!(transit.squads[0].units.len(), 1);
     }
-    assert_eq!(
-        app.world()
-            .resource::<DefenseWaveState>()
-            .highest_wave_cleared,
-        7
-    );
+    {
+        let dstate = app.world().resource::<DefenseWaveState>();
+        assert_eq!(dstate.highest_wave_cleared, 7);
+        assert_eq!(dstate.defense_gate_clears, 2);
+        assert!(dstate.has_mastery());
+    }
+    {
+        let mut tq = app.world_mut().query::<(&sim::DefenseTurret, &Shield)>();
+        let (turret, tsh) = tq
+            .iter(app.world())
+            .find(|(t, _)| t.structure_id > 0)
+            .expect("Restored open-sector FlakBattery must exist");
+        assert_eq!(turret.kind, TurretKind::FlakBattery);
+        let expected_sh = turret_stats(TurretKind::FlakBattery).shield * turret_shield_mult(true);
+        assert!(
+            (tsh.max - expected_sh).abs() < 1e-2,
+            "Restored Mastery turret max shield {} must equal {}",
+            tsh.max,
+            expected_sh
+        );
+    }
     {
         let mut hq = app.world_mut().query::<(&MiningHub, &Position2D)>();
         let hubs: Vec<(u8, Vec2)> = hq.iter(app.world()).map(|(h, p)| (h.tier, p.0)).collect();

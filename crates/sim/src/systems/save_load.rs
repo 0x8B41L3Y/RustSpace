@@ -46,6 +46,7 @@ pub struct SaveSnapshotInput<'a> {
     pub ammo: &'a AmmoStock,
     pub fleet_units: Vec<SavedFleetUnit>,
     pub highest_defense_wave: u32,
+    pub defense_gate_clears: u32,
     pub sector_outposts: Vec<SavedSectorState>,
     pub raid_states: Vec<SavedSectorRaidState>,
     pub transit_squads: Vec<TransitSquad>,
@@ -102,6 +103,7 @@ pub fn extract_save_data(input: SaveSnapshotInput<'_>) -> SaveData {
         ammo_rockets: input.ammo.rockets,
         fleet_units: input.fleet_units,
         highest_defense_wave: input.highest_defense_wave,
+        defense_gate_clears: input.defense_gate_clears,
         ore: input.progression.ore,
         sector_outposts: input.sector_outposts,
         raid_states: input.raid_states,
@@ -200,6 +202,7 @@ pub fn extract_save_data_from_world(world: &mut World) -> Option<SaveData> {
         ammo,
         fleet_units,
         highest_defense_wave: defense_state.highest_wave_cleared,
+        defense_gate_clears: defense_state.defense_gate_clears,
         sector_outposts,
         raid_states,
         transit_squads,
@@ -313,6 +316,7 @@ pub fn save_load_system(
             &mut sector_res.next_squad_id,
             &sector_res.sector_registry,
             &mut fleet_state,
+            false,
         );
 
         let spawn_pos = to_bevy_vec2(PLAYER_SPAWN_POSITION);
@@ -448,6 +452,14 @@ pub fn save_load_system(
     let prev_sector = sector_res.active_sector.current;
     sector_res.active_sector.current = data.sector;
 
+    // Restore DefenseWaveState BEFORE populate_sector_entities so restored open-sector turrets
+    // receive their Galaxy Gate Mastery (+15% max shield) when defense_gate_clears >= 1.
+    *defense_state = DefenseWaveState {
+        highest_wave_cleared: data.highest_defense_wave,
+        defense_gate_clears: data.defense_gate_clears,
+        ..Default::default()
+    };
+
     *sector_res.next_squad_id = NextSquadId::default();
     populate_sector_entities(
         &mut commands,
@@ -458,6 +470,7 @@ pub fn save_load_system(
         &mut sector_res.next_squad_id,
         &sector_res.sector_registry,
         &mut fleet_state,
+        defense_state.has_mastery(),
     );
 
     // 5. Place player at clamped position with clamped HP/Shield
@@ -494,10 +507,6 @@ pub fn save_load_system(
     }
 
     // 6. Respawn saved FlagshipWing Personal Fleet units around arrival_pos (enforcing hull command capacity)
-    *defense_state = DefenseWaveState {
-        highest_wave_cleared: data.highest_defense_wave,
-        ..Default::default()
-    };
     let max_cmd = hull_command_capacity(loadout.active_hull);
     let mut used_cmd = 0u32;
     let total_saved = data.fleet_units.len();

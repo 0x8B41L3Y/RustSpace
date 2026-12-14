@@ -35,9 +35,9 @@ use crate::messages::{
     PlayerHitMessage, SectorChangedMessage, ShieldDrainMessage, ThornsArcMessage,
 };
 use crate::resources::{
-    ActiveSector, DefensePhase, DefenseWaveState, FleetCommandState, NextAlienId,
-    PendingAlienRespawns, PendingBonusBoxRespawns, PlayerProgression, SectorRaidState,
-    SectorRegistry, SimClockTimers, SimRng, SpatialIndex, WorldConfig,
+    ActiveSector, DefenseWaveState, FleetCommandState, NextAlienId, PendingAlienRespawns,
+    PendingBonusBoxRespawns, PlayerProgression, SectorRaidState, SectorRegistry, SimClockTimers,
+    SimRng, SpatialIndex, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -661,11 +661,10 @@ pub fn player_death_and_respawn_system(
         }
         res.alien_respawns.timers.clear();
         res.box_respawns.timers.clear();
-        res.defense_state.active = false;
-        res.defense_state.phase = DefensePhase::Inactive;
-        res.defense_state.enemies_remaining_to_spawn.clear();
+        res.defense_state.reset_run_state();
 
         res.active_sector.current = SectorId::FrontierBay;
+        let has_mastery = res.defense_state.has_mastery();
         populate_sector_entities(
             &mut commands,
             SectorId::FrontierBay,
@@ -675,6 +674,7 @@ pub fn player_death_and_respawn_system(
             &mut res.next_squad_id,
             &res.sector_registry,
             &mut res.fleet_state,
+            has_mastery,
         );
 
         let respawn_pos = to_bevy_vec2(BASE_SAFE_ZONE.center());

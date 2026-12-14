@@ -5,7 +5,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::defense::{TURRET_MIN_SPACING, TURRET_SELL_REFUND_RATIO, TurretKind, turret_stats};
+use crate::defense::{
+    TURRET_MIN_SPACING, TURRET_SELL_REFUND_RATIO, TurretKind, turret_shield_mult, turret_stats,
+};
 use crate::fleet::{FleetUnitKind, SavedGarrisonUnit, SectorSweepOrder};
 use crate::math::distance;
 use crate::models::{AlienType, AmmoPackKind, Position};
@@ -462,6 +464,21 @@ pub const fn structure_max_pools(kind: StructureKind, tier: u8) -> (f32, f32) {
             let s = factory_stats(fk);
             (s.hp, s.shield)
         }
+    }
+}
+
+/// Returns `(max_hp, max_shield)` for any open-sector [`StructureKind`] at `tier`,
+/// applying Galaxy Gate Mastery's `+15%` turret shield bonus when `has_mastery` is `true`.
+#[must_use]
+pub const fn structure_max_pools_with_mastery(
+    kind: StructureKind,
+    tier: u8,
+    has_mastery: bool,
+) -> (f32, f32) {
+    let (hp, sh) = structure_max_pools(kind, tier);
+    match kind {
+        StructureKind::Turret(_) => (hp, sh * turret_shield_mult(has_mastery)),
+        StructureKind::MiningHub | StructureKind::Factory(_) => (hp, sh),
     }
 }
 
@@ -1663,6 +1680,22 @@ mod tests {
         assert_eq!(
             structure_max_pools(StructureKind::MiningHub, 2),
             (MINING_HUB_MAX_HP * 1.5, MINING_HUB_MAX_SHIELD * 1.5)
+        );
+        let (t_hp, t_sh_base) = structure_max_pools_with_mastery(
+            StructureKind::Turret(TurretKind::FlakBattery),
+            1,
+            false,
+        );
+        let (t_hp_m, t_sh_m) = structure_max_pools_with_mastery(
+            StructureKind::Turret(TurretKind::FlakBattery),
+            1,
+            true,
+        );
+        assert_eq!(t_hp, t_hp_m);
+        assert!((t_sh_m - t_sh_base * 1.15).abs() < 1e-3);
+        assert_eq!(
+            structure_max_pools_with_mastery(StructureKind::MiningHub, 1, true),
+            structure_max_pools(StructureKind::MiningHub, 1)
         );
     }
 }

@@ -702,6 +702,7 @@ pub enum DefensePhase {
         remaining_secs: f32,
     },
     Combat,
+    Victory,
     Defeated,
 }
 
@@ -718,6 +719,29 @@ pub struct DefenseWaveState {
     pub spawn_timer: f32,
     pub spawn_interval_secs: f32,
     pub highest_wave_cleared: u32,
+    pub defense_gate_clears: u32,
+    pub endless_mode: bool,
+    pub victory_claimed_this_run: bool,
+}
+
+impl DefenseWaveState {
+    /// Returns `true` when Galaxy Gate Mastery (+15% turret DMG/Shield & +15% fleet DMG) is permanently unlocked.
+    #[must_use]
+    pub const fn has_mastery(&self) -> bool {
+        domain::defense::has_defense_gate_mastery(self.defense_gate_clears)
+    }
+
+    /// Clears transient Defense Gate run flags when leaving or resetting the arena while
+    /// preserving persistent progression (`highest_wave_cleared` and `defense_gate_clears`).
+    pub fn reset_run_state(&mut self) {
+        self.active = false;
+        self.wave_number = 0;
+        self.phase = DefensePhase::Inactive;
+        self.enemies_remaining_to_spawn.clear();
+        self.spawn_timer = 0.0;
+        self.endless_mode = false;
+        self.victory_claimed_this_run = false;
+    }
 }
 
 /// Persistent per-sector outpost structures, stationed garrison units, sweep ops, and last simulated timestamp.

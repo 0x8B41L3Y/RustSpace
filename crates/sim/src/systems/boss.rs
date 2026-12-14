@@ -49,7 +49,7 @@ use super::spawn_alien_entity;
 const BOSS_TARGET_RANGE: f32 = 1_650.0;
 const BOSS_VOLLEY_SPREAD_RAD: f32 = 0.28;
 
-/// Spawns a live 3-phase [`Boss`] entity for `profile` at `pos`.
+/// Spawns a live 3-phase [`Boss`] entity for `profile` at `pos` with `1.0x` pool scale.
 pub fn spawn_boss_entity(
     commands: &mut Commands,
     profile: BossProfileId,
@@ -57,7 +57,26 @@ pub fn spawn_boss_entity(
     next_id: &mut NextAlienId,
     rng: &mut SimRng,
 ) -> Entity {
+    spawn_boss_entity_scaled(commands, profile, pos, 1.0, next_id, rng)
+}
+
+/// Spawns a live 3-phase [`Boss`] entity for `profile` at `pos`, scaling max HP & shield by `pool_scale` (`>= 1.0`).
+pub fn spawn_boss_entity_scaled(
+    commands: &mut Commands,
+    profile: BossProfileId,
+    pos: Vec2,
+    pool_scale: f32,
+    next_id: &mut NextAlienId,
+    rng: &mut SimRng,
+) -> Entity {
     let prof = boss_profile(profile);
+    let scale = if pool_scale.is_finite() {
+        pool_scale.max(1.0)
+    } else {
+        1.0
+    };
+    let max_hp = prof.max_hp * scale;
+    let max_shield = prof.max_shield * scale;
     let id = next_id.allocate();
     let heading = rng.next_f32() * TAU;
     let orbit_direction = if rng.next_f32() < 0.5 { 1.0 } else { -1.0 };
@@ -87,12 +106,12 @@ pub fn spawn_boss_entity(
             Position2D(pos),
             Transform::from_xyz(pos.x, pos.y, 5.8).with_rotation(Quat::from_rotation_z(heading)),
             Health {
-                current: prof.max_hp,
-                max: prof.max_hp,
+                current: max_hp,
+                max: max_hp,
             },
             Shield {
-                current: prof.max_shield,
-                max: prof.max_shield,
+                current: max_shield,
+                max: max_shield,
             },
             CombatDamageTimer::default(),
             StatusEffects::default(),

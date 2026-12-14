@@ -25,16 +25,17 @@ pub use messages::{
     AlienDestroyedMessage, AlienHitMessage, AssignFleetToGarrisonMessage,
     AssignUnitsToSweepMessage, BossDefeatedMessage, BossLockdownBrokenMessage,
     BossPhaseChangedMessage, BossPylonDestroyedMessage, CancelSectorSweepMessage,
-    ChainLightningMessage, CycleWeaponEmitterMessage, DefenseCoreDestroyedMessage,
-    DefenseWaveClearedMessage, DefenseWaveStartedMessage, DeployFromReserveMessage,
-    DevCommandMessage, DismissFleetUnitMessage, DispatchCrossSectorTransitMessage, EmpBurstMessage,
-    EmpireAlertMessage, FactoryCycleCompletedMessage, FleetOrderCommand, FleetOrderIssuedMessage,
-    FleetUnitDestroyedMessage, IssueFleetOrderMessage, LaunchSectorSweepMessage,
-    LoadSaveDataMessage, LootCollectedMessage, MineDetonatedMessage, MortarExplodedMessage,
-    OreDepositedMessage, OutpostRaidStartedMessage, OutpostStructureDestroyedMessage,
-    OutpostStructurePlacedMessage, PlaceOutpostStructureMessage, PlaceTurretMessage,
-    PlayerDashMessage, PlayerDestroyedMessage, PlayerHitMessage, PlayerShotMessage,
-    PurchaseAmmoPackMessage, PurchaseAutoRocketCpuMessage, PurchaseItemMessage,
+    ChainLightningMessage, ContinueDefenseEndlessMessage, CycleWeaponEmitterMessage,
+    DefenseCoreDestroyedMessage, DefenseGateVictoryMessage, DefenseWaveClearedMessage,
+    DefenseWaveStartedMessage, DeployFromReserveMessage, DevCommandMessage,
+    DismissFleetUnitMessage, DispatchCrossSectorTransitMessage, EmpBurstMessage,
+    EmpireAlertMessage, ExtractDefenseGateMessage, FactoryCycleCompletedMessage, FleetOrderCommand,
+    FleetOrderIssuedMessage, FleetUnitDestroyedMessage, IssueFleetOrderMessage,
+    LaunchSectorSweepMessage, LoadSaveDataMessage, LootCollectedMessage, MineDetonatedMessage,
+    MortarExplodedMessage, OreDepositedMessage, OutpostRaidStartedMessage,
+    OutpostStructureDestroyedMessage, OutpostStructurePlacedMessage, PlaceOutpostStructureMessage,
+    PlaceTurretMessage, PlayerDashMessage, PlayerDestroyedMessage, PlayerHitMessage,
+    PlayerShotMessage, PurchaseAmmoPackMessage, PurchaseAutoRocketCpuMessage, PurchaseItemMessage,
     PurchaseReactorMessage, PurchaseShieldModulatorMessage, PurchaseShipHullMessage,
     PurchaseSystemUpgradeMessage, PurchaseWeaponEmitterMessage, RailgunFiredMessage,
     RecallGarrisonToWingMessage, RecallToReserveMessage, RecruitFleetUnitMessage,
@@ -204,6 +205,9 @@ impl Plugin for SimPlugin {
             .add_message::<DefenseWaveStartedMessage>()
             .add_message::<DefenseWaveClearedMessage>()
             .add_message::<DefenseCoreDestroyedMessage>()
+            .add_message::<DefenseGateVictoryMessage>()
+            .add_message::<ExtractDefenseGateMessage>()
+            .add_message::<ContinueDefenseEndlessMessage>()
             .add_message::<PlaceOutpostStructureMessage>()
             .add_message::<SellOutpostStructureMessage>()
             .add_message::<OutpostStructurePlacedMessage>()

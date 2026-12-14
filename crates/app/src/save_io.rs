@@ -329,6 +329,7 @@ impl SaveSnapshotQueries<'_, '_> {
             ammo: &self.ammo,
             fleet_units,
             highest_defense_wave: self.defense_state.highest_wave_cleared,
+            defense_gate_clears: self.defense_state.defense_gate_clears,
             sector_outposts,
             raid_states,
             transit_squads,

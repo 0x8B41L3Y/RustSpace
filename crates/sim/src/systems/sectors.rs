@@ -126,6 +126,7 @@ pub(super) fn populate_sector_entities(
     next_squad_id: &mut NextSquadId,
     registry: &SectorRegistry,
     fleet_state: &mut FleetCommandState,
+    has_mastery: bool,
 ) {
     let def = sector_definition(sector_id);
     config.width = def.world_bounds.max_x;
@@ -233,7 +234,7 @@ pub(super) fn populate_sector_entities(
     }
 
     spawn_sector_asteroids(commands, sector_id);
-    restore_sector_outposts(commands, sector_id, registry, fleet_state);
+    restore_sector_outposts(commands, sector_id, registry, fleet_state, has_mastery);
 }
 
 /// Spawns a single collectible `BonusBox` outside any active safe zone.
@@ -341,9 +342,12 @@ pub fn jump_gate_system(
     }
     res.input.jump_gate_pressed = false;
 
-    // Return gate in DefenseGate is locked during active combat waves (available during Prep)
+    // Return gate in DefenseGate is locked during active combat waves or Victory modal (available during Prep)
     if res.active_sector.current == SectorId::DefenseGate
-        && res.defense_state.phase == DefensePhase::Combat
+        && matches!(
+            res.defense_state.phase,
+            DefensePhase::Combat | DefensePhase::Victory
+        )
     {
         return;
     }
@@ -381,9 +385,7 @@ pub fn jump_gate_system(
 
     res.alien_respawns.timers.clear();
     res.box_respawns.timers.clear();
-    res.defense_state.active = false;
-    res.defense_state.phase = DefensePhase::Inactive;
-    res.defense_state.enemies_remaining_to_spawn.clear();
+    res.defense_state.reset_run_state();
 
     res.active_sector.current = destination;
 
@@ -392,6 +394,7 @@ pub fn jump_gate_system(
     dash.start = arrival_pos;
     dash.end = arrival_pos;
 
+    let has_mastery = res.defense_state.has_mastery();
     populate_sector_entities(
         &mut commands,
         destination,
@@ -401,6 +404,7 @@ pub fn jump_gate_system(
         &mut res.next_squad_id,
         &res.sector_registry,
         &mut res.fleet_state,
+        has_mastery,
     );
 
     // Seamless Live Join: if destination had an active off-screen raid, promote remaining raiders into live Aliens

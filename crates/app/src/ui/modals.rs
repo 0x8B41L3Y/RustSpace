@@ -12,8 +12,9 @@ use domain::equipment::can_switch_shield_modulator;
 use domain::fleet::FleetAssignment;
 use domain::industry::structure_stats;
 use sim::{
-    AmmoStock, DefenseCoreDestroyedMessage, DefenseWaveClearedMessage, DefenseWaveStartedMessage,
-    EmpireOverviewCache, EmpireReserveState, FleetTransitRegistry, FleetUnit, Health, LastHitTime,
+    AmmoStock, DefenseCoreDestroyedMessage, DefenseGateVictoryMessage, DefensePhase,
+    DefenseWaveClearedMessage, DefenseWaveStartedMessage, DefenseWaveState, EmpireOverviewCache,
+    EmpireReserveState, FleetTransitRegistry, FleetUnit, Health, LastHitTime,
     OutpostRaidStartedMessage, OutpostStructureDestroyedMessage, OutpostStructurePlacedMessage,
     Player, PlayerLoadout, PlayerProgression, Position2D, SectorRegistry, Shield, SimPaused,
     WorldConfig, from_bevy_vec2,
@@ -27,8 +28,38 @@ use super::theme::UiButtonStyle;
 use super::toast::{ToastKind, UiToastMessage};
 use super::{
     ActiveModal, FleetRosterEntry, ModalRoot, UiState, dev_bar, empire_modal, hangar, hud,
-    settings_modal, shop,
+    settings_modal, shop, victory_modal,
 };
+
+pub(super) fn handle_defense_victory_system(
+    defense_state: Res<DefenseWaveState>,
+    mut victory_msgs: MessageReader<DefenseGateVictoryMessage>,
+    mut ui_state: ResMut<UiState>,
+    mut toasts: MessageWriter<UiToastMessage>,
+) {
+    for msg in victory_msgs.read() {
+        ui_state.defense_victory_summary = Some(*msg);
+        ui_state.active_modal = ActiveModal::DefenseVictory;
+        ui_state.modal_dirty = true;
+        toasts.write(UiToastMessage {
+            kind: ToastKind::Success,
+            text: if msg.first_time_mastery {
+                "GALAXY DEFENSE GATE CLEARED! PERMANENT MASTERY UNLOCKED (+15% TURRET/FLEET)!"
+                    .to_string()
+            } else {
+                format!("GALAXY DEFENSE GATE CLEARED! (+{} C)", msg.credits)
+            },
+        });
+    }
+
+    if ui_state.active_modal == ActiveModal::DefenseVictory
+        && defense_state.phase != DefensePhase::Victory
+    {
+        ui_state.active_modal = ActiveModal::None;
+        ui_state.defense_victory_summary = None;
+        ui_state.modal_dirty = true;
+    }
+}
 
 pub(super) fn handle_ui_hotkeys(
     keys: Res<ButtonInput<KeyCode>>,
@@ -38,48 +69,51 @@ pub(super) fn handle_ui_hotkeys(
     mut controls_q: Query<&mut Node, (With<hud::ControlsPanel>, Without<dev_bar::DevBarPanel>)>,
     mut dev_q: Query<&mut Node, (With<dev_bar::DevBarPanel>, Without<hud::ControlsPanel>)>,
 ) {
-    if keys.just_pressed(KeyCode::Escape) && ui_state.active_modal != ActiveModal::None {
-        ui_state.active_modal = ActiveModal::None;
-        save_state.reset_confirm_armed = false;
-        ui_state.modal_dirty = true;
-    }
+    // Modal Guard: Gate Cleared victory modal requires an explicit Extract or Continue Endless click.
+    if ui_state.active_modal != ActiveModal::DefenseVictory {
+        if keys.just_pressed(KeyCode::Escape) && ui_state.active_modal != ActiveModal::None {
+            ui_state.active_modal = ActiveModal::None;
+            save_state.reset_confirm_armed = false;
+            ui_state.modal_dirty = true;
+        }
 
-    if keys.just_pressed(KeyCode::KeyB) {
-        ui_state.active_modal = if ui_state.active_modal == ActiveModal::Shop {
-            ActiveModal::None
-        } else {
-            ActiveModal::Shop
-        };
-        ui_state.modal_dirty = true;
-    }
+        if keys.just_pressed(KeyCode::KeyB) {
+            ui_state.active_modal = if ui_state.active_modal == ActiveModal::Shop {
+                ActiveModal::None
+            } else {
+                ActiveModal::Shop
+            };
+            ui_state.modal_dirty = true;
+        }
 
-    if keys.just_pressed(KeyCode::KeyI) {
-        ui_state.active_modal = if ui_state.active_modal == ActiveModal::Hangar {
-            ActiveModal::None
-        } else {
-            ActiveModal::Hangar
-        };
-        ui_state.modal_dirty = true;
-    }
+        if keys.just_pressed(KeyCode::KeyI) {
+            ui_state.active_modal = if ui_state.active_modal == ActiveModal::Hangar {
+                ActiveModal::None
+            } else {
+                ActiveModal::Hangar
+            };
+            ui_state.modal_dirty = true;
+        }
 
-    if keys.just_pressed(KeyCode::KeyO) || keys.just_pressed(KeyCode::F10) {
-        ui_state.active_modal = if ui_state.active_modal == ActiveModal::Settings {
-            ActiveModal::None
-        } else {
-            save_state.cached_save_files = list_save_files();
-            ActiveModal::Settings
-        };
-        save_state.reset_confirm_armed = false;
-        ui_state.modal_dirty = true;
-    }
+        if keys.just_pressed(KeyCode::KeyO) || keys.just_pressed(KeyCode::F10) {
+            ui_state.active_modal = if ui_state.active_modal == ActiveModal::Settings {
+                ActiveModal::None
+            } else {
+                save_state.cached_save_files = list_save_files();
+                ActiveModal::Settings
+            };
+            save_state.reset_confirm_armed = false;
+            ui_state.modal_dirty = true;
+        }
 
-    if keys.just_pressed(KeyCode::KeyM) || keys.just_pressed(KeyCode::F2) {
-        ui_state.active_modal = if ui_state.active_modal == ActiveModal::Empire {
-            ActiveModal::None
-        } else {
-            ActiveModal::Empire
-        };
-        ui_state.modal_dirty = true;
+        if keys.just_pressed(KeyCode::KeyM) || keys.just_pressed(KeyCode::F2) {
+            ui_state.active_modal = if ui_state.active_modal == ActiveModal::Empire {
+                ActiveModal::None
+            } else {
+                ActiveModal::Empire
+            };
+            ui_state.modal_dirty = true;
+        }
     }
 
     if keys.just_pressed(KeyCode::Backquote) {
@@ -148,6 +182,7 @@ pub(super) struct ModalRebuildResources<'w> {
     transit_registry: Res<'w, FleetTransitRegistry>,
     reserve_state: Res<'w, EmpireReserveState>,
     sector_registry: Res<'w, SectorRegistry>,
+    defense_state: Res<'w, DefenseWaveState>,
 }
 
 pub(super) fn rebuild_modal_if_dirty(
@@ -190,11 +225,13 @@ pub(super) fn rebuild_modal_if_dirty(
                 || res.transit_registry.is_changed()
                 || res.reserve_state.is_changed()
                 || res.sector_registry.is_changed()
+                || res.defense_state.is_changed()
             {
                 tracker.last_empire_revision = res.empire_cache.revision;
                 ui_state.modal_dirty = true;
             }
         }
+        ActiveModal::DefenseVictory => {}
     }
 
     if !ui_state.modal_dirty {
@@ -270,7 +307,13 @@ pub(super) fn rebuild_modal_if_dirty(
                 &res.transit_registry,
                 &res.reserve_state,
                 &res.sector_registry,
+                &res.defense_state,
             );
+        }
+        ActiveModal::DefenseVictory => {
+            if let Some(summary) = ui_state.defense_victory_summary {
+                victory_modal::spawn_defense_victory_modal(&mut commands, &summary);
+            }
         }
     }
 }

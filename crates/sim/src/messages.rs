@@ -157,6 +157,7 @@ pub enum DevCommandMessage {
     GrantIndustryResources,
     SpawnGarrisonArmy,
     SpawnBoss(Option<BossProfileId>),
+    SkipToDefenseWave10,
 }
 
 /// Emitted whenever the player warps through a Jump Gate or respawns back to Frontier Bay.
@@ -341,6 +342,26 @@ pub struct DefenseWaveClearedMessage {
 pub struct DefenseCoreDestroyedMessage {
     pub wave_reached: u32,
 }
+
+/// Emitted once when Wave 10 (Galaxy Gate Warden) is defeated to open the Gate Cleared modal.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct DefenseGateVictoryMessage {
+    pub first_time_mastery: bool,
+    pub total_clears: u32,
+    pub core_hp_ratio: f32,
+    pub credits: u32,
+    pub scrap: u32,
+    pub ore: u32,
+    pub rockets: u32,
+}
+
+/// Request from the Gate Cleared modal to safely extract back to Frontier Bay with rewards.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExtractDefenseGateMessage;
+
+/// Request from the Gate Cleared modal to continue into Endless Wave 11+.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContinueDefenseEndlessMessage;
 
 /// Request to build an open-sector outpost structure (`MiningHub` or `Turret`) at `position`.
 #[derive(Message, Debug, Clone, Copy, PartialEq)]

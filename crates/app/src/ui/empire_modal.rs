@@ -9,7 +9,9 @@ use domain::economy::format_credits_short;
 use domain::empire::{DefenseRating, SectorSweepSnapshot};
 use domain::fleet::SectorSweepOrder;
 use domain::sector::{SectorId, sector_definition};
-use sim::{EmpireOverviewCache, EmpireReserveState, FleetTransitRegistry, SectorRegistry};
+use sim::{
+    DefenseWaveState, EmpireOverviewCache, EmpireReserveState, FleetTransitRegistry, SectorRegistry,
+};
 
 use super::theme::{AMBER_BORDER, CARD_BG, CYAN_BORDER, DIM_BORDER, EMERALD_BORDER, UiButtonStyle};
 use super::widgets::{
@@ -25,6 +27,7 @@ pub(super) fn spawn_empire_modal(
     transit: &FleetTransitRegistry,
     reserve_state: &EmpireReserveState,
     sector_registry: &SectorRegistry,
+    defense_state: &DefenseWaveState,
 ) {
     spawn_modal_shell(
         commands,
@@ -85,6 +88,15 @@ pub(super) fn spawn_empire_modal(
                     12.0,
                     Color::srgb(0.45, 0.96, 1.0),
                 );
+
+                if defense_state.has_mastery() {
+                    spawn_label(
+                        strip,
+                        "MASTERY: +15% TURRET/FLEET",
+                        11.5,
+                        Color::srgb(1.0, 0.86, 0.34),
+                    );
+                }
 
                 let pause_style = if globally_paused {
                     UiButtonStyle::amber()

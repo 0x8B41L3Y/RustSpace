@@ -1,5 +1,6 @@
 //! Collapsible top-right `[DEV ~]` developer toolbar.
 
+use bevy::picking::Pickable;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::FontSize;
@@ -11,6 +12,9 @@ use super::{UiAction, spawn_small_button};
 
 #[derive(Component)]
 pub(super) struct DevBarPanel;
+
+#[derive(Component)]
+pub(super) struct DevSkipWave10Button;
 
 pub(super) fn spawn_dev_bar(commands: &mut Commands) {
     let toggle_style = UiButtonStyle::amber();
@@ -154,6 +158,38 @@ pub(super) fn spawn_dev_bar(commands: &mut Commands) {
                     "Spawn Boss",
                     UiAction::Dev(DevCommandMessage::SpawnBoss(None)),
                 );
+                let skip_style = UiButtonStyle::amber();
+                bar.spawn((
+                    DevSkipWave10Button,
+                    UiButton,
+                    Hovered::default(),
+                    UiAction::Dev(DevCommandMessage::SkipToDefenseWave10),
+                    skip_style,
+                    UiTransform::IDENTITY,
+                    Node {
+                        display: Display::None,
+                        padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(4.0)),
+                        align_self: AlignSelf::FlexStart,
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    BackgroundColor(skip_style.normal_bg),
+                    BorderColor::all(skip_style.normal_border),
+                ))
+                .with_children(|btn| {
+                    btn.spawn((
+                        Pickable::IGNORE,
+                        Text::new("Skip to Wave 10"),
+                        TextFont {
+                            font_size: FontSize::Px(11.5),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(1.0, 0.88, 0.35)),
+                    ));
+                });
                 spawn_small_button(
                     bar,
                     "Spawn Test Wing",

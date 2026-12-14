@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 use domain::combat::is_destroyed;
+use domain::defense::fleet_damage_mult;
 use domain::fleet::{
     FleetAssignment, FleetUnitKind, MAX_BOID_NEIGHBORS, calculate_boid_separation,
     calculate_escort_slot_position, calculate_fleet_move_velocity, fleet_unit_stats,
@@ -19,7 +20,7 @@ use crate::components::{
     AimState, AlliedShieldTether, Boss, BossShieldPylon, Combatant, FireCooldown, FleetOrder,
     FleetUnit, Health, LaserProjectile, MiningHub, Position2D, SectorScoped, Shield,
 };
-use crate::resources::{FleetCommandState, SpatialIndex, WorldConfig};
+use crate::resources::{DefenseWaveState, FleetCommandState, SpatialIndex, WorldConfig};
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::ai_goals::{GoalContext, resolve_garrison_goal, resolve_order_goal, resolve_sweep_goal};
@@ -141,10 +142,12 @@ pub(super) fn find_nearest_hostile_in_radius(
 /// Boid-flocking, order execution, garrison patrol/intercept, weapon firing, and Aegis shield-tether AI
 /// for all [`FleetUnit`]s. Reuses [`SpatialIndex`] and `Local<FleetAiScratch>` buffers for allocation-free
 /// `O(1)` local neighbor & hostile queries with neighbor checks strictly bounded to [`MAX_BOID_NEIGHBORS`].
+#[allow(clippy::too_many_arguments)]
 pub fn fleet_ai_system(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     config: Res<WorldConfig>,
+    defense_state: Res<DefenseWaveState>,
     fleet_state: Res<FleetCommandState>,
     spatial_index: Res<SpatialIndex>,
     mut combatants_q: FleetCombatantsQuery,
@@ -153,6 +156,7 @@ pub fn fleet_ai_system(
     let dt = time.delta_secs();
     let elapsed = time.elapsed_secs();
     let frame_scale = dt * 60.0;
+    let fleet_dmg_mult = fleet_damage_mult(defense_state.has_mastery());
     let bounds = config.world_bounds();
     let world_rect = Rect::new(
         bounds.min_x,
@@ -387,7 +391,7 @@ pub fn fleet_ai_system(
                     speed: proj_speed,
                     traveled: 0.0,
                     max_range: stats.range + 80.0,
-                    damage: stats.damage,
+                    damage: stats.damage * fleet_dmg_mult,
                     is_mortar: false,
                     splash_radius: 0.0,
                 },
