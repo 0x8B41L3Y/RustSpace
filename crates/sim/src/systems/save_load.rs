@@ -25,7 +25,7 @@ use crate::messages::{
 };
 use crate::resources::{
     ActiveSector, AmmoStock, DefenseWaveState, EmpireOverviewCache, EmpireReserveState,
-    FleetCommandState, FleetTransitRegistry, NextAlienId, PendingAlienRespawns,
+    FleetCommandState, FleetTransitRegistry, NextAlienId, NextSquadId, PendingAlienRespawns,
     PendingBonusBoxRespawns, PlayerInput, PlayerLoadout, PlayerProgression, SectorRaidState,
     SectorRegistry, SimClockTimers, SimRng, SimTickCounter, WorldConfig,
 };
@@ -225,6 +225,7 @@ pub struct SectorWorldResources<'w> {
     config: ResMut<'w, WorldConfig>,
     rng: ResMut<'w, SimRng>,
     next_alien_id: ResMut<'w, NextAlienId>,
+    next_squad_id: ResMut<'w, NextSquadId>,
     sim_tick_counter: ResMut<'w, SimTickCounter>,
     alien_respawns: ResMut<'w, PendingAlienRespawns>,
     box_respawns: ResMut<'w, PendingBonusBoxRespawns>,
@@ -291,6 +292,7 @@ pub fn save_load_system(
         sector_res.box_respawns.timers.clear();
         *sector_res.rng = SimRng::default();
         *sector_res.next_alien_id = NextAlienId::default();
+        *sector_res.next_squad_id = NextSquadId::default();
         *sector_res.sim_tick_counter = SimTickCounter::default();
         *sector_res.sector_registry = SectorRegistry::default();
         *sector_res.clock_timers = SimClockTimers::default();
@@ -308,6 +310,7 @@ pub fn save_load_system(
             &mut sector_res.config,
             &mut sector_res.rng,
             &mut sector_res.next_alien_id,
+            &mut sector_res.next_squad_id,
             &sector_res.sector_registry,
             &mut fleet_state,
         );
@@ -445,12 +448,14 @@ pub fn save_load_system(
     let prev_sector = sector_res.active_sector.current;
     sector_res.active_sector.current = data.sector;
 
+    *sector_res.next_squad_id = NextSquadId::default();
     populate_sector_entities(
         &mut commands,
         data.sector,
         &mut sector_res.config,
         &mut sector_res.rng,
         &mut sector_res.next_alien_id,
+        &mut sector_res.next_squad_id,
         &sector_res.sector_registry,
         &mut fleet_state,
     );

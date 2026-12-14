@@ -2,6 +2,7 @@
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use domain::boss::clamp_boss_phase1_hp;
 use domain::combat::{
     calculate_reward_healing, calculate_shield_drain, distribute_damage, is_destroyed,
 };
@@ -24,10 +25,10 @@ use domain::status_effects::{
 };
 
 use crate::components::{
-    Alien, CarrierSpawner, CombatDamageTimer, Combatant, DashState, DefenseTurret, FleetUnit,
-    Health, HomingRocket, LaserProjectile, LastHitTime, LootPickup, MiningBot, MiningHub,
-    MiteOwner, OutpostFactory, Player, Position2D, ProximityMine, SectorScoped, Shield,
-    SniperTelegraph, StatusEffects, WarpCore,
+    Alien, Boss, BossShieldPylon, CarrierSpawner, CombatDamageTimer, Combatant, DashState,
+    DefenseTurret, FleetUnit, Health, HomingRocket, JuggernautBarrage, LaserProjectile,
+    LastHitTime, LootPickup, MiningBot, MiningHub, MiteOwner, OutpostFactory, Player, Position2D,
+    ProximityMine, SectorScoped, Shield, SniperTelegraph, StatusEffects, SwarmerLunge, WarpCore,
 };
 use crate::messages::{
     AlienDestroyedMessage, AlienHitMessage, ChainLightningMessage, PlayerDestroyedMessage,
@@ -62,6 +63,8 @@ pub type CombatantHitQuery<'w, 's> = Query<
         Option<&'static Alien>,
         Option<&'static Player>,
         Option<&'static mut CombatDamageTimer>,
+        Option<&'static Boss>,
+        Option<&'static BossShieldPylon>,
     ),
     (
         Without<LaserProjectile>,
@@ -98,8 +101,8 @@ pub(super) fn apply_combat_hit(
     combatants_q: &mut CombatantHitQuery,
     msgs: &mut CombatHitMessages,
 ) {
-    let (target_pos, target_faction, is_player, alien_id_opt, had_shield) = {
-        let Ok((_, combatant, pos, health, shield, _, _, dash, alien, player, _)) =
+    let (target_pos, target_faction, is_player, hit_id_opt, had_shield) = {
+        let Ok((_, combatant, pos, health, shield, _, _, dash, alien, player, _, boss, pylon)) =
             combatants_q.get(target_entity)
         else {
             return;
@@ -107,6 +110,7 @@ pub(super) fn apply_combat_hit(
         if !combatant.is_targetable
             || is_destroyed(health.current)
             || !attacker_faction.is_hostile_to(combatant.faction)
+            || boss.is_some_and(Boss::is_invulnerable)
         {
             return;
         }
@@ -116,11 +120,15 @@ pub(super) fn apply_combat_hit(
         if combatant.faction == Faction::Player && config.is_in_safe_zone(from_bevy_vec2(pos.0)) {
             return;
         }
+        let hit_id = alien
+            .map(|a| a.id)
+            .or_else(|| boss.map(|b| b.id))
+            .or_else(|| pylon.map(|_| target_entity.to_bits()));
         (
             pos.0,
             combatant.faction,
             player.is_some(),
-            alien.map(|a| a.id),
+            hit_id,
             shield.current > 0.0,
         )
     };
@@ -136,9 +144,11 @@ pub(super) fn apply_combat_hit(
             if cand_entity == target_entity {
                 continue;
             }
-            if let Ok((_, cand_c, cand_pos, cand_hp, ..)) = combatants_q.get(cand_entity)
+            if let Ok((_, cand_c, cand_pos, cand_hp, _, _, _, _, _, _, _, cand_boss, _)) =
+                combatants_q.get(cand_entity)
                 && cand_c.is_targetable
                 && !is_destroyed(cand_hp.current)
+                && !cand_boss.is_some_and(Boss::is_invulnerable)
                 && attacker_faction.is_hostile_to(cand_c.faction)
                 && !(cand_c.faction == Faction::Player
                     && config.is_in_safe_zone(from_bevy_vec2(cand_pos.0)))
@@ -167,8 +177,21 @@ pub(super) fn apply_combat_hit(
     let mut owner_new_shield: Option<(Entity, f32, Vec2, f32)> = None;
 
     let (shield_damage, hp_damage) = {
-        let Ok((_, _, _, mut health, mut shield, mut status, mut last_hit, _, _, _, mut dmg_timer)) =
-            combatants_q.get_mut(target_entity)
+        let Ok((
+            _,
+            _,
+            _,
+            mut health,
+            mut shield,
+            mut status,
+            mut last_hit,
+            _,
+            _,
+            _,
+            mut dmg_timer,
+            boss,
+            _,
+        )) = combatants_q.get_mut(target_entity)
         else {
             return;
         };
@@ -193,10 +216,16 @@ pub(super) fn apply_combat_hit(
             } else {
                 SHIELD_DAMAGE_RATIO
             };
+            let prev_hp = health.current;
             let dmg = distribute_damage(damage, shield.current, health.current, shield_ratio);
+            let final_hp = if let Some(b) = boss {
+                clamp_boss_phase1_hp(dmg.remaining_hp, health.max, b.phase, b.lockdown_completed)
+            } else {
+                dmg.remaining_hp
+            };
             shield.current = dmg.remaining_shield;
-            health.current = dmg.remaining_hp;
-            (dmg.shield_damage, dmg.hp_damage)
+            health.current = final_hp;
+            (dmg.shield_damage, (prev_hp - final_hp).max(0.0))
         };
 
         if let Some(ref mut last) = last_hit {
@@ -241,7 +270,7 @@ pub(super) fn apply_combat_hit(
         });
     }
 
-    if let Some(alien_id) = alien_id_opt {
+    if let Some(alien_id) = hit_id_opt {
         msgs.alien_hit.write(AlienHitMessage {
             alien_entity: target_entity,
             alien_id,
@@ -260,9 +289,11 @@ pub(super) fn apply_combat_hit(
         let nearest = nearby
             .into_iter()
             .filter_map(|cand_entity| {
-                let (_, cand_c, cand_pos, cand_hp, ..) = combatants_q.get(cand_entity).ok()?;
+                let (_, cand_c, cand_pos, cand_hp, _, _, _, _, _, _, _, cand_boss, _) =
+                    combatants_q.get(cand_entity).ok()?;
                 if !cand_c.is_targetable
                     || is_destroyed(cand_hp.current)
+                    || cand_boss.is_some_and(Boss::is_invulnerable)
                     || !target_faction.is_hostile_to(cand_c.faction)
                 {
                     return None;
@@ -290,33 +321,46 @@ pub(super) fn apply_combat_hit(
                 talien,
                 tplayer,
                 mut tdmg_timer,
+                tboss,
+                tpylon,
             )) = combatants_q.get_mut(thorns_target)
         {
             let thorns_dmg = damage * player_thorns_ratio;
+            let prev_hp = thp.current;
             let tdmg = distribute_damage(thorns_dmg, tsh.current, thp.current, SHIELD_DAMAGE_RATIO);
+            let final_hp = if let Some(b) = tboss {
+                clamp_boss_phase1_hp(tdmg.remaining_hp, thp.max, b.phase, b.lockdown_completed)
+            } else {
+                tdmg.remaining_hp
+            };
             tsh.current = tdmg.remaining_shield;
-            thp.current = tdmg.remaining_hp;
-            if let Some(ref mut last) = tlast {
-                last.0 = now_secs;
-            }
-            if (tdmg.shield_damage > 0.0 || tdmg.hp_damage > 0.0)
+            thp.current = final_hp;
+            let hp_delta = (prev_hp - final_hp).max(0.0);
+            if (tdmg.shield_damage > 0.0 || hp_delta > 0.0)
                 && let Some(ref mut timer) = tdmg_timer
             {
                 timer.secs_since_damage = 0.0;
+            }
+            if let Some(ref mut last) = tlast {
+                last.0 = now_secs;
             }
 
             msgs.thorns.write(ThornsArcMessage {
                 from: target_pos,
                 to: tpos.0,
             });
-            if let Some(alien) = talien {
+            if let Some(id) = talien
+                .map(|a| a.id)
+                .or_else(|| tboss.map(|b| b.id))
+                .or_else(|| tpylon.map(|_| te.to_bits()))
+            {
                 msgs.alien_hit.write(AlienHitMessage {
                     alien_entity: te,
-                    alien_id: alien.id,
+                    alien_id: id,
                     position: tpos.0,
-                    damage: tdmg.shield_damage + tdmg.hp_damage,
+                    damage: tdmg.shield_damage + hp_delta,
                     shield_damage: tdmg.shield_damage,
-                    hp_damage: tdmg.hp_damage,
+                    hp_damage: hp_delta,
                     ammo_type: LaserAmmoType::Arc,
                 });
             }
@@ -325,7 +369,7 @@ pub(super) fn apply_combat_hit(
                     position: tpos.0,
                     damage: thorns_dmg,
                     shield_damage: tdmg.shield_damage,
-                    hp_damage: tdmg.hp_damage,
+                    hp_damage: hp_delta,
                 });
             }
         }
@@ -367,17 +411,26 @@ pub(super) fn apply_combat_hit(
                     jalien,
                     jplayer,
                     mut jdmg_timer,
+                    jboss,
+                    jpylon,
                 )) = combatants_q.get_mut(jump_entity)
                 && !is_destroyed(jhp.current)
             {
+                let prev_hp = jhp.current;
                 let dmg =
                     distribute_damage(chain_damage, jsh.current, jhp.current, SHIELD_DAMAGE_RATIO);
+                let final_hp = if let Some(b) = jboss {
+                    clamp_boss_phase1_hp(dmg.remaining_hp, jhp.max, b.phase, b.lockdown_completed)
+                } else {
+                    dmg.remaining_hp
+                };
                 jsh.current = dmg.remaining_shield;
-                jhp.current = dmg.remaining_hp;
+                jhp.current = final_hp;
+                let hp_delta = (prev_hp - final_hp).max(0.0);
                 if let Some(ref mut last) = jlast {
                     last.0 = now_secs;
                 }
-                if (dmg.shield_damage > 0.0 || dmg.hp_damage > 0.0)
+                if (dmg.shield_damage > 0.0 || hp_delta > 0.0)
                     && let Some(ref mut timer) = jdmg_timer
                 {
                     timer.secs_since_damage = 0.0;
@@ -387,14 +440,18 @@ pub(super) fn apply_combat_hit(
                     from: prev_pos,
                     to: jump_pos,
                 });
-                if let Some(alien) = jalien {
+                if let Some(id) = jalien
+                    .map(|a| a.id)
+                    .or_else(|| jboss.map(|b| b.id))
+                    .or_else(|| jpylon.map(|_| je.to_bits()))
+                {
                     msgs.alien_hit.write(AlienHitMessage {
                         alien_entity: je,
-                        alien_id: alien.id,
+                        alien_id: id,
                         position: jp.0,
-                        damage: dmg.shield_damage + dmg.hp_damage,
+                        damage: dmg.shield_damage + hp_delta,
                         shield_damage: dmg.shield_damage,
-                        hp_damage: dmg.hp_damage,
+                        hp_damage: hp_delta,
                         ammo_type,
                     });
                 }
@@ -403,7 +460,7 @@ pub(super) fn apply_combat_hit(
                         position: jp.0,
                         damage: chain_damage,
                         shield_damage: dmg.shield_damage,
-                        hp_damage: dmg.hp_damage,
+                        hp_damage: hp_delta,
                     });
                 }
                 prev_pos = jump_pos;
@@ -503,6 +560,7 @@ pub struct PlayerRespawnResources<'w> {
     config: ResMut<'w, WorldConfig>,
     rng: ResMut<'w, SimRng>,
     next_alien_id: ResMut<'w, NextAlienId>,
+    next_squad_id: ResMut<'w, crate::resources::NextSquadId>,
     alien_respawns: ResMut<'w, PendingAlienRespawns>,
     box_respawns: ResMut<'w, PendingBonusBoxRespawns>,
     defense_state: ResMut<'w, DefenseWaveState>,
@@ -533,6 +591,8 @@ pub fn player_death_and_respawn_system(
         With<Player>,
     >,
     sniper_telegraphs: Query<Entity, (With<Alien>, With<SniperTelegraph>)>,
+    swarmer_lunges: Query<Entity, (With<Alien>, With<SwarmerLunge>)>,
+    mut jugg_barrages: Query<&mut JuggernautBarrage, With<Alien>>,
     mut fleet_q: Query<
         (
             Entity,
@@ -612,6 +672,7 @@ pub fn player_death_and_respawn_system(
             &mut res.config,
             &mut res.rng,
             &mut res.next_alien_id,
+            &mut res.next_squad_id,
             &res.sector_registry,
             &mut res.fleet_state,
         );
@@ -627,6 +688,12 @@ pub fn player_death_and_respawn_system(
         player_pos.0 = to_bevy_vec2(res.config.safe_zone_rect().center());
         for alien_entity in &sniper_telegraphs {
             commands.entity(alien_entity).remove::<SniperTelegraph>();
+        }
+        for alien_entity in &swarmer_lunges {
+            commands.entity(alien_entity).remove::<SwarmerLunge>();
+        }
+        for mut barrage in &mut jugg_barrages {
+            barrage.telegraph_timer = 0.0;
         }
     }
 

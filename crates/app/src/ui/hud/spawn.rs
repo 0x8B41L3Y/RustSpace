@@ -31,6 +31,7 @@ pub(in super::super) fn spawn_main_hud(
 ) {
     spawn_telemetry_panel(&mut commands, &settings.0);
     spawn_top_banners(&mut commands, &settings.0);
+    spawn_boss_hud_bar(&mut commands);
     spawn_build_bars(&mut commands);
     dev_bar::spawn_dev_bar(&mut commands);
     spawn_fleet_stance_strip(&mut commands, &settings.0);

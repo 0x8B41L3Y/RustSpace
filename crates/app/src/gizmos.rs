@@ -298,7 +298,18 @@ pub fn draw_world_gizmos(
         if let Some(tele) = telegraph
             && (in_view || visible.is_none_or(|aabb| aabb.contains(tele.target_pos)))
         {
-            gizmos.line_2d(pos.0, tele.target_pos, Color::srgba(3.0, 0.2, 0.2, pulse));
+            if tele.locked {
+                let locked_end =
+                    pos.0 + Vec2::new(tele.locked_angle.cos(), tele.locked_angle.sin()) * 580.0;
+                gizmos.line_2d(pos.0, locked_end, Color::srgba(3.8, 0.95, 0.95, 0.96));
+                gizmos.circle_2d(
+                    Isometry2d::from_translation(pos.0),
+                    34.0,
+                    Color::srgba(3.6, 0.35, 0.45, 0.92),
+                );
+            } else {
+                gizmos.line_2d(pos.0, tele.target_pos, Color::srgba(3.0, 0.2, 0.2, pulse));
+            }
         }
         if let Some(tether) = tether
             && (in_view || visible.is_none_or(|aabb| aabb.contains(tether.target_pos)))

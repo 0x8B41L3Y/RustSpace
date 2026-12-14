@@ -11,17 +11,20 @@ use bevy::ecs::system::SystemParam;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::text::FontSize;
+use domain::boss::{BossPhase, boss_profile};
 use domain::config::{alien_hit_radius, laser_ammo_stats};
 use domain::loot::LootKind;
 use domain::models::{AlienType, LaserAmmoType};
 use domain::progression::ship_hull_def;
 use sim::{
-    Alien, AlienDestroyedMessage, AlienHitMessage, ChainLightningMessage, DefenseTurret,
-    DefenseWaveClearedMessage, EmpBurstMessage, FactoryCycleCompletedMessage,
-    FleetOrderIssuedMessage, FleetUnitDestroyedMessage, HomingRocket, LootCollectedMessage,
-    MineDetonatedMessage, MortarExplodedMessage, OreDepositedMessage, Player, PlayerDashMessage,
-    PlayerDestroyedMessage, PlayerHitMessage, PlayerLoadout, Position2D, RailgunFiredMessage,
-    RocketExplodedMessage, SectorChangedMessage, ShieldDrainMessage, ThornsArcMessage,
+    Alien, AlienDestroyedMessage, AlienHitMessage, Boss, BossDefeatedMessage,
+    BossLockdownBrokenMessage, BossPhaseChangedMessage, BossPylonDestroyedMessage, BossShieldPylon,
+    ChainLightningMessage, DefenseTurret, DefenseWaveClearedMessage, EmpBurstMessage,
+    FactoryCycleCompletedMessage, FleetOrderIssuedMessage, FleetUnitDestroyedMessage, HomingRocket,
+    LootCollectedMessage, MineDetonatedMessage, MortarExplodedMessage, OreDepositedMessage, Player,
+    PlayerDashMessage, PlayerDestroyedMessage, PlayerHitMessage, PlayerLoadout, Position2D,
+    RailgunFiredMessage, RocketExplodedMessage, SectorChangedMessage, ShieldDrainMessage,
+    ThornsArcMessage,
 };
 
 use crate::AppSet;
@@ -150,6 +153,7 @@ impl Plugin for CombatVfxPlugin {
                 Update,
                 (
                     spawn_combat_vfx_from_messages,
+                    spawn_boss_vfx_system,
                     spawn_ore_deposit_vfx_system,
                     spawn_rocket_ember_trails.run_if(sim::systems::sim_is_playing),
                     tick_and_draw_vfx.run_if(sim::systems::sim_is_playing),
@@ -238,6 +242,9 @@ struct VfxMessageReaders<'w, 's> {
     wave_cleared: MessageReader<'w, 's, DefenseWaveClearedMessage>,
 }
 
+type PylonPosQuery<'w, 's> =
+    Query<'w, 's, &'static Position2D, (With<BossShieldPylon>, Without<Alien>, Without<Boss>)>;
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_combat_vfx_from_messages(
     mut commands: Commands,
@@ -249,6 +256,8 @@ fn spawn_combat_vfx_from_messages(
     mut rng: ResMut<VfxRng>,
     player_q: Query<(Entity, &Position2D), With<Player>>,
     alien_q: Query<(&Alien, &Position2D)>,
+    boss_q: Query<(&Boss, &Position2D), Without<Alien>>,
+    pylon_q: PylonPosQuery,
     new_turrets_q: Query<&Position2D, Added<DefenseTurret>>,
     mut msgs: VfxMessageReaders,
 ) {
@@ -261,7 +270,14 @@ fn spawn_combat_vfx_from_messages(
         if msg.shield_damage > 0.0 {
             let radius = alien_q
                 .get(msg.alien_entity)
-                .map_or(28.0, |(a, _)| alien_hit_radius(a.alien_type))
+                .map(|(a, _)| alien_hit_radius(a.alien_type))
+                .or_else(|_| {
+                    boss_q
+                        .get(msg.alien_entity)
+                        .map(|(b, _)| boss_profile(b.profile).hit_radius)
+                })
+                .or_else(|_| pylon_q.get(msg.alien_entity).map(|_| 24.0))
+                .unwrap_or(28.0)
                 + 8.0;
             let center_angle = if let Some((_, player_pos)) = player_info {
                 let dir = player_pos - msg.position;
@@ -585,6 +601,144 @@ fn spawn_combat_vfx_from_messages(
             duration: 0.38,
             color: Color::srgb(3.4, 0.25, 0.30),
         });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_boss_vfx_system(
+    mut commands: Commands,
+    settings: Res<AppSettings>,
+    vfx_assets: Res<VfxAssets>,
+    vector_assets: Res<VectorAssets>,
+    mut shake: ResMut<CameraShake>,
+    mut rng: ResMut<VfxRng>,
+    mut phase_msgs: MessageReader<BossPhaseChangedMessage>,
+    mut pylon_msgs: MessageReader<BossPylonDestroyedMessage>,
+    mut lockdown_msgs: MessageReader<BossLockdownBrokenMessage>,
+    mut defeated_msgs: MessageReader<BossDefeatedMessage>,
+) {
+    for msg in phase_msgs.read() {
+        let color = match msg.phase {
+            BossPhase::Phase1Pressure => Color::srgb(3.0, 1.8, 0.35),
+            BossPhase::Phase2ShieldLockdown => Color::srgb(0.45, 2.8, 3.6),
+            BossPhase::Phase3Overdrive => Color::srgb(3.6, 0.35, 0.95),
+        };
+        commands.spawn(ExpandingRingVfx {
+            origin: msg.pos,
+            max_radius: 220.0,
+            elapsed: 0.0,
+            duration: 0.55,
+            color,
+        });
+        let label = match msg.phase {
+            BossPhase::Phase1Pressure => "BOSS ENGAGED",
+            BossPhase::Phase2ShieldLockdown => "SHIELD LOCKDOWN!",
+            BossPhase::Phase3Overdrive => "OVERDRIVE!",
+        };
+        let start_pos = msg.pos + Vec2::new(0.0, 74.0);
+        let text_color = Color::srgb(1.0, 0.86, 0.38);
+        commands.spawn((
+            FloatingTextVfx {
+                start_pos,
+                drift_x: 0.0,
+                rise_distance: 54.0,
+                elapsed: 0.0,
+                duration: 1.25,
+                base_color: text_color,
+            },
+            Text2d::new(label),
+            TextFont {
+                font_size: FontSize::Px(17.0),
+                ..default()
+            },
+            TextColor(text_color),
+            Transform::from_xyz(start_pos.x, start_pos.y, 19.5),
+        ));
+    }
+
+    for msg in pylon_msgs.read() {
+        commands.spawn(ExpandingRingVfx {
+            origin: msg.pos,
+            max_radius: 95.0,
+            elapsed: 0.0,
+            duration: 0.34,
+            color: Color::srgb(0.45, 2.9, 3.6),
+        });
+        spawn_debris_burst(
+            &mut commands,
+            &vfx_assets,
+            vector_assets.debris_player_mat.clone(),
+            &mut rng,
+            msg.pos,
+            14,
+            1.15,
+        );
+    }
+
+    for msg in lockdown_msgs.read() {
+        commands.spawn(ExpandingRingVfx {
+            origin: msg.pos,
+            max_radius: 260.0,
+            elapsed: 0.0,
+            duration: 0.58,
+            color: Color::srgb(3.4, 2.5, 0.55),
+        });
+        if settings.screen_shake {
+            shake.intensity = shake.intensity.max(9.0);
+        }
+        let start_pos = msg.pos + Vec2::new(0.0, 82.0);
+        let text_color = Color::srgb(0.45, 0.96, 1.0);
+        commands.spawn((
+            FloatingTextVfx {
+                start_pos,
+                drift_x: 0.0,
+                rise_distance: 58.0,
+                elapsed: 0.0,
+                duration: 1.35,
+                base_color: text_color,
+            },
+            Text2d::new("BARRIER SHATTERED!"),
+            TextFont {
+                font_size: FontSize::Px(18.0),
+                ..default()
+            },
+            TextColor(text_color),
+            Transform::from_xyz(start_pos.x, start_pos.y, 19.5),
+        ));
+    }
+
+    for msg in defeated_msgs.read() {
+        let prof = boss_profile(msg.profile);
+        let primary = Color::srgb(
+            prof.primary_color_rgb[0],
+            prof.primary_color_rgb[1],
+            prof.primary_color_rgb[2],
+        );
+        for (radius, dur, color) in [
+            (280.0, 0.72, primary),
+            (190.0, 0.50, Color::srgb(3.6, 2.4, 0.65)),
+            (120.0, 0.36, Color::srgb(3.8, 3.6, 3.2)),
+        ] {
+            commands.spawn(ExpandingRingVfx {
+                origin: msg.pos,
+                max_radius: radius,
+                elapsed: 0.0,
+                duration: dur,
+                color,
+            });
+        }
+        spawn_debris_burst(
+            &mut commands,
+            &vfx_assets,
+            vector_assets.juggernaut_mat.clone(),
+            &mut rng,
+            msg.pos,
+            34,
+            1.75,
+        );
+        if settings.screen_shake {
+            shake.intensity = shake.intensity.max(16.0);
+        }
     }
 }
 

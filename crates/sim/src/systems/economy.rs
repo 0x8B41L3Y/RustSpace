@@ -4,6 +4,7 @@ use std::f32::consts::TAU;
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use domain::boss::default_boss_for_sector;
 use domain::combat::is_destroyed;
 use domain::config::{
     ammo_pack_for, item_catalog, reactor_core_catalog, shield_modulator_def, weapon_emitter_def,
@@ -44,6 +45,7 @@ use crate::resources::{
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
+use super::boss::spawn_boss_entity;
 use super::fleet::{FleetSpawnParams, default_order_for_stance, spawn_fleet_unit};
 use super::spawn_alien_entity;
 
@@ -275,6 +277,32 @@ pub fn process_economy_and_loadout_system(
                             spawned_idx += 1;
                         }
                     }
+                }
+            }
+            DevCommandMessage::SpawnBoss(profile_opt) => {
+                if let Ok((p_pos, ..)) = player_q.single() {
+                    let profile = profile_opt
+                        .unwrap_or_else(|| default_boss_for_sector(active_sector.current));
+                    let candidate = clamp_to_world_bounds(
+                        Position::new(p_pos.0.x - 480.0, p_pos.0.y + 220.0),
+                        config.world_bounds(),
+                    );
+                    let spawn_pos =
+                        if config.has_safe_zone && config.safe_zone_rect().contains(candidate) {
+                            Vec2::new(
+                                (config.safe_zone_x - 320.0).max(160.0),
+                                (config.safe_zone_y + 260.0).min(config.height - 160.0),
+                            )
+                        } else {
+                            to_bevy_vec2(candidate)
+                        };
+                    spawn_boss_entity(
+                        &mut commands,
+                        profile,
+                        spawn_pos,
+                        &mut next_alien_id,
+                        &mut rng,
+                    );
                 }
             }
         }

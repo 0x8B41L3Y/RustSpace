@@ -198,17 +198,6 @@ pub fn sector_definition(sector: SectorId) -> SectorDefinition {
     }
 }
 
-/// Determines which [`AlienType`] to spawn in `sector` given live `juggernaut_count`
-/// and a uniform `random_value` in `[0.0, 1.0)`.
-#[must_use]
-pub fn determine_sector_alien_type(
-    sector: SectorId,
-    juggernaut_count: usize,
-    random_value: f32,
-) -> AlienType {
-    determine_sector_alien_type_with_caps(sector, juggernaut_count, 0, random_value)
-}
-
 /// Determines which [`AlienType`] to spawn in `sector` given both live `juggernaut_count`
 /// and `carrier_count`, plus a uniform `random_value` in `[0.0, 1.0)`.
 #[must_use]
@@ -293,7 +282,7 @@ mod tests {
     fn frontier_bay_spawns_only_swarmer_skirmisher_and_sapper() {
         for i in 0..100 {
             let r = i as f32 / 100.0;
-            let ty = determine_sector_alien_type(SectorId::FrontierBay, 0, r);
+            let ty = determine_sector_alien_type_with_caps(SectorId::FrontierBay, 0, 0, r);
             assert!(
                 matches!(
                     ty,

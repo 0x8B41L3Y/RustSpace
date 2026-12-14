@@ -13,18 +13,21 @@ use domain::Vec2d;
 
 pub use components::{
     AbilityCooldowns, AimState, Alien, AlienWander, AlliedShieldTether, AmbientShip,
-    AmbientShipKind, AsteroidNode, BaseSafeZone, CarrierSpawner, CombatDamageTimer, Combatant,
-    DashState, DefenseTurret, FireCooldown, FleetOrder, FleetStance, FleetUnit, Health,
-    HomingRocket, JumpGate, LaserProjectile, LastHitTime, LootPickup, MineLayerCooldown, MiningBot,
-    MiningBotState, MiningHub, MiteOwner, OutpostFactory, Player, Position2D, ProximityMine,
-    RaiderTarget, SectorScoped, Shield, ShieldTether, SniperTelegraph, StatusEffects, WarpCore,
+    AmbientShipKind, AsteroidNode, BaseSafeZone, Boss, BossShieldPylon, BossSweepingBeam,
+    CarrierSpawner, CombatDamageTimer, Combatant, DashState, DefenseTurret, FireCooldown,
+    FleetOrder, FleetStance, FleetUnit, Health, HomingRocket, JuggernautBarrage, JumpGate,
+    LaserProjectile, LastHitTime, LootPickup, MineLayerCooldown, MiningBot, MiningBotState,
+    MiningHub, MiteOwner, OutpostFactory, Player, Position2D, ProximityMine, RaiderTarget,
+    SectorScoped, Shield, ShieldTether, SniperTelegraph, SquadMember, StatusEffects, SwarmerLunge,
+    WarpCore,
 };
 pub use messages::{
     AlienDestroyedMessage, AlienHitMessage, AssignFleetToGarrisonMessage,
-    AssignUnitsToSweepMessage, CancelSectorSweepMessage, ChainLightningMessage,
-    CycleWeaponEmitterMessage, DefenseCoreDestroyedMessage, DefenseWaveClearedMessage,
-    DefenseWaveStartedMessage, DeployFromReserveMessage, DevCommandMessage,
-    DismissFleetUnitMessage, DispatchCrossSectorTransitMessage, EmpBurstMessage,
+    AssignUnitsToSweepMessage, BossDefeatedMessage, BossLockdownBrokenMessage,
+    BossPhaseChangedMessage, BossPylonDestroyedMessage, CancelSectorSweepMessage,
+    ChainLightningMessage, CycleWeaponEmitterMessage, DefenseCoreDestroyedMessage,
+    DefenseWaveClearedMessage, DefenseWaveStartedMessage, DeployFromReserveMessage,
+    DevCommandMessage, DismissFleetUnitMessage, DispatchCrossSectorTransitMessage, EmpBurstMessage,
     EmpireAlertMessage, FactoryCycleCompletedMessage, FleetOrderCommand, FleetOrderIssuedMessage,
     FleetUnitDestroyedMessage, IssueFleetOrderMessage, LaunchSectorSweepMessage,
     LoadSaveDataMessage, LootCollectedMessage, MineDetonatedMessage, MortarExplodedMessage,
@@ -40,14 +43,15 @@ pub use messages::{
     SelectWeaponEmitterMessage, SellOutpostStructureMessage, SellTurretMessage,
     SetFactoryPausedMessage, SetFactoryRecipeMessage, SetFleetStanceMessage,
     SetGlobalShipyardPauseMessage, SetShipyardOutputModeMessage, ShieldDrainMessage,
-    ShipHullChangedMessage, StartDefenseWaveEarlyMessage, ThornsArcMessage,
-    ToggleAutoRocketCpuMessage, ToggleEquipMessage, ToggleSectorAutoReinforceMessage,
-    TransitSquadArrivedMessage, UpgradeItemMessage, UpgradeMiningHubMessage,
+    ShipHullChangedMessage, StartDefenseWaveEarlyMessage, TelegraphCueKind, TelegraphCueMessage,
+    ThornsArcMessage, ToggleAutoRocketCpuMessage, ToggleEquipMessage,
+    ToggleSectorAutoReinforceMessage, TransitSquadArrivedMessage, UpgradeItemMessage,
+    UpgradeMiningHubMessage,
 };
 pub use resources::{
     ActiveOffscreenRaid, ActiveSector, AmmoStock, DefensePhase, DefenseWaveState,
     EmpireOverviewCache, EmpireReserveState, FleetCommandState, FleetTransitRegistry, NextAlienId,
-    PendingAlienRespawns, PendingBonusBoxRespawns, PersistentSectorData, PlayerInput,
+    NextSquadId, PendingAlienRespawns, PendingBonusBoxRespawns, PersistentSectorData, PlayerInput,
     PlayerLoadout, PlayerProgression, SectorRaidEntry, SectorRaidState, SectorRegistry,
     SimClockTimers, SimPaused, SimRng, SimTickCounter, SpatialIndex, WorldConfig,
 };
@@ -74,6 +78,7 @@ impl Plugin for SimPlugin {
             .init_resource::<WorldConfig>()
             .init_resource::<SimRng>()
             .init_resource::<NextAlienId>()
+            .init_resource::<NextSquadId>()
             .init_resource::<PendingAlienRespawns>()
             .init_resource::<PendingBonusBoxRespawns>()
             .init_resource::<SimTickCounter>()
@@ -131,6 +136,12 @@ impl Plugin for SimPlugin {
             .register_type::<HomingRocket>()
             .register_type::<StatusEffects>()
             .register_type::<SniperTelegraph>()
+            .register_type::<SwarmerLunge>()
+            .register_type::<JuggernautBarrage>()
+            .register_type::<SquadMember>()
+            .register_type::<Boss>()
+            .register_type::<BossSweepingBeam>()
+            .register_type::<BossShieldPylon>()
             .register_type::<AlienWander>()
             .register_type::<SimPaused>()
             .register_type::<ActiveSector>()
@@ -141,6 +152,7 @@ impl Plugin for SimPlugin {
             .register_type::<WorldConfig>()
             .register_type::<SimRng>()
             .register_type::<NextAlienId>()
+            .register_type::<NextSquadId>()
             .register_type::<PendingAlienRespawns>()
             .register_type::<PendingBonusBoxRespawns>()
             .register_type::<SimTickCounter>()
@@ -217,6 +229,11 @@ impl Plugin for SimPlugin {
             .add_message::<CancelSectorSweepMessage>()
             .add_message::<RepairStructureMessage>()
             .add_message::<RepairOutpostAllMessage>()
+            .add_message::<TelegraphCueMessage>()
+            .add_message::<BossPhaseChangedMessage>()
+            .add_message::<BossPylonDestroyedMessage>()
+            .add_message::<BossLockdownBrokenMessage>()
+            .add_message::<BossDefeatedMessage>()
             // Explicit deterministic system set chain in FixedUpdate
             .configure_sets(
                 FixedUpdate,
@@ -288,6 +305,7 @@ impl Plugin for SimPlugin {
                         systems::aegis_weaver_support_system,
                         systems::hive_carrier_spawn_system,
                         systems::sapper_mine_system,
+                        systems::boss_ai_and_phase_system,
                         systems::fleet_ai_system,
                         systems::fleet_transit_system,
                         systems::sector_sweep_reinforce_system,
@@ -304,6 +322,7 @@ impl Plugin for SimPlugin {
                         .in_set(SimSet::Ai),
                     (
                         systems::alien_destruction_system,
+                        systems::boss_and_pylon_destruction_system,
                         systems::fleet_destruction_system,
                         systems::defense_turret_destruction_system,
                         systems::outpost_destruction_system,

@@ -338,6 +338,7 @@ impl Plugin for GameUiPlugin {
                         hud::update_outpost_hud_system,
                         hud::update_hub_inspector_system,
                         hud::update_factory_inspector_and_raid_banner_system,
+                        hud::update_boss_hud_bar_system,
                         hud::update_jump_gate_prompt_system,
                     )
                         .chain(),

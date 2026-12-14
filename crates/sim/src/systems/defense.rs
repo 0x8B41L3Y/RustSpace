@@ -17,8 +17,8 @@ use domain::projectile::calculate_spread_angle;
 use domain::sector::SectorId;
 
 use crate::components::{
-    Alien, CombatDamageTimer, Combatant, DashState, DefenseTurret, FireCooldown, FleetUnit, Health,
-    LaserProjectile, LastHitTime, Player, Position2D, SectorScoped, Shield, WarpCore,
+    Alien, Boss, CombatDamageTimer, Combatant, DashState, DefenseTurret, FireCooldown, FleetUnit,
+    Health, LaserProjectile, LastHitTime, Player, Position2D, SectorScoped, Shield, WarpCore,
 };
 use crate::messages::{
     DefenseCoreDestroyedMessage, DefenseWaveClearedMessage, DefenseWaveStartedMessage,
@@ -27,7 +27,7 @@ use crate::messages::{
 };
 use crate::resources::{
     ActiveSector, AmmoStock, DefensePhase, DefenseWaveState, FleetCommandState, NextAlienId,
-    PendingAlienRespawns, PendingBonusBoxRespawns, PlayerLoadout, PlayerProgression,
+    NextSquadId, PendingAlienRespawns, PendingBonusBoxRespawns, PlayerLoadout, PlayerProgression,
     SectorRegistry, SimRng, SpatialIndex, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
@@ -291,9 +291,24 @@ pub fn defense_turret_system(
                         );
                         let mut pierced: Vec<Entity> = Vec::new();
                         for &cand in &nearby {
-                            if let Ok((_, cand_c, cand_pos, cand_hp, ..)) = combatants_q.get(cand)
+                            if let Ok((
+                                _,
+                                cand_c,
+                                cand_pos,
+                                cand_hp,
+                                _,
+                                _,
+                                _,
+                                _,
+                                _,
+                                _,
+                                _,
+                                cand_boss,
+                                _,
+                            )) = combatants_q.get(cand)
                                 && cand_c.is_targetable
                                 && !is_destroyed(cand_hp.current)
+                                && !cand_boss.is_some_and(Boss::is_invulnerable)
                                 && Faction::Player.is_hostile_to(cand_c.faction)
                                 && line_segment_intersects_circle(
                                     from_bevy_vec2(snap.pos),
@@ -414,20 +429,29 @@ fn find_nearest_hostile(
     nearby: &[Entity],
     combatants_q: &CombatantHitQuery,
 ) -> Option<(Entity, Vec2)> {
-    let mut best: Option<(Entity, Vec2, f32)> = None;
+    let mut best_pylon: Option<(Entity, Vec2, f32)> = None;
+    let mut best_other: Option<(Entity, Vec2, f32)> = None;
     for &cand in nearby {
-        if let Ok((_, cand_c, cand_pos, cand_hp, ..)) = combatants_q.get(cand)
+        if let Ok((_, cand_c, cand_pos, cand_hp, _, _, _, _, _, _, _, boss, pylon)) =
+            combatants_q.get(cand)
             && cand_c.is_targetable
             && !is_destroyed(cand_hp.current)
+            && !boss.is_some_and(Boss::is_invulnerable)
             && Faction::Player.is_hostile_to(cand_c.faction)
         {
             let dist = origin.distance(cand_pos.0);
-            if dist <= range && best.is_none_or(|(_, _, d)| dist < d) {
-                best = Some((cand, cand_pos.0, dist));
+            if dist <= range {
+                if pylon.is_some() {
+                    if best_pylon.is_none_or(|(_, _, d)| dist < d) {
+                        best_pylon = Some((cand, cand_pos.0, dist));
+                    }
+                } else if best_other.is_none_or(|(_, _, d)| dist < d) {
+                    best_other = Some((cand, cand_pos.0, dist));
+                }
             }
         }
     }
-    best.map(|(e, p, _)| (e, p))
+    best_pylon.or(best_other).map(|(e, p, _)| (e, p))
 }
 
 /// Despawns destroyed [`DefenseTurret`] entities in `SimSet::Combat`.
@@ -461,6 +485,7 @@ pub struct DefenseDirectorResources<'w> {
     config: ResMut<'w, WorldConfig>,
     rng: ResMut<'w, SimRng>,
     next_alien_id: ResMut<'w, NextAlienId>,
+    next_squad_id: ResMut<'w, NextSquadId>,
     alien_respawns: ResMut<'w, PendingAlienRespawns>,
     box_respawns: ResMut<'w, PendingBonusBoxRespawns>,
     progression: ResMut<'w, PlayerProgression>,
@@ -556,6 +581,7 @@ pub fn defense_wave_director_system(
             &mut res.config,
             &mut res.rng,
             &mut res.next_alien_id,
+            &mut res.next_squad_id,
             &res.sector_registry,
             &mut res.fleet_state,
         );

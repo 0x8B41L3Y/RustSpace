@@ -9,18 +9,21 @@ use domain::loot::{LootKind, calculate_tractor_pull_step, roll_bonus_box_reward}
 use domain::models::{AlienType, WorldBounds};
 use domain::movement::clamp_to_world_bounds;
 use domain::sector::{SectorId, determine_sector_alien_type_with_caps, sector_definition};
-use domain::spawn::{generate_random_position, is_advanced_alien, validate_spawn_position};
+use domain::spawn::{
+    calculate_squad_member_offset, choose_sector_squad, generate_random_position,
+    is_advanced_alien, sector_uses_squads, validate_spawn_position,
+};
 
 use crate::components::{
     AimState, AlliedShieldTether, BaseSafeZone, DashState, DefenseTurret, FleetOrder, FleetUnit,
     Health, JumpGate, LootPickup, MiningHub, OutpostFactory, Player, Position2D, SectorScoped,
-    Shield,
+    Shield, SquadMember,
 };
 use crate::messages::{LootCollectedMessage, SectorChangedMessage};
 use crate::resources::{
     ActiveSector, AmmoStock, DefensePhase, DefenseWaveState, FleetCommandState, NextAlienId,
-    PendingAlienRespawns, PendingBonusBoxRespawns, PlayerInput, PlayerLoadout, PlayerProgression,
-    SectorRaidState, SectorRegistry, SimClockTimers, SimRng, WorldConfig,
+    NextSquadId, PendingAlienRespawns, PendingBonusBoxRespawns, PlayerInput, PlayerLoadout,
+    PlayerProgression, SectorRaidState, SectorRegistry, SimClockTimers, SimRng, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -112,13 +115,15 @@ pub(super) fn reposition_flagship_wing<'a>(
 
 /// Updates `WorldConfig` for `sector_id` and spawns its Base Safe Zone (if any),
 /// Jump Gates, deterministic Asteroid Resource Nodes, persisted open-sector structures,
-/// sector-weighted aliens, and initial Bonus Boxes.
+/// sector-weighted aliens (or coordinated squads in Amber Belt & Crimson Rift), and Bonus Boxes.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn populate_sector_entities(
     commands: &mut Commands,
     sector_id: SectorId,
     config: &mut WorldConfig,
     rng: &mut SimRng,
     next_alien_id: &mut NextAlienId,
+    next_squad_id: &mut NextSquadId,
     registry: &SectorRegistry,
     fleet_state: &mut FleetCommandState,
 ) {
@@ -160,21 +165,60 @@ pub(super) fn populate_sector_entities(
 
     let mut juggernaut_count = 0usize;
     let mut carrier_count = 0usize;
-    for _ in 0..def.alien_cap {
-        let alien_type = determine_sector_alien_type_with_caps(
-            sector_id,
-            juggernaut_count,
-            carrier_count,
-            rng.next_f32(),
-        );
-        if is_advanced_alien(alien_type) {
-            juggernaut_count += 1;
+    if sector_uses_squads(sector_id) {
+        let mut remaining = def.alien_cap;
+        let bounds = config.world_bounds();
+        while remaining > 0 {
+            let squad_members = choose_sector_squad(
+                sector_id,
+                remaining,
+                juggernaut_count,
+                def.max_juggernauts,
+                carrier_count,
+                def.max_carriers,
+                rng.next_f32(),
+                rng.next_f32(),
+            );
+            if squad_members.is_empty() {
+                break;
+            }
+            let squad_id = next_squad_id.allocate();
+            let anchor = pick_valid_alien_spawn(config, rng);
+            let total = squad_members.len();
+            for (idx, alien_type) in squad_members.into_iter().enumerate() {
+                if is_advanced_alien(alien_type) {
+                    juggernaut_count += 1;
+                }
+                if alien_type == AlienType::HiveCarrier {
+                    carrier_count += 1;
+                }
+                let offset = to_bevy_vec2(calculate_squad_member_offset(idx, total, 95.0));
+                let pos = to_bevy_vec2(clamp_to_world_bounds(
+                    from_bevy_vec2(anchor + offset),
+                    bounds,
+                ));
+                let entity = spawn_alien_entity(commands, alien_type, pos, next_alien_id, rng);
+                commands.entity(entity).insert(SquadMember { squad_id });
+                remaining -= 1;
+            }
         }
-        if alien_type == AlienType::HiveCarrier {
-            carrier_count += 1;
+    } else {
+        for _ in 0..def.alien_cap {
+            let alien_type = determine_sector_alien_type_with_caps(
+                sector_id,
+                juggernaut_count,
+                carrier_count,
+                rng.next_f32(),
+            );
+            if is_advanced_alien(alien_type) {
+                juggernaut_count += 1;
+            }
+            if alien_type == AlienType::HiveCarrier {
+                carrier_count += 1;
+            }
+            let pos = pick_valid_alien_spawn(config, rng);
+            spawn_alien_entity(commands, alien_type, pos, next_alien_id, rng);
         }
-        let pos = pick_valid_alien_spawn(config, rng);
-        spawn_alien_entity(commands, alien_type, pos, next_alien_id, rng);
     }
 
     for _ in 0..def.bonus_box_cap {
@@ -235,6 +279,7 @@ pub struct JumpGateResources<'w> {
     config: ResMut<'w, WorldConfig>,
     rng: ResMut<'w, SimRng>,
     next_alien_id: ResMut<'w, NextAlienId>,
+    next_squad_id: ResMut<'w, NextSquadId>,
     alien_respawns: ResMut<'w, PendingAlienRespawns>,
     box_respawns: ResMut<'w, PendingBonusBoxRespawns>,
     defense_state: ResMut<'w, DefenseWaveState>,
@@ -353,6 +398,7 @@ pub fn jump_gate_system(
         &mut res.config,
         &mut res.rng,
         &mut res.next_alien_id,
+        &mut res.next_squad_id,
         &res.sector_registry,
         &mut res.fleet_state,
     );

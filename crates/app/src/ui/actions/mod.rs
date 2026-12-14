@@ -410,6 +410,7 @@ fn handle_navigation_and_misc(
                 DevCommandMessage::SpawnTestFleetWing => "Test Fleet Wing Deployed",
                 DevCommandMessage::GrantIndustryResources => "+2,000 Ore Granted",
                 DevCommandMessage::SpawnGarrisonArmy => "Garrison Army (+24) Deployed",
+                DevCommandMessage::SpawnBoss(_) => "Boss Threat Spawned",
             };
             toast(&mut msgs.toasts, ToastKind::Success, msg);
             (FLASH_AMBER, Some(UiSoundEvent::Success))

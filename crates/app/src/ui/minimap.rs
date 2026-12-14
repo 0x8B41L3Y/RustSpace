@@ -19,9 +19,9 @@ use domain::settings::{
     world_to_minimap_blip,
 };
 use sim::{
-    Alien, AmbientShip, AmbientShipKind, AsteroidNode, DefenseTurret, FleetUnit, JumpGate,
-    LootPickup, MiningBot, MiningHub, OutpostFactory, Player, PlayerInput, Position2D, WarpCore,
-    WorldConfig, from_bevy_vec2, to_bevy_vec2,
+    Alien, AmbientShip, AmbientShipKind, AsteroidNode, Boss, BossShieldPylon, DefenseTurret,
+    FleetUnit, JumpGate, LootPickup, MiningBot, MiningHub, OutpostFactory, Player, PlayerInput,
+    Position2D, WarpCore, WorldConfig, from_bevy_vec2, to_bevy_vec2,
 };
 
 use crate::camera::LiveCameraState;
@@ -87,6 +87,8 @@ pub(super) struct BlipSpec {
 pub(super) struct MinimapWorldQueries<'w, 's> {
     player_q: Query<'w, 's, &'static Position2D, With<Player>>,
     alien_q: Query<'w, 's, (&'static Alien, &'static Position2D)>,
+    boss_q: Query<'w, 's, &'static Position2D, With<Boss>>,
+    pylon_q: Query<'w, 's, &'static Position2D, With<BossShieldPylon>>,
     fleet_q: Query<'w, 's, (&'static FleetUnit, &'static Position2D)>,
     core_q: Query<'w, 's, &'static Position2D, With<WarpCore>>,
     turret_q: Query<'w, 's, &'static Position2D, With<DefenseTurret>>,
@@ -676,6 +678,30 @@ pub(super) fn update_minimap(
             AmbientShipKind::BasePatrolDrone => (Color::srgb(0.38, 0.72, 0.68), 2.5),
         };
         push_blip(&mut specs, pos.0, base_size, color, 0.0, Color::NONE, false);
+    }
+
+    // Boss & Shield Pylon blips
+    for pos in &world_q.pylon_q {
+        push_blip(
+            &mut specs,
+            pos.0,
+            4.0,
+            Color::srgb(0.35, 0.95, 1.0),
+            0.8,
+            Color::srgb(1.0, 0.85, 0.30),
+            false,
+        );
+    }
+    for pos in &world_q.boss_q {
+        push_blip(
+            &mut specs,
+            pos.0,
+            8.5,
+            Color::srgb(1.0, 0.18, 0.35),
+            1.5,
+            Color::srgb(1.0, 0.82, 0.25),
+            false,
+        );
     }
 
     // Warp Core & Defense Turret blips

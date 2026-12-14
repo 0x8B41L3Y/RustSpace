@@ -16,8 +16,8 @@ use domain::models::{Faction, LaserAmmoType, Position, Rect};
 use domain::movement::clamp_to_world_bounds;
 
 use crate::components::{
-    AimState, AlliedShieldTether, Combatant, FireCooldown, FleetOrder, FleetUnit, Health,
-    LaserProjectile, MiningHub, Position2D, SectorScoped, Shield,
+    AimState, AlliedShieldTether, Boss, BossShieldPylon, Combatant, FireCooldown, FleetOrder,
+    FleetUnit, Health, LaserProjectile, MiningHub, Position2D, SectorScoped, Shield,
 };
 use crate::resources::{FleetCommandState, SpatialIndex, WorldConfig};
 use crate::{from_bevy_vec2, to_bevy_vec2};
@@ -88,6 +88,8 @@ pub(super) type FleetCombatantsQuery<'w, 's> = Query<
         Option<&'static mut FireCooldown>,
         Option<&'static mut AlliedShieldTether>,
         Option<&'static MiningHub>,
+        Option<&'static Boss>,
+        Option<&'static BossShieldPylon>,
     ),
 >;
 
@@ -109,20 +111,31 @@ pub(super) fn find_nearest_hostile_in_radius(
 ) -> Option<(Entity, Vec2, f32)> {
     let radius_sq = radius * radius;
     spatial_index.query_radius(origin, radius, nearby);
-    let mut best: Option<(Entity, Vec2, f32)> = None;
+    let mut best_pylon: Option<(Entity, Vec2, f32)> = None;
+    let mut best_other: Option<(Entity, Vec2, f32)> = None;
     for &cand in nearby.iter() {
-        if let Ok((_, cand_c, cand_pos, cand_hp, ..)) = combatants_q.get(cand)
+        if let Ok((_, cand_c, cand_pos, cand_hp, _, _, _, _, _, _, boss, pylon)) =
+            combatants_q.get(cand)
             && cand_c.is_targetable
             && !is_destroyed(cand_hp.current)
+            && !boss.is_some_and(Boss::is_invulnerable)
             && Faction::Player.is_hostile_to(cand_c.faction)
         {
             let dist_sq = origin.distance_squared(cand_pos.0);
-            if dist_sq <= radius_sq && best.is_none_or(|(_, _, best_sq)| dist_sq < best_sq) {
-                best = Some((cand, cand_pos.0, dist_sq));
+            if dist_sq <= radius_sq {
+                if pylon.is_some() {
+                    if best_pylon.is_none_or(|(_, _, best_sq)| dist_sq < best_sq) {
+                        best_pylon = Some((cand, cand_pos.0, dist_sq));
+                    }
+                } else if best_other.is_none_or(|(_, _, best_sq)| dist_sq < best_sq) {
+                    best_other = Some((cand, cand_pos.0, dist_sq));
+                }
             }
         }
     }
-    best.map(|(e, p, d_sq)| (e, p, d_sq.sqrt()))
+    best_pylon
+        .or(best_other)
+        .map(|(e, p, d_sq)| (e, p, d_sq.sqrt()))
 }
 
 /// Boid-flocking, order execution, garrison patrol/intercept, weapon firing, and Aegis shield-tether AI
@@ -155,7 +168,7 @@ pub fn fleet_ai_system(
     let mut flagship_angle = 0.0f32;
 
     // Single pass over combatants: gather flagship, live hubs, 6-quadrant enemy samples, and fleet snapshots
-    for (entity, c, pos, hp, _, aim, unit, cd, tether, hub) in &combatants_q {
+    for (entity, c, pos, hp, _, aim, unit, cd, tether, hub, boss, _) in &combatants_q {
         if let Some(a) = aim {
             flagship_pos = pos.0;
             flagship_angle = a.angle;
@@ -166,7 +179,10 @@ pub fn fleet_ai_system(
         if let Some(h) = hub {
             scratch.live_hubs.insert(h.structure_id, pos.0);
         }
-        if c.is_targetable && Faction::Player.is_hostile_to(c.faction) {
+        if c.is_targetable
+            && !boss.is_some_and(Boss::is_invulnerable)
+            && Faction::Player.is_hostile_to(c.faction)
+        {
             let bucket = enemy_quadrant_bucket(pos.0, world_rect);
             if scratch.sector_enemy_samples[bucket].is_none() {
                 scratch.sector_enemy_samples[bucket] = Some((entity, pos.0));
@@ -459,7 +475,7 @@ pub fn fleet_ai_system(
     // Update AlliedShieldTether in-place when already present; insert/remove only on state transitions
     for &(drone_entity, maybe_tether) in &scratch.tether_updates {
         if let Some((target_entity, target_pos)) = maybe_tether {
-            if let Ok((_, _, _, _, _, _, _, _, Some(mut existing), _)) =
+            if let Ok((_, _, _, _, _, _, _, _, Some(mut existing), ..)) =
                 combatants_q.get_mut(drone_entity)
             {
                 existing.target_entity = target_entity;

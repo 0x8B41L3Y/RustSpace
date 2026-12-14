@@ -1,6 +1,7 @@
 //! Reflected ECS components for the headless Spacegame simulation.
 
 use bevy::prelude::*;
+use domain::boss::{BossPhase, BossProfileId};
 use domain::defense::TurretKind;
 pub use domain::fleet::FleetStance;
 use domain::fleet::{FleetAssignment, FleetUnitKind};
@@ -200,11 +201,88 @@ pub struct StatusEffects {
 }
 
 /// Active charge/telegraph state on a `Sniper` alien before firing its high-damage shot.
+/// Tracks target during the first `0.50s` and locks `locked_angle` for the final `0.25s`.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
 #[reflect(Component)]
 pub struct SniperTelegraph {
     pub target_pos: Vec2,
+    pub locked_angle: f32,
     pub timer: f32,
+    pub locked: bool,
+}
+
+/// Telegraphed burst lunge & 2-shot snap burst state for a `Swarmer`.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct SwarmerLunge {
+    pub target_pos: Vec2,
+    pub lunge_angle: f32,
+    pub telegraph_timer: f32,
+    pub lunge_timer: f32,
+    pub fired_burst: bool,
+}
+
+/// Tracks every-3rd-attack 5-bolt spread salvo telegraph on a `Juggernaut`.
+#[derive(Component, Debug, Default, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct JuggernautBarrage {
+    pub attack_count: u8,
+    pub telegraph_timer: f32,
+    pub aim_angle: f32,
+}
+
+/// Links coordinated enemies in Amber Belt and Crimson Rift for shared `900px` aggro.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Reflect)]
+#[reflect(Component)]
+pub struct SquadMember {
+    pub squad_id: u64,
+}
+
+/// Reusable 3-phase Boss entity state.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct Boss {
+    pub id: u64,
+    #[reflect(ignore)]
+    pub profile: BossProfileId,
+    #[reflect(ignore)]
+    pub phase: BossPhase,
+    pub lockdown_completed: bool,
+    pub heading: f32,
+    pub orbit_direction: f32,
+    pub volley_cooldown: f32,
+    pub beam_cooldown: f32,
+    pub radial_cooldown: f32,
+    pub phase3_spawn_cooldown: f32,
+    pub radial_offset_toggle: bool,
+    pub pylon_orbit_angle: f32,
+}
+
+impl Boss {
+    /// Returns `true` while the boss is shielded by Phase 2 Lockdown and cannot take direct damage.
+    #[must_use]
+    pub const fn is_invulnerable(&self) -> bool {
+        matches!(self.phase, BossPhase::Phase2ShieldLockdown) && !self.lockdown_completed
+    }
+}
+
+/// Active telegraphed sweeping beam attack attached to a [`Boss`].
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct BossSweepingBeam {
+    pub start_angle: f32,
+    pub sweep_direction: f32,
+    pub telegraph_timer: f32,
+    pub sweep_elapsed: f32,
+    pub tick_accumulator: f32,
+}
+
+/// Orbiting Shield Pylon protecting a [`Boss`] during Phase 2 Shield Lockdown.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct BossShieldPylon {
+    pub boss_entity: Entity,
+    pub pylon_index: usize,
 }
 
 /// Simple wandering state for idle aliens.

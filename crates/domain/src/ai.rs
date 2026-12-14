@@ -3,6 +3,52 @@
 
 use crate::math::{calculate_angle, distance, normalize_vector};
 use crate::models::{AlienBehavior, AlienType, Position, Rect, Velocity};
+use crate::sector::SectorId;
+
+pub const SWARMER_LUNGE_TRIGGER_RANGE: f32 = 280.0;
+pub const SWARMER_LUNGE_TELEGRAPH_SECS: f32 = 0.40;
+pub const SWARMER_LUNGE_BURST_SECS: f32 = 0.32;
+pub const SWARMER_LUNGE_SPEED_MULT: f32 = 2.3;
+pub const SWARMER_SNAP_BURST_SPREAD_RAD: f32 = 0.14;
+
+pub const SKIRMISHER_FAN_BOLT_COUNT: usize = 3;
+pub const SKIRMISHER_FAN_SPREAD_RAD: f32 = 0.34;
+
+pub const SNIPER_RANGE: f32 = 550.0;
+pub const SNIPER_TELEGRAPH_TOTAL_SECS: f32 = 0.75;
+pub const SNIPER_LOCK_WINDOW_SECS: f32 = 0.25;
+pub const SNIPER_DAMAGE_MULT: f32 = 1.8;
+
+pub const JUGGERNAUT_BARRAGE_TELEGRAPH_SECS: f32 = 0.65;
+pub const JUGGERNAUT_BARRAGE_BOLT_COUNT: usize = 5;
+pub const JUGGERNAUT_BARRAGE_SPREAD_RAD: f32 = 0.80;
+pub const JUGGERNAUT_BARRAGE_CADENCE: u8 = 3;
+
+/// Per-archetype attack cooldown in seconds, keeping Frontier Bay approachable.
+#[must_use]
+pub const fn alien_fire_cooldown_secs(alien_type: AlienType, sector: SectorId) -> f32 {
+    let base = match alien_type {
+        AlienType::Swarmer => 2.4,
+        AlienType::Skirmisher => 2.8,
+        AlienType::Sniper => 3.8,
+        AlienType::Juggernaut => 3.0,
+        AlienType::AegisWeaver => 3.4,
+        AlienType::HiveCarrier => 3.6,
+        AlienType::Sapper => 3.2,
+        AlienType::Mite => 1.8,
+    };
+    if matches!(sector, SectorId::FrontierBay) {
+        base * 1.18
+    } else {
+        base
+    }
+}
+
+/// Returns `true` during the final `0.25s` lock-on window of a Sniper's `0.75s` telegraph.
+#[must_use]
+pub const fn is_sniper_telegraph_locked(remaining_secs: f32) -> bool {
+    remaining_secs <= SNIPER_LOCK_WINDOW_SECS
+}
 
 /// High-level AI evaluation output.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -173,12 +219,13 @@ pub struct ShieldHealCandidate {
     pub position: Position,
     pub shield_current: f32,
     pub shield_max: f32,
+    pub same_squad: bool,
 }
 
 /// Selects the best allied alien within `max_range` (`360px`) that is missing shield.
 ///
-/// Prioritizes high-value heavy allies (`Juggernaut` / `HiveCarrier`), then lowest
-/// remaining shield ratio, then closest distance.
+/// Prioritizes same-squad heavy allies (`Juggernaut` / `HiveCarrier`), then other heavies,
+/// then same-squad allies, then lowest remaining shield ratio, then closest distance.
 #[must_use]
 pub fn find_best_shield_heal_target(
     weaver_id: u64,
@@ -195,14 +242,18 @@ pub fn find_best_shield_heal_target(
                 && distance(weaver_pos, c.position) <= max_range
         })
         .min_by(|a, b| {
-            let a_priority = u8::from(!matches!(
-                a.alien_type,
-                AlienType::Juggernaut | AlienType::HiveCarrier
-            ));
-            let b_priority = u8::from(!matches!(
-                b.alien_type,
-                AlienType::Juggernaut | AlienType::HiveCarrier
-            ));
+            let priority_tier = |c: &ShieldHealCandidate| -> u8 {
+                let is_heavy =
+                    matches!(c.alien_type, AlienType::Juggernaut | AlienType::HiveCarrier);
+                match (c.same_squad, is_heavy) {
+                    (true, true) => 0,
+                    (false, true) => 1,
+                    (true, false) => 2,
+                    (false, false) => 3,
+                }
+            };
+            let a_priority = priority_tier(a);
+            let b_priority = priority_tier(b);
             let a_ratio = (a.shield_current / a.shield_max).clamp(0.0, 1.0);
             let b_ratio = (b.shield_current / b.shield_max).clamp(0.0, 1.0);
             let a_dist = distance(weaver_pos, a.position);
@@ -294,6 +345,7 @@ mod tests {
                 position: weaver_pos,
                 shield_current: 1_000.0,
                 shield_max: 9_000.0,
+                same_squad: true,
             },
             ShieldHealCandidate {
                 id: 2,
@@ -301,6 +353,7 @@ mod tests {
                 position: Position::new(550.0, 500.0),
                 shield_current: 500.0,
                 shield_max: 3_000.0,
+                same_squad: false,
             },
             ShieldHealCandidate {
                 id: 3,
@@ -308,6 +361,7 @@ mod tests {
                 position: Position::new(720.0, 500.0),
                 shield_current: 12_000.0,
                 shield_max: 20_000.0,
+                same_squad: true,
             },
             ShieldHealCandidate {
                 id: 4,
@@ -315,6 +369,7 @@ mod tests {
                 position: Position::new(950.0, 500.0), // outside 360px
                 shield_current: 2_000.0,
                 shield_max: 16_000.0,
+                same_squad: false,
             },
         ];
 
@@ -322,6 +377,37 @@ mod tests {
             find_best_shield_heal_target(1, weaver_pos, 360.0, &candidates),
             Some(3)
         );
+    }
+
+    #[test]
+    fn archetype_cooldowns_and_sniper_lock_window_match_spec() {
+        assert!(
+            alien_fire_cooldown_secs(AlienType::Swarmer, SectorId::AmberBelt)
+                < alien_fire_cooldown_secs(AlienType::Swarmer, SectorId::FrontierBay)
+        );
+        assert!(approximately(
+            alien_fire_cooldown_secs(AlienType::Swarmer, SectorId::AmberBelt),
+            2.4,
+            1e-4
+        ));
+        assert!(approximately(
+            alien_fire_cooldown_secs(AlienType::Skirmisher, SectorId::AmberBelt),
+            2.8,
+            1e-4
+        ));
+        assert!(approximately(
+            alien_fire_cooldown_secs(AlienType::Sniper, SectorId::AmberBelt),
+            3.8,
+            1e-4
+        ));
+        assert!(approximately(
+            alien_fire_cooldown_secs(AlienType::Juggernaut, SectorId::AmberBelt),
+            3.0,
+            1e-4
+        ));
+        assert!(!is_sniper_telegraph_locked(0.40));
+        assert!(is_sniper_telegraph_locked(0.25));
+        assert!(is_sniper_telegraph_locked(0.10));
     }
 
     #[test]

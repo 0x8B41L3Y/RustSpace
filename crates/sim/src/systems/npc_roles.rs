@@ -15,9 +15,9 @@ use domain::movement::clamp_to_world_bounds;
 use domain::sector::{SectorId, sector_definition};
 
 use crate::components::{
-    Alien, AmbientShip, AmbientShipKind, CarrierSpawner, Combatant, DashState, FireCooldown,
+    Alien, AmbientShip, AmbientShipKind, Boss, CarrierSpawner, Combatant, DashState, FireCooldown,
     Health, MineLayerCooldown, MiteOwner, Position2D, ProximityMine, SectorScoped, Shield,
-    ShieldTether,
+    ShieldTether, SquadMember,
 };
 use crate::messages::MineDetonatedMessage;
 use crate::resources::{NextAlienId, PlayerLoadout, SimRng, SpatialIndex, WorldConfig};
@@ -97,15 +97,37 @@ pub(super) fn spawn_frontier_ambient_ships(commands: &mut Commands) {
     }
 }
 
+#[derive(Default)]
+pub struct WeaverScratch {
+    weavers: Vec<(Entity, Faction, Vec2, f32, bool, Option<u64>)>,
+    nearby: Vec<Entity>,
+    local_candidates: Vec<(Entity, ShieldHealCandidate)>,
+    domain_candidates: Vec<ShieldHealCandidate>,
+    heal_ops: Vec<(Entity, f32)>,
+    tether_updates: Vec<(Entity, Option<(Entity, Vec2)>)>,
+}
+
+impl WeaverScratch {
+    fn clear_for_tick(&mut self) {
+        self.weavers.clear();
+        self.nearby.clear();
+        self.local_candidates.clear();
+        self.domain_candidates.clear();
+        self.heal_ops.clear();
+        self.tether_updates.clear();
+    }
+}
+
 /// `AegisWeaver` support drone system: queries nearby allied [`Combatant`]s within `360px` via
 /// [`SpatialIndex`], orbits the best injured ally, regenerates `450 shield/sec`, and maintains
-/// `ShieldTether` for VFX.
+/// `ShieldTether` for VFX. Never heals or tethers to an invulnerable [`Boss`].
 #[allow(clippy::type_complexity)]
 pub fn aegis_weaver_support_system(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     config: Res<WorldConfig>,
     spatial_index: Res<SpatialIndex>,
+    mut scratch: Local<WeaverScratch>,
     mut combatant_q: Query<(
         Entity,
         &Combatant,
@@ -114,51 +136,60 @@ pub fn aegis_weaver_support_system(
         &mut Shield,
         Option<&mut Alien>,
         Option<&mut ShieldTether>,
+        Option<&SquadMember>,
+        Option<&Boss>,
     )>,
 ) {
     let dt = time.delta_secs();
     let frame_scale = dt * 60.0;
     let bounds = config.world_bounds();
 
-    let weavers: Vec<(Entity, Faction, Vec2, f32, bool)> = combatant_q
-        .iter()
-        .filter_map(|(e, c, p, hp, _, alien, tether)| {
-            let a = alien?;
-            if a.alien_type == AlienType::AegisWeaver && !is_destroyed(hp.current) {
-                Some((e, c.faction, p.0, a.orbit_direction, tether.is_some()))
-            } else {
-                None
-            }
-        })
-        .collect();
+    scratch.clear_for_tick();
+    let scratch = &mut *scratch;
 
-    let mut nearby: Vec<Entity> = Vec::with_capacity(16);
-    let mut local_candidates: Vec<(Entity, ShieldHealCandidate)> = Vec::with_capacity(16);
-    let mut domain_candidates: Vec<ShieldHealCandidate> = Vec::with_capacity(16);
-    let mut heal_ops: Vec<(Entity, f32)> = Vec::new();
-    let mut tether_updates: Vec<(Entity, Option<(Entity, Vec2)>)> = Vec::new();
+    for (e, c, p, hp, _, alien, tether, squad, _) in &combatant_q {
+        if let Some(a) = alien
+            && a.alien_type == AlienType::AegisWeaver
+            && !is_destroyed(hp.current)
+        {
+            scratch.weavers.push((
+                e,
+                c.faction,
+                p.0,
+                a.orbit_direction,
+                tether.is_some(),
+                squad.map(|s| s.squad_id),
+            ));
+        }
+    }
 
-    for (weaver_entity, weaver_faction, weaver_pos, orbit_dir, had_tether) in weavers {
-        spatial_index.query_radius(weaver_pos, WEAVER_HEAL_RANGE, &mut nearby);
-        local_candidates.clear();
-        domain_candidates.clear();
+    for i in 0..scratch.weavers.len() {
+        let (weaver_entity, weaver_faction, weaver_pos, orbit_dir, had_tether, weaver_squad) =
+            scratch.weavers[i];
+        spatial_index.query_radius(weaver_pos, WEAVER_HEAL_RANGE, &mut scratch.nearby);
+        scratch.local_candidates.clear();
+        scratch.domain_candidates.clear();
 
-        for &cand_entity in &nearby {
-            if let Ok((_, cand_c, cand_pos, cand_hp, cand_sh, cand_alien, _)) =
+        for &cand_entity in &scratch.nearby {
+            if let Ok((_, cand_c, cand_pos, cand_hp, cand_sh, cand_alien, _, cand_squad, cand_boss)) =
                 combatant_q.get(cand_entity)
                 && cand_c.is_targetable
                 && !is_destroyed(cand_hp.current)
                 && weaver_faction.is_allied_with(cand_c.faction)
+                && !cand_boss.is_some_and(Boss::is_invulnerable)
             {
+                let same_squad = weaver_squad.is_some()
+                    && cand_squad.is_some_and(|s| Some(s.squad_id) == weaver_squad);
                 let cand = ShieldHealCandidate {
                     id: cand_entity.to_bits(),
                     alien_type: cand_alien.map_or(AlienType::Swarmer, |a| a.alien_type),
                     position: from_bevy_vec2(cand_pos.0),
                     shield_current: cand_sh.current,
                     shield_max: cand_sh.max,
+                    same_squad,
                 };
-                local_candidates.push((cand_entity, cand));
-                domain_candidates.push(cand);
+                scratch.local_candidates.push((cand_entity, cand));
+                scratch.domain_candidates.push(cand);
             }
         }
 
@@ -166,20 +197,28 @@ pub fn aegis_weaver_support_system(
             weaver_entity.to_bits(),
             from_bevy_vec2(weaver_pos),
             WEAVER_HEAL_RANGE,
-            &domain_candidates,
+            &scratch.domain_candidates,
         );
 
         if let Some(target_id) = best_id
-            && let Some(&(target_entity, target_cand)) =
-                local_candidates.iter().find(|(_, c)| c.id == target_id)
+            && let Some(&(target_entity, target_cand)) = scratch
+                .local_candidates
+                .iter()
+                .find(|(_, c)| c.id == target_id)
         {
             let target_pos = to_bevy_vec2(target_cand.position);
-            heal_ops.push((target_entity, WEAVER_HEAL_PER_SEC * dt));
-            tether_updates.push((weaver_entity, Some((target_entity, target_pos))));
+            scratch
+                .heal_ops
+                .push((target_entity, WEAVER_HEAL_PER_SEC * dt));
+            scratch
+                .tether_updates
+                .push((weaver_entity, Some((target_entity, target_pos))));
 
-            // Gently orbit around the healed ally
-            if let Ok((_, _, mut weaver_pos_comp, _, _, Some(mut weaver_alien), _)) =
-                combatant_q.get_mut(weaver_entity)
+            // Move weaver around healed ally only when it already had a tether (avoiding double-step
+            // on the transition tick where alien_ai_system already stepped this entity).
+            if had_tether
+                && let Ok((_, _, mut weaver_pos_comp, _, _, Some(mut weaver_alien), ..)) =
+                    combatant_q.get_mut(weaver_entity)
             {
                 let step_speed = alien_stats(AlienType::AegisWeaver).chase_speed * frame_scale;
                 let vel = calculate_strafe_velocity(
@@ -203,21 +242,23 @@ pub fn aegis_weaver_support_system(
                 }
             }
         } else if had_tether {
-            tether_updates.push((weaver_entity, None));
+            scratch.tether_updates.push((weaver_entity, None));
         }
     }
 
-    for (target_entity, amount) in heal_ops {
-        if let Ok((_, _, _, hp, mut shield, _, _)) = combatant_q.get_mut(target_entity)
+    for &(target_entity, amount) in &scratch.heal_ops {
+        if let Ok((_, _, _, hp, mut shield, ..)) = combatant_q.get_mut(target_entity)
             && !is_destroyed(hp.current)
         {
             shield.current = (shield.current + amount).min(shield.max);
         }
     }
 
-    for (weaver_entity, maybe_tether) in tether_updates {
+    for &(weaver_entity, maybe_tether) in &scratch.tether_updates {
         if let Some((target_entity, target_pos)) = maybe_tether {
-            if let Ok((_, _, _, _, _, _, Some(mut existing))) = combatant_q.get_mut(weaver_entity) {
+            if let Ok((_, _, _, _, _, _, Some(mut existing), ..)) =
+                combatant_q.get_mut(weaver_entity)
+            {
                 existing.target_entity = target_entity;
                 existing.target_pos = target_pos;
             } else {
@@ -242,6 +283,7 @@ pub fn hive_carrier_spawn_system(
     spatial_index: Res<SpatialIndex>,
     mut rng: ResMut<SimRng>,
     mut next_id: ResMut<NextAlienId>,
+    mut nearby: Local<Vec<Entity>>,
     target_q: Query<(&Combatant, &Position2D, &Health), Without<CarrierSpawner>>,
     mut carrier_q: Query<(
         Entity,
@@ -253,7 +295,6 @@ pub fn hive_carrier_spawn_system(
 ) {
     let dt = time.delta_secs();
     let bounds = config.world_bounds();
-    let mut nearby: Vec<Entity> = Vec::with_capacity(16);
 
     for (carrier_entity, carrier_combatant, carrier_pos, hp, mut spawner) in &mut carrier_q {
         if is_destroyed(hp.current) {
@@ -315,6 +356,12 @@ pub fn hive_carrier_spawn_system(
     }
 }
 
+#[derive(Default)]
+pub struct SapperScratch {
+    nearby: Vec<Entity>,
+    blast_targets: Vec<Entity>,
+}
+
 /// `Sapper` mine-laying & `ProximityMine` arming/detonation system using [`SpatialIndex`]
 /// to detect and damage any hostile [`Combatant`] in trigger/blast radius.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -326,6 +373,7 @@ pub fn sapper_mine_system(
     spatial_index: Res<SpatialIndex>,
     mut hit_msgs: CombatHitMessages,
     mut mine_det_msgs: MessageWriter<MineDetonatedMessage>,
+    mut scratch: Local<SapperScratch>,
     mut sapper_cd_q: Query<(Entity, &mut MineLayerCooldown)>,
     mut mines_q: Query<(Entity, &Position2D, &mut ProximityMine)>,
     mut combatants_q: CombatantHitQuery,
@@ -334,9 +382,7 @@ pub fn sapper_mine_system(
     let now_secs = time.elapsed_secs_f64();
     let player_shield_ratio = loadout.shield_damage_ratio();
     let thorns_ratio = loadout.thorns_damage_ratio();
-
-    let mut nearby: Vec<Entity> = Vec::with_capacity(16);
-    let mut blast_targets: Vec<Entity> = Vec::with_capacity(16);
+    let scratch = &mut *scratch;
 
     // 1. Sappers deploy proximity mines while engaged with any hostile Combatant
     for (sapper_entity, mut cd) in &mut sapper_cd_q {
@@ -353,8 +399,12 @@ pub fn sapper_mine_system(
 
         let sapper_pos_v = sapper_pos.0;
         let sapper_faction = sapper_c.faction;
-        spatial_index.query_radius(sapper_pos_v, config.alien_detection_range, &mut nearby);
-        let has_hostile = nearby.iter().any(|&cand| {
+        spatial_index.query_radius(
+            sapper_pos_v,
+            config.alien_detection_range,
+            &mut scratch.nearby,
+        );
+        let has_hostile = scratch.nearby.iter().any(|&cand| {
             let Ok((_, cand_c, cand_pos, cand_hp, ..)) = combatants_q.get(cand) else {
                 return false;
             };
@@ -398,8 +448,8 @@ pub fn sapper_mine_system(
             continue;
         }
 
-        spatial_index.query_radius(mine_pos.0, mine.trigger_radius + 64.0, &mut nearby);
-        let triggered_entity = nearby.iter().copied().find(|&cand| {
+        spatial_index.query_radius(mine_pos.0, mine.trigger_radius + 64.0, &mut scratch.nearby);
+        let triggered_entity = scratch.nearby.iter().copied().find(|&cand| {
             let Ok((_, cand_c, cand_pos, cand_hp, _, _, _, cand_dash, ..)) = combatants_q.get(cand)
             else {
                 return false;
@@ -424,9 +474,9 @@ pub fn sapper_mine_system(
         });
 
         if let Some(trigger_target) = triggered_entity {
-            spatial_index.query_radius(mine_pos.0, mine.blast_radius, &mut nearby);
-            blast_targets.clear();
-            for &cand in &nearby {
+            spatial_index.query_radius(mine_pos.0, mine.blast_radius, &mut scratch.nearby);
+            scratch.blast_targets.clear();
+            for &cand in &scratch.nearby {
                 if let Ok((_, cand_c, cand_pos, cand_hp, ..)) = combatants_q.get(cand)
                     && cand_c.is_targetable
                     && !is_destroyed(cand_hp.current)
@@ -434,14 +484,14 @@ pub fn sapper_mine_system(
                     && (cand == trigger_target
                         || mine_pos.0.distance(cand_pos.0) <= mine.blast_radius)
                 {
-                    blast_targets.push(cand);
+                    scratch.blast_targets.push(cand);
                 }
             }
-            if !blast_targets.contains(&trigger_target) {
-                blast_targets.push(trigger_target);
+            if !scratch.blast_targets.contains(&trigger_target) {
+                scratch.blast_targets.push(trigger_target);
             }
 
-            for &target_entity in &blast_targets {
+            for &target_entity in &scratch.blast_targets {
                 apply_combat_hit(
                     mine.faction,
                     None,

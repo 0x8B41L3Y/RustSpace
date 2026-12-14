@@ -3,6 +3,7 @@
 //! Strict rule: ZERO `bevy` dependencies.
 
 pub mod ai;
+pub mod boss;
 pub mod combat;
 pub mod config;
 pub mod defense;

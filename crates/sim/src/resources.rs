@@ -643,6 +643,18 @@ impl NextAlienId {
     }
 }
 
+/// Monotonically increasing tactical squad ID allocator.
+#[derive(Resource, Debug, Default, Clone, Copy, Reflect)]
+#[reflect(Resource)]
+pub struct NextSquadId(pub u64);
+
+impl NextSquadId {
+    pub fn allocate(&mut self) -> u64 {
+        self.0 += 1;
+        self.0
+    }
+}
+
 /// Queue of pending alien respawn countdown timers (seconds).
 #[derive(Resource, Debug, Default, Clone, Reflect)]
 #[reflect(Resource)]

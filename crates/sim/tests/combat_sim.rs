@@ -773,7 +773,9 @@ fn test_player_death_emits_message_and_respawns_at_base() {
     );
     app.world_mut().entity_mut(sniper).insert(SniperTelegraph {
         target_pos: death_pos,
+        locked_angle: 0.0,
         timer: 0.25,
+        locked: false,
     });
 
     // Step 1 fixed tick: player_death_and_respawn_system should trigger

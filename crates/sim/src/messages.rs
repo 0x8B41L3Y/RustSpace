@@ -1,6 +1,7 @@
 //! Buffered Bevy 0.20.1 messages (`#[derive(Message)]`) for cross-system communication.
 
 use bevy::prelude::*;
+use domain::boss::{BossPhase, BossProfileId};
 use domain::defense::TurretKind;
 use domain::empire::AlertSeverity;
 use domain::fleet::FleetUnitKind;
@@ -155,6 +156,7 @@ pub enum DevCommandMessage {
     SpawnTestFleetWing,
     GrantIndustryResources,
     SpawnGarrisonArmy,
+    SpawnBoss(Option<BossProfileId>),
 }
 
 /// Emitted whenever the player warps through a Jump Gate or respawns back to Frontier Bay.
@@ -530,4 +532,56 @@ pub struct RepairStructureMessage {
 pub struct RepairOutpostAllMessage {
     pub sector: SectorId,
     pub hub_id: u64,
+}
+
+/// Category of enemy/boss attack telegraph cue for procedural audio/VFX feedback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TelegraphCueKind {
+    SwarmerLunge,
+    SniperLock,
+    JuggernautBarrage,
+    BossBeamCharge,
+}
+
+/// Emitted when an enemy or boss enters a high-danger telegraphed attack wind-up.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct TelegraphCueMessage {
+    pub kind: TelegraphCueKind,
+    pub pos: Vec2,
+}
+
+/// Emitted when a [`crate::Boss`] transitions between phases.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct BossPhaseChangedMessage {
+    pub boss_entity: Entity,
+    pub profile: BossProfileId,
+    pub phase: BossPhase,
+    pub pos: Vec2,
+}
+
+/// Emitted when a [`crate::BossShieldPylon`] is destroyed.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct BossPylonDestroyedMessage {
+    pub boss_entity: Entity,
+    pub pos: Vec2,
+    pub remaining_pylons: usize,
+}
+
+/// Emitted when the last Shield Pylon falls and a Boss's Phase 2 Lockdown shatters.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct BossLockdownBrokenMessage {
+    pub boss_entity: Entity,
+    pub pos: Vec2,
+}
+
+/// Emitted when a [`crate::Boss`] is defeated.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct BossDefeatedMessage {
+    pub boss_entity: Entity,
+    pub boss_id: u64,
+    pub profile: BossProfileId,
+    pub pos: Vec2,
+    pub credits: u32,
+    pub scrap: u32,
+    pub xp: u32,
 }

@@ -125,7 +125,6 @@ pub const ALIEN_INITIAL_COUNT: usize = 20;
 pub const ALIEN_MAX_JUGGERNAUT_COUNT: usize = 2;
 pub const ALIEN_RESPAWN_DELAY_MS: f32 = 5_000.0;
 pub const ALIEN_DETECTION_RANGE: f32 = 800.0;
-pub const ALIEN_BASE_CHASE_SPEED: f32 = 3.0;
 
 // ---------------------------------------------------------------------------
 // Ammo Defaults & Stats

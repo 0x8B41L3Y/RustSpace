@@ -151,6 +151,11 @@ pub(super) fn spawn_dev_bar(commands: &mut Commands) {
                 );
                 spawn_small_button(
                     bar,
+                    "Spawn Boss",
+                    UiAction::Dev(DevCommandMessage::SpawnBoss(None)),
+                );
+                spawn_small_button(
+                    bar,
                     "Spawn Test Wing",
                     UiAction::Dev(DevCommandMessage::SpawnTestFleetWing),
                 );

@@ -12,13 +12,14 @@ use domain::empire::AlertSeverity;
 use domain::models::{AlienType, WeaponEmitterId};
 use domain::settings::AudioSettings;
 use sim::{
-    AlienDestroyedMessage, ChainLightningMessage, DefenseCoreDestroyedMessage, DefenseTurret,
+    AlienDestroyedMessage, BossDefeatedMessage, BossLockdownBrokenMessage, BossPhaseChangedMessage,
+    BossPylonDestroyedMessage, ChainLightningMessage, DefenseCoreDestroyedMessage, DefenseTurret,
     DefenseWaveClearedMessage, DefenseWaveStartedMessage, EmpBurstMessage, EmpireAlertMessage,
     FleetOrderIssuedMessage, FleetUnitDestroyedMessage, HomingRocket, LootCollectedMessage,
     MineDetonatedMessage, MortarExplodedMessage, OutpostRaidStartedMessage, PlayerDashMessage,
     PlayerDestroyedMessage, PlayerHitMessage, PlayerLoadout, PlayerShotMessage,
     RailgunFiredMessage, RocketExplodedMessage, SectorChangedMessage, ShieldDrainMessage,
-    ThornsArcMessage, TransitSquadArrivedMessage,
+    TelegraphCueMessage, ThornsArcMessage, TransitSquadArrivedMessage,
 };
 
 use crate::AppSet;
@@ -89,10 +90,14 @@ pub enum SoundId {
     UiSuccess = 17,
     UiError = 18,
     RaidKlaxon = 19,
+    TelegraphWarn = 20,
+    BossPhaseShift = 21,
+    PylonShatter = 22,
+    BossDefeated = 23,
 }
 
 impl SoundId {
-    const COUNT: usize = 20;
+    const COUNT: usize = 24;
 
     #[must_use]
     const fn category(self) -> AudioCategory {
@@ -100,14 +105,21 @@ impl SoundId {
             Self::LaserPulse | Self::LaserFlak | Self::LaserRailgun | Self::LaserMortar => {
                 AudioCategory::Weapons
             }
-            Self::ExplosionSmall | Self::ExplosionLarge => AudioCategory::Explosions,
+            Self::ExplosionSmall
+            | Self::ExplosionLarge
+            | Self::PylonShatter
+            | Self::BossDefeated => AudioCategory::Explosions,
             Self::RocketLaunch
             | Self::DashWarp
             | Self::EmpBlast
             | Self::ElectricZap
             | Self::ShieldDrain => AudioCategory::Abilities,
             Self::LootPickup | Self::JumpWarp => AudioCategory::LootAndWarp,
-            Self::PlayerHit | Self::PlayerRespawn | Self::RaidKlaxon => AudioCategory::DamageAlerts,
+            Self::PlayerHit
+            | Self::PlayerRespawn
+            | Self::RaidKlaxon
+            | Self::TelegraphWarn
+            | Self::BossPhaseShift => AudioCategory::DamageAlerts,
             Self::UiHover | Self::UiClick | Self::UiSuccess | Self::UiError => AudioCategory::Ui,
         }
     }
@@ -124,6 +136,8 @@ impl SoundId {
             Self::UiHover => 0.045,
             Self::UiClick | Self::UiSuccess | Self::UiError => 0.05,
             Self::RaidKlaxon => 0.25,
+            Self::TelegraphWarn => 0.14,
+            Self::BossPhaseShift | Self::PylonShatter | Self::BossDefeated => 0.10,
         }
     }
 
@@ -151,6 +165,10 @@ impl SoundId {
             Self::UiSuccess => 0.56,
             Self::UiError => 0.54,
             Self::RaidKlaxon => 0.78,
+            Self::TelegraphWarn => 0.60,
+            Self::BossPhaseShift => 0.76,
+            Self::PylonShatter => 0.74,
+            Self::BossDefeated => 0.90,
         }
     }
 }
@@ -188,6 +206,10 @@ pub struct SynthAudioAssets {
     pub ui_success: Handle<AudioSource>,
     pub ui_error: Handle<AudioSource>,
     pub raid_klaxon: Handle<AudioSource>,
+    pub telegraph_warn: Handle<AudioSource>,
+    pub boss_phase_shift: Handle<AudioSource>,
+    pub pylon_shatter: Handle<AudioSource>,
+    pub boss_defeated: Handle<AudioSource>,
 }
 
 impl SynthAudioAssets {
@@ -214,6 +236,10 @@ impl SynthAudioAssets {
             SoundId::UiSuccess => self.ui_success.clone(),
             SoundId::UiError => self.ui_error.clone(),
             SoundId::RaidKlaxon => self.raid_klaxon.clone(),
+            SoundId::TelegraphWarn => self.telegraph_warn.clone(),
+            SoundId::BossPhaseShift => self.boss_phase_shift.clone(),
+            SoundId::PylonShatter => self.pylon_shatter.clone(),
+            SoundId::BossDefeated => self.boss_defeated.clone(),
         }
     }
 }
@@ -297,6 +323,7 @@ impl Plugin for ProceduralAudioPlugin {
                 Update,
                 (
                     play_combat_and_world_audio_system,
+                    play_boss_and_telegraph_audio_system,
                     play_raid_alert_audio_system,
                     play_ui_audio_system,
                 )
@@ -333,9 +360,71 @@ fn init_synth_audio_assets(mut commands: Commands, mut audio_assets: ResMut<Asse
         ui_success: add_wav(&mut audio_assets, synth_ui_success()),
         ui_error: add_wav(&mut audio_assets, synth_ui_error()),
         raid_klaxon: add_wav(&mut audio_assets, synth_raid_klaxon()),
+        telegraph_warn: add_wav(&mut audio_assets, synth_telegraph_warn()),
+        boss_phase_shift: add_wav(&mut audio_assets, synth_boss_phase_shift()),
+        pylon_shatter: add_wav(&mut audio_assets, synth_pylon_shatter()),
+        boss_defeated: add_wav(&mut audio_assets, synth_boss_defeated()),
     };
 
     commands.insert_resource(assets);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn play_boss_and_telegraph_audio_system(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    settings: Res<AppSettings>,
+    assets: Res<SynthAudioAssets>,
+    mut cooldowns: ResMut<AudioCooldowns>,
+    mut telegraph_msgs: MessageReader<TelegraphCueMessage>,
+    mut phase_msgs: MessageReader<BossPhaseChangedMessage>,
+    mut pylon_msgs: MessageReader<BossPylonDestroyedMessage>,
+    mut lockdown_msgs: MessageReader<BossLockdownBrokenMessage>,
+    mut defeated_msgs: MessageReader<BossDefeatedMessage>,
+) {
+    let now = time.elapsed_secs();
+    let audio = &settings.audio;
+
+    if telegraph_msgs.read().next().is_some() {
+        try_play_sound(
+            &mut commands,
+            audio,
+            &assets,
+            &mut cooldowns,
+            now,
+            SoundId::TelegraphWarn,
+        );
+    }
+    if phase_msgs.read().next().is_some() {
+        try_play_sound(
+            &mut commands,
+            audio,
+            &assets,
+            &mut cooldowns,
+            now,
+            SoundId::BossPhaseShift,
+        );
+    }
+    if pylon_msgs.read().next().is_some() || lockdown_msgs.read().next().is_some() {
+        try_play_sound(
+            &mut commands,
+            audio,
+            &assets,
+            &mut cooldowns,
+            now,
+            SoundId::PylonShatter,
+        );
+    }
+    if defeated_msgs.read().next().is_some() {
+        try_play_sound(
+            &mut commands,
+            audio,
+            &assets,
+            &mut cooldowns,
+            now,
+            SoundId::BossDefeated,
+        );
+    }
 }
 
 #[derive(SystemParam)]
@@ -1278,6 +1367,79 @@ fn synth_raid_klaxon() -> Vec<f32> {
     out
 }
 
+/// `telegraph_warn`: Crisp rising sci-fi lock-on chirp (`180ms`, `540 Hz -> 1320 Hz`).
+fn synth_telegraph_warn() -> Vec<f32> {
+    let n = sample_count_ms(180);
+    let dur = n as f32 / SAMPLE_RATE_F;
+    let mut out = Vec::with_capacity(n);
+    let mut phase = 0.0_f32;
+    for i in 0..n {
+        let t = i as f32 / SAMPLE_RATE_F;
+        let u = t / dur;
+        let freq = 540.0 + 780.0 * u * u;
+        phase += TAU * freq / SAMPLE_RATE_F;
+        let body = phase.sin() * 0.68 + square_wave(phase * 0.5) * 0.22;
+        let env = env_attack_exp(t, dur, 0.004, 10.0);
+        out.push((body * env * 0.78).clamp(-1.0, 1.0));
+    }
+    out
+}
+
+/// `boss_phase_shift`: Deep sub-bass power surge + resonant sweep (`440ms`).
+fn synth_boss_phase_shift() -> Vec<f32> {
+    let n = sample_count_ms(440);
+    let dur = n as f32 / SAMPLE_RATE_F;
+    let mut out = Vec::with_capacity(n);
+    let mut phase = 0.0_f32;
+    for i in 0..n {
+        let t = i as f32 / SAMPLE_RATE_F;
+        let u = t / dur;
+        let freq = 110.0 + 330.0 * u;
+        phase += TAU * freq / SAMPLE_RATE_F;
+        let body = phase.sin() * 0.58 + saw_wave(phase * 0.5) * 0.34;
+        let env = env_attack_exp(t, dur, 0.012, 4.8);
+        out.push((body * env * 0.86).clamp(-1.0, 1.0));
+    }
+    out
+}
+
+/// `pylon_shatter`: Crystalline glass-shield shatter burst (`260ms`).
+fn synth_pylon_shatter() -> Vec<f32> {
+    let n = sample_count_ms(260);
+    let dur = n as f32 / SAMPLE_RATE_F;
+    let mut out = Vec::with_capacity(n);
+    let mut noise = NoiseGen::new(0x5A11_7788);
+    let mut lp = LowPass::new();
+    for i in 0..n {
+        let t = i as f32 / SAMPLE_RATE_F;
+        let chime = (TAU * 1080.0 * t).sin() * 0.38 + (TAU * 1620.0 * t).sin() * 0.28;
+        let crackle = lp.process(noise.next_f32(), 3200.0) * 0.55;
+        let env = env_attack_exp(t, dur, 0.002, 11.5);
+        out.push(((chime + crackle) * env * 0.88).clamp(-1.0, 1.0));
+    }
+    out
+}
+
+/// `boss_defeated`: Heavy multi-stage capital ship detonation (`720ms`).
+fn synth_boss_defeated() -> Vec<f32> {
+    let n = sample_count_ms(720);
+    let dur = n as f32 / SAMPLE_RATE_F;
+    let mut out = Vec::with_capacity(n);
+    let mut noise = NoiseGen::new(0xB055_DEAD);
+    let mut lp = LowPass::new();
+    let mut phase = 0.0_f32;
+    for i in 0..n {
+        let t = i as f32 / SAMPLE_RATE_F;
+        let u = t / dur;
+        let freq = 140.0 * (38.0_f32 / 140.0).powf(u);
+        phase += TAU * freq / SAMPLE_RATE_F;
+        let boom = lp.process(noise.next_f32(), 950.0 - 650.0 * u) * 0.72 + phase.sin() * 0.42;
+        let env = env_attack_exp(t, dur, 0.005, 3.6);
+        out.push((boom * env * 0.94).clamp(-1.0, 1.0));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1306,6 +1468,10 @@ mod tests {
             ("ui_success", synth_ui_success()),
             ("ui_error", synth_ui_error()),
             ("raid_klaxon", synth_raid_klaxon()),
+            ("telegraph_warn", synth_telegraph_warn()),
+            ("boss_phase_shift", synth_boss_phase_shift()),
+            ("pylon_shatter", synth_pylon_shatter()),
+            ("boss_defeated", synth_boss_defeated()),
         ];
 
         for (name, samples) in clips {

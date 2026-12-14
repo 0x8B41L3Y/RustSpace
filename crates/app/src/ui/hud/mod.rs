@@ -5,6 +5,7 @@
 //! - `inspectors`: tactical Mining Hub & Outpost Factory inspector cards + raid alert banner
 
 mod bars;
+mod boss_bar;
 mod inspectors;
 mod spawn;
 mod spawn_panels;
@@ -20,6 +21,8 @@ pub(super) use bars::{
     sync_hud_visibility_system, update_control_mode_pill_system, update_defense_hud_system,
     update_fleet_stance_bar_system, update_outpost_hud_system,
 };
+use boss_bar::spawn_boss_hud_bar;
+pub(super) use boss_bar::update_boss_hud_bar_system;
 pub(super) use inspectors::{
     update_factory_inspector_and_raid_banner_system, update_hub_inspector_system,
 };

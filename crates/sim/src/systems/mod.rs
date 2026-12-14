@@ -1,6 +1,7 @@
 //! Headless gameplay systems for `SimPlugin`, organized by domain responsibility.
 
 pub mod ai;
+pub mod boss;
 pub mod combat;
 pub mod defense;
 pub mod economy;
@@ -14,6 +15,7 @@ pub mod sectors;
 pub mod weapons;
 
 pub use ai::{alien_ai_system, alien_respawn_system, tick_status_effects_system};
+pub use boss::{boss_ai_and_phase_system, boss_and_pylon_destruction_system, spawn_boss_entity};
 pub use combat::{
     alien_destruction_system, entity_shield_and_fleet_repair_system,
     player_death_and_respawn_system,
@@ -58,13 +60,14 @@ use domain::models::{AlienBehavior, AlienType, Faction};
 use domain::spawn::{generate_random_position, validate_spawn_position};
 
 use crate::components::{
-    AbilityCooldowns, AimState, Alien, AlienWander, AmbientShip, CarrierSpawner, CombatDamageTimer,
-    Combatant, DashState, DefenseTurret, FireCooldown, FleetUnit, Health, LastHitTime,
-    MineLayerCooldown, MiningBot, Player, Position2D, SectorScoped, Shield, StatusEffects,
+    AbilityCooldowns, AimState, Alien, AlienWander, AmbientShip, Boss, CarrierSpawner,
+    CombatDamageTimer, Combatant, DashState, DefenseTurret, FireCooldown, FleetUnit, Health,
+    JuggernautBarrage, LastHitTime, MineLayerCooldown, MiningBot, Player, Position2D, SectorScoped,
+    Shield, StatusEffects,
 };
 use crate::resources::{
-    ActiveSector, FleetCommandState, NextAlienId, PlayerLoadout, SectorRegistry, SimPaused, SimRng,
-    SimTickCounter, SpatialIndex, WorldConfig,
+    ActiveSector, FleetCommandState, NextAlienId, NextSquadId, PlayerLoadout, SectorRegistry,
+    SimPaused, SimRng, SimTickCounter, SpatialIndex, WorldConfig,
 };
 use crate::to_bevy_vec2;
 
@@ -120,6 +123,7 @@ pub fn spawn_initial_world(
     mut config: ResMut<WorldConfig>,
     mut rng: ResMut<SimRng>,
     mut next_alien_id: ResMut<NextAlienId>,
+    mut next_squad_id: ResMut<NextSquadId>,
     sector_registry: Res<SectorRegistry>,
     mut fleet_state: ResMut<FleetCommandState>,
 ) {
@@ -158,6 +162,7 @@ pub fn spawn_initial_world(
         &mut config,
         &mut rng,
         &mut next_alien_id,
+        &mut next_squad_id,
         &sector_registry,
         &mut fleet_state,
     );
@@ -231,29 +236,35 @@ pub(super) fn spawn_alien_entity(
         AlienType::Sapper => {
             entity_cmd.insert(MineLayerCooldown(1.5));
         }
+        AlienType::Juggernaut => {
+            entity_cmd.insert(JuggernautBarrage::default());
+        }
         _ => {}
     }
     entity_cmd.id()
 }
 
-/// Synchronizes authoritative `Position2D` coordinates (and alien / ambient / fleet / turret / bot heading) to Bevy `Transform`.
+/// Synchronizes authoritative `Position2D` coordinates (and alien / boss / ambient / fleet / turret / bot heading) to Bevy `Transform`.
 #[allow(clippy::type_complexity)]
 pub fn sync_position_to_transform_system(
     mut query: Query<(
         &Position2D,
         &mut Transform,
         Option<&Alien>,
+        Option<&Boss>,
         Option<&AmbientShip>,
         Option<&FleetUnit>,
         Option<&DefenseTurret>,
         Option<&MiningBot>,
     )>,
 ) {
-    for (pos, mut transform, alien, ambient, fleet_unit, turret, bot) in &mut query {
+    for (pos, mut transform, alien, boss, ambient, fleet_unit, turret, bot) in &mut query {
         transform.translation.x = pos.0.x;
         transform.translation.y = pos.0.y;
         if let Some(alien) = alien {
             transform.rotation = Quat::from_rotation_z(alien.heading);
+        } else if let Some(b) = boss {
+            transform.rotation = Quat::from_rotation_z(b.heading);
         } else if let Some(ship) = ambient {
             transform.rotation = Quat::from_rotation_z(ship.heading);
         } else if let Some(unit) = fleet_unit {

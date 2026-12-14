@@ -11,7 +11,7 @@ use domain::fleet::{
 };
 use domain::models::{Faction, Rect};
 
-use crate::components::{FleetOrder, FleetStance};
+use crate::components::{Boss, FleetOrder, FleetStance};
 use crate::resources::SpatialIndex;
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -152,9 +152,11 @@ pub(super) fn resolve_garrison_goal(
                 ctx.spatial_index
                     .query_radius(hub_pos, GARRISON_INTERCEPT_RADIUS, nearby);
                 for &cand in nearby.iter() {
-                    if let Ok((_, cand_c, cand_pos, cand_hp, ..)) = ctx.combatants_q.get(cand)
+                    if let Ok((_, cand_c, cand_pos, cand_hp, _, _, _, _, _, _, boss, _)) =
+                        ctx.combatants_q.get(cand)
                         && cand_c.is_targetable
                         && !is_destroyed(cand_hp.current)
+                        && !boss.is_some_and(Boss::is_invulnerable)
                         && Faction::Player.is_hostile_to(cand_c.faction)
                         && cand_pos.0.distance(hub_pos) <= GARRISON_INTERCEPT_RADIUS
                     {
@@ -243,9 +245,10 @@ pub(super) fn resolve_order_goal(
                 .combatants_q
                 .get(target_entity)
                 .ok()
-                .filter(|(_, c, _, hp, ..)| {
+                .filter(|(_, c, _, hp, _, _, _, _, _, _, boss, _)| {
                     c.is_targetable
                         && !is_destroyed(hp.current)
+                        && !boss.is_some_and(Boss::is_invulnerable)
                         && Faction::Player.is_hostile_to(c.faction)
                 })
                 .map(|(_, _, p, ..)| p.0);

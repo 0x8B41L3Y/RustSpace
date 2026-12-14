@@ -12,8 +12,8 @@ use domain::movement::clamp_to_world_bounds;
 use domain::projectile::{EmpTarget, calculate_emp_effects, calculate_spread_angle};
 
 use crate::components::{
-    AbilityCooldowns, AimState, FireCooldown, HomingRocket, LaserProjectile, Player, Position2D,
-    SectorScoped,
+    AbilityCooldowns, AimState, Boss, FireCooldown, HomingRocket, LaserProjectile, Player,
+    Position2D, SectorScoped,
 };
 use crate::messages::{
     AlienHitMessage, EmpBurstMessage, PlayerHitMessage, PlayerShotMessage, RailgunFiredMessage,
@@ -279,9 +279,11 @@ pub fn player_weapons_and_abilities_system(
             let targets: Vec<EmpTarget> = nearby
                 .into_iter()
                 .filter_map(|cand| {
-                    let (_, c, cpos, hp, sh, ..) = combatants_q.get(cand).ok()?;
+                    let (_, c, cpos, hp, sh, _, _, _, _, _, _, boss, _) =
+                        combatants_q.get(cand).ok()?;
                     if c.is_targetable
                         && !is_destroyed(hp.current)
+                        && !boss.is_some_and(Boss::is_invulnerable)
                         && Faction::Player.is_hostile_to(c.faction)
                     {
                         Some(EmpTarget {
@@ -304,18 +306,35 @@ pub fn player_weapons_and_abilities_system(
 
             for effect in effects {
                 let target_entity = Entity::from_bits(effect.id);
-                if let Ok((entity, _, pos, _, mut shield, _, _, _, alien, player, mut dmg_timer)) =
-                    combatants_q.get_mut(target_entity)
+                if let Ok((
+                    entity,
+                    _,
+                    pos,
+                    _,
+                    mut shield,
+                    _,
+                    _,
+                    _,
+                    alien,
+                    player,
+                    mut dmg_timer,
+                    boss,
+                    pylon,
+                )) = combatants_q.get_mut(target_entity)
                 {
                     shield.current = effect.remaining_shield;
                     if effect.shield_stripped > 0.0 {
                         if let Some(ref mut timer) = dmg_timer {
                             timer.secs_since_damage = 0.0;
                         }
-                        if let Some(alien) = alien {
+                        if let Some(id) = alien
+                            .map(|a| a.id)
+                            .or_else(|| boss.map(|b| b.id))
+                            .or_else(|| pylon.map(|_| entity.to_bits()))
+                        {
                             hit_msgs.alien_hit.write(AlienHitMessage {
                                 alien_entity: entity,
-                                alien_id: alien.id,
+                                alien_id: id,
                                 position: pos.0,
                                 damage: effect.shield_stripped,
                                 shield_damage: effect.shield_stripped,
