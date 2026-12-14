@@ -596,27 +596,70 @@ pub fn mining_duration_secs(tier: u8) -> f32 {
     MINING_BOT_BASE_MINE_DURATION_SECS / mult
 }
 
+/// Returns the Ore cargo harvested in a single completed trip for `tier` and `grade`,
+/// scaled by `bonus_mult` (e.g., `1.25` in liberated sectors).
+#[must_use]
+pub fn mining_trip_ore_yield_with_bonus(tier: u8, grade: AsteroidGrade, bonus_mult: f32) -> u32 {
+    let base = mining_hub_tier_stats(tier).cargo_capacity as f32;
+    let safe_mult = if bonus_mult.is_finite() && bonus_mult > 0.0 {
+        bonus_mult
+    } else {
+        1.0
+    };
+    (base * grade.yield_multiplier() * safe_mult)
+        .round()
+        .max(1.0) as u32
+}
+
 /// Returns the Ore cargo harvested in a single completed trip for `tier` and `grade`.
 #[must_use]
 pub fn mining_trip_ore_yield(tier: u8, grade: AsteroidGrade) -> u32 {
-    let base = mining_hub_tier_stats(tier).cargo_capacity as f32;
-    (base * grade.yield_multiplier()).round().max(1.0) as u32
+    mining_trip_ore_yield_with_bonus(tier, grade, 1.0)
+}
+
+/// Returns the expected Ore/second production rate of a single Mining Hub of `hub_tier`
+/// harvesting asteroids of `best_asteroid_grade`, scaled by `bonus_mult`.
+#[must_use]
+pub fn hub_ore_per_second_with_bonus(
+    hub_tier: u8,
+    best_asteroid_grade: AsteroidGrade,
+    bonus_mult: f32,
+) -> f32 {
+    let stats = mining_hub_tier_stats(hub_tier);
+    let trip_ore =
+        mining_trip_ore_yield_with_bonus(hub_tier, best_asteroid_grade, bonus_mult) as f32;
+    let cycle_secs = mining_duration_secs(hub_tier) + OFFSCREEN_ESTIMATED_TRANSIT_SECS;
+    (stats.bot_cap as f32) * trip_ore / cycle_secs
 }
 
 /// Returns the expected Ore/second production rate of a single Mining Hub of `hub_tier`
 /// harvesting asteroids of `best_asteroid_grade`.
 #[must_use]
 pub fn hub_ore_per_second(hub_tier: u8, best_asteroid_grade: AsteroidGrade) -> f32 {
-    let stats = mining_hub_tier_stats(hub_tier);
-    let trip_ore = mining_trip_ore_yield(hub_tier, best_asteroid_grade) as f32;
-    let cycle_secs = mining_duration_secs(hub_tier) + OFFSCREEN_ESTIMATED_TRANSIT_SECS;
-    (stats.bot_cap as f32) * trip_ore / cycle_secs
+    hub_ore_per_second_with_bonus(hub_tier, best_asteroid_grade, 1.0)
 }
 
 /// Returns the rounded Ore/minute production rate for HUD telemetry display.
 #[must_use]
 pub fn hub_ore_per_minute(hub_tier: u8, best_asteroid_grade: AsteroidGrade) -> u32 {
     (hub_ore_per_second(hub_tier, best_asteroid_grade) * 60.0).round() as u32
+}
+
+/// Computes deterministic Ore harvested by an off-screen Mining Hub during `elapsed_secs`
+/// (clamped to [`OFFSCREEN_CATCHUP_MAX_SECS`] = `1800.0s` per catch-up), scaled by `bonus_mult`.
+#[must_use]
+pub fn calculate_offscreen_ore_yield_with_bonus(
+    elapsed_secs: f32,
+    hub_tier: u8,
+    best_asteroid_grade: AsteroidGrade,
+    bonus_mult: f32,
+) -> u32 {
+    if !elapsed_secs.is_finite() || elapsed_secs <= 0.0 {
+        return 0;
+    }
+    let clamped_secs = elapsed_secs.min(OFFSCREEN_CATCHUP_MAX_SECS);
+    let rate = hub_ore_per_second_with_bonus(hub_tier, best_asteroid_grade, bonus_mult);
+    (rate * clamped_secs).floor().max(0.0) as u32
 }
 
 /// Computes deterministic Ore harvested by an off-screen Mining Hub during `elapsed_secs`
@@ -627,12 +670,7 @@ pub fn calculate_offscreen_ore_yield(
     hub_tier: u8,
     best_asteroid_grade: AsteroidGrade,
 ) -> u32 {
-    if !elapsed_secs.is_finite() || elapsed_secs <= 0.0 {
-        return 0;
-    }
-    let clamped_secs = elapsed_secs.min(OFFSCREEN_CATCHUP_MAX_SECS);
-    let rate = hub_ore_per_second(hub_tier, best_asteroid_grade);
-    (rate * clamped_secs).floor().max(0.0) as u32
+    calculate_offscreen_ore_yield_with_bonus(elapsed_secs, hub_tier, best_asteroid_grade, 1.0)
 }
 
 /// Returns the highest [`AsteroidGrade`] among `asteroids` within `tether_radius` of `hub_pos`
@@ -1037,17 +1075,14 @@ pub enum OutpostPlacementError {
     OutOfBounds,
     InsideSafeZone,
     TooCloseToJumpGate,
+    TooCloseToStronghold,
     TooCloseToMiningHub,
     NoNearbyAsteroid,
     NoNearbyMiningHub,
     TooCloseToStructure,
 }
 
-/// Pure validation check for placing an open-sector [`StructureKind`] at `pos`.
-///
-/// - `existing_hubs`: positions of all living `MiningHub`s in `sector`.
-/// - `existing_turrets`: positions of all living `DefenseTurret`s in `sector`.
-/// - `asteroids`: the sector's [`AsteroidNodeDef`] list.
+/// Pure validation check for placing an open-sector [`StructureKind`] at `pos` without stronghold exclusion.
 pub fn can_place_outpost_structure(
     sector: SectorId,
     kind: StructureKind,
@@ -1055,6 +1090,28 @@ pub fn can_place_outpost_structure(
     existing_hubs: &[Position],
     existing_turrets: &[Position],
     asteroids: &[AsteroidNodeDef],
+) -> Result<(), OutpostPlacementError> {
+    can_place_outpost_structure_with_stronghold(
+        sector,
+        kind,
+        pos,
+        existing_hubs,
+        existing_turrets,
+        asteroids,
+        None,
+    )
+}
+
+/// Pure validation check for placing an open-sector [`StructureKind`] at `pos`,
+/// rejecting candidates inside `active_stronghold_pos`'s fortress footprint.
+pub fn can_place_outpost_structure_with_stronghold(
+    sector: SectorId,
+    kind: StructureKind,
+    pos: Position,
+    existing_hubs: &[Position],
+    existing_turrets: &[Position],
+    asteroids: &[AsteroidNodeDef],
+    active_stronghold_pos: Option<Position>,
 ) -> Result<(), OutpostPlacementError> {
     if !sector_supports_outposts(sector) {
         return Err(OutpostPlacementError::UnsupportedSector);
@@ -1082,6 +1139,10 @@ pub fn can_place_outpost_structure(
         if distance(pos, gate.position) < OUTPOST_JUMP_GATE_CLEARANCE {
             return Err(OutpostPlacementError::TooCloseToJumpGate);
         }
+    }
+
+    if crate::stronghold::is_blocked_by_stronghold(pos, active_stronghold_pos) {
+        return Err(OutpostPlacementError::TooCloseToStronghold);
     }
 
     match kind {
@@ -1696,6 +1757,30 @@ mod tests {
         assert_eq!(
             structure_max_pools_with_mastery(StructureKind::MiningHub, 1, true),
             structure_max_pools(StructureKind::MiningHub, 1)
+        );
+
+        // Stronghold liberation +25% ore bonus & placement exclusion check
+        let base_trip = mining_trip_ore_yield(1, AsteroidGrade::Rich);
+        let bonus_trip = mining_trip_ore_yield_with_bonus(1, AsteroidGrade::Rich, 1.25);
+        assert!(bonus_trip > base_trip);
+        let off_base = calculate_offscreen_ore_yield(60.0, 1, AsteroidGrade::Rich);
+        let off_bonus =
+            calculate_offscreen_ore_yield_with_bonus(60.0, 1, AsteroidGrade::Rich, 1.25);
+        assert!(off_bonus > off_base);
+
+        let stronghold_pos = Position::new(6_350.0, 3_050.0);
+        let asteroids = sector_asteroid_nodes(SectorId::AmberBelt);
+        assert_eq!(
+            can_place_outpost_structure_with_stronghold(
+                SectorId::AmberBelt,
+                StructureKind::MiningHub,
+                Position::new(stronghold_pos.x + 100.0, stronghold_pos.y),
+                &[],
+                &[],
+                &asteroids,
+                Some(stronghold_pos),
+            ),
+            Err(OutpostPlacementError::TooCloseToStronghold)
         );
     }
 }

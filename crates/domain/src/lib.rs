@@ -25,6 +25,7 @@ pub mod settings;
 pub mod spatial;
 pub mod spawn;
 pub mod status_effects;
+pub mod stronghold;
 
 pub use math::clamp as clamp_f32;
 pub use models::{Faction, Position, Rect, Vec2D, Vec2d, Velocity, WorldBounds};

@@ -19,7 +19,9 @@ use sim::{
     HomingRocket, LootCollectedMessage, MineDetonatedMessage, MortarExplodedMessage,
     OutpostRaidStartedMessage, PlayerDashMessage, PlayerDestroyedMessage, PlayerHitMessage,
     PlayerLoadout, PlayerShotMessage, RailgunFiredMessage, RocketExplodedMessage,
-    SectorChangedMessage, ShieldDrainMessage, TelegraphCueMessage, ThornsArcMessage,
+    SectorChangedMessage, SectorLiberatedMessage, ShieldDrainMessage,
+    StrongholdBarrierBrokenMessage, StrongholdCoreDestroyedMessage,
+    StrongholdPylonDestroyedMessage, TelegraphCueMessage, ThornsArcMessage,
     TransitSquadArrivedMessage,
 };
 
@@ -392,6 +394,10 @@ fn play_boss_and_telegraph_audio_system(
     mut lockdown_msgs: MessageReader<BossLockdownBrokenMessage>,
     mut defeated_msgs: MessageReader<BossDefeatedMessage>,
     mut victory_msgs: MessageReader<DefenseGateVictoryMessage>,
+    mut sh_pylon_msgs: MessageReader<StrongholdPylonDestroyedMessage>,
+    mut sh_barrier_msgs: MessageReader<StrongholdBarrierBrokenMessage>,
+    mut sh_core_msgs: MessageReader<StrongholdCoreDestroyedMessage>,
+    mut liberated_msgs: MessageReader<SectorLiberatedMessage>,
 ) {
     let now = time.elapsed_secs();
     let audio = &settings.audio;
@@ -416,7 +422,11 @@ fn play_boss_and_telegraph_audio_system(
             SoundId::BossPhaseShift,
         );
     }
-    if pylon_msgs.read().next().is_some() || lockdown_msgs.read().next().is_some() {
+    if pylon_msgs.read().next().is_some()
+        || lockdown_msgs.read().next().is_some()
+        || sh_pylon_msgs.read().next().is_some()
+        || sh_barrier_msgs.read().next().is_some()
+    {
         try_play_sound(
             &mut commands,
             audio,
@@ -426,7 +436,7 @@ fn play_boss_and_telegraph_audio_system(
             SoundId::PylonShatter,
         );
     }
-    if defeated_msgs.read().next().is_some() {
+    if defeated_msgs.read().next().is_some() || sh_core_msgs.read().next().is_some() {
         try_play_sound(
             &mut commands,
             audio,
@@ -436,7 +446,7 @@ fn play_boss_and_telegraph_audio_system(
             SoundId::BossDefeated,
         );
     }
-    if victory_msgs.read().next().is_some() {
+    if victory_msgs.read().next().is_some() || liberated_msgs.read().next().is_some() {
         try_play_sound(
             &mut commands,
             audio,

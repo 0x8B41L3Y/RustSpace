@@ -9,7 +9,7 @@ use domain::math::distance;
 use domain::models::{Faction, LaserAmmoType};
 use domain::projectile::{TargetCandidate, calculate_homing_step, find_nearest_target_in_cone};
 
-use crate::components::{Boss, HomingRocket, LaserProjectile, Position2D};
+use crate::components::{Boss, HomingRocket, LaserProjectile, Position2D, StrongholdCore};
 use crate::messages::{MortarExplodedMessage, RocketExplodedMessage};
 use crate::resources::{PlayerLoadout, SpatialIndex, WorldConfig};
 use crate::{from_bevy_vec2, to_bevy_vec2};
@@ -166,11 +166,12 @@ pub fn step_homing_rockets_system(
         spatial_index.query_radius(pos.0, ROCKET_ACQUISITION_RANGE, &mut candidates);
         domain_candidates.clear();
         for &cand_entity in &candidates {
-            if let Ok((_, combatant, cpos, health, _, _, _, _, _, _, _, boss, _)) =
+            if let Ok((_, combatant, cpos, health, _, _, _, _, _, _, _, boss, _, (sh_core, _, _))) =
                 combatants_q.get(cand_entity)
                 && combatant.is_targetable
                 && !is_destroyed(health.current)
                 && !boss.is_some_and(Boss::is_invulnerable)
+                && !sh_core.is_some_and(StrongholdCore::is_invulnerable)
                 && rocket.faction.is_hostile_to(combatant.faction)
                 && !(combatant.faction == Faction::Player
                     && config.is_in_safe_zone(from_bevy_vec2(cpos.0)))

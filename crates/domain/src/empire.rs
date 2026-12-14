@@ -9,7 +9,7 @@ use crate::fleet::{
 };
 use crate::industry::{
     ALL_FORGE_RECIPES, AsteroidGrade, FactoryKind, ForgeRecipe, MINING_HUB_TURRET_PERIMETER_RADIUS,
-    ShipyardRecipe, StructureKind, factory_stats, hub_ore_per_second,
+    ShipyardRecipe, StructureKind, factory_stats, hub_ore_per_second_with_bonus,
 };
 use crate::math::distance;
 use crate::models::{AlienType, Position};
@@ -173,10 +173,11 @@ pub fn structure_belongs_to_outpost(
 }
 
 /// Lightweight input record for a single live or off-screen Mining Hub.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EconomyHubInput {
     pub tier: u8,
     pub best_grade: AsteroidGrade,
+    pub ore_bonus_mult: f32,
 }
 
 /// Lightweight input record for a single live or off-screen Outpost Factory.
@@ -331,7 +332,8 @@ pub fn calculate_economy_telemetry(
 ) -> EconomyTelemetry {
     let mut ore_produced_per_min = 0.0_f32;
     for hub in hubs {
-        ore_produced_per_min += hub_ore_per_second(hub.tier, hub.best_grade) * 60.0;
+        ore_produced_per_min +=
+            hub_ore_per_second_with_bonus(hub.tier, hub.best_grade, hub.ore_bonus_mult) * 60.0;
     }
 
     let mut ore_consumed_per_min = 0.0_f32;
@@ -486,6 +488,7 @@ mod tests {
         let hubs = [EconomyHubInput {
             tier: 1,
             best_grade: AsteroidGrade::Standard,
+            ore_bonus_mult: 1.0,
         }];
         let factories = [
             EconomyFactoryInput {
@@ -534,6 +537,7 @@ mod tests {
         let rich_hubs = [EconomyHubInput {
             tier: 3,
             best_grade: AsteroidGrade::Pristine,
+            ore_bonus_mult: 1.0,
         }];
         let balanced_factories = [
             EconomyFactoryInput {

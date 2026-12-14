@@ -24,10 +24,10 @@ use crate::messages::{
     LoadSaveDataMessage, ResetProgressMessage, SectorChangedMessage, ShipHullChangedMessage,
 };
 use crate::resources::{
-    ActiveSector, AmmoStock, DefenseWaveState, EmpireOverviewCache, EmpireReserveState,
-    FleetCommandState, FleetTransitRegistry, NextAlienId, NextSquadId, PendingAlienRespawns,
-    PendingBonusBoxRespawns, PlayerInput, PlayerLoadout, PlayerProgression, SectorRaidState,
-    SectorRegistry, SimClockTimers, SimRng, SimTickCounter, WorldConfig,
+    ActiveSector, AmmoStock, ConquestState, DefenseWaveState, EmpireOverviewCache,
+    EmpireReserveState, FleetCommandState, FleetTransitRegistry, NextAlienId, NextSquadId,
+    PendingAlienRespawns, PendingBonusBoxRespawns, PlayerInput, PlayerLoadout, PlayerProgression,
+    SectorRaidState, SectorRegistry, SimClockTimers, SimRng, SimTickCounter, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -55,6 +55,7 @@ pub struct SaveSnapshotInput<'a> {
     pub default_stance: FleetStance,
     pub selected_ammo: LaserAmmoType,
     pub offscreen_raids: Vec<SavedOffscreenRaid>,
+    pub liberated_sectors: Vec<SectorId>,
 }
 
 /// Captures a complete, serializable [`SaveData`] snapshot from live simulation resources and player state.
@@ -113,6 +114,7 @@ pub fn extract_save_data(input: SaveSnapshotInput<'_>) -> SaveData {
         default_stance: input.default_stance,
         selected_ammo: input.selected_ammo,
         offscreen_raids: input.offscreen_raids,
+        liberated_sectors: input.liberated_sectors,
     }
 }
 
@@ -179,6 +181,7 @@ pub fn extract_save_data_from_world(world: &mut World) -> Option<SaveData> {
     let transit_registry = world.resource::<FleetTransitRegistry>();
     let reserve_state = world.resource::<EmpireReserveState>();
     let fleet_state = world.resource::<FleetCommandState>();
+    let conquest_state = world.resource::<ConquestState>();
     let player_input = world.resource::<PlayerInput>();
     let sector_outposts = collect_sector_outposts_for_save(
         active_sector.current,
@@ -211,6 +214,7 @@ pub fn extract_save_data_from_world(world: &mut World) -> Option<SaveData> {
         default_stance: fleet_state.default_stance,
         selected_ammo: player_input.selected_ammo,
         offscreen_raids,
+        liberated_sectors: conquest_state.liberated_sectors.clone(),
     }))
 }
 
@@ -238,6 +242,7 @@ pub struct SectorWorldResources<'w> {
     transit_registry: ResMut<'w, FleetTransitRegistry>,
     reserve_state: ResMut<'w, EmpireReserveState>,
     empire_cache: ResMut<'w, EmpireOverviewCache>,
+    conquest_state: ResMut<'w, ConquestState>,
 }
 
 type PlayerRestoreQuery<'w, 's> = Query<
@@ -303,6 +308,7 @@ pub fn save_load_system(
         *sector_res.transit_registry = FleetTransitRegistry::default();
         *sector_res.reserve_state = EmpireReserveState::default();
         *sector_res.empire_cache = EmpireOverviewCache::default();
+        *sector_res.conquest_state = ConquestState::default();
 
         let prev_sector = sector_res.active_sector.current;
         sector_res.active_sector.current = SectorId::FrontierBay;
@@ -317,6 +323,7 @@ pub fn save_load_system(
             &sector_res.sector_registry,
             &mut fleet_state,
             false,
+            &sector_res.conquest_state,
         );
 
         let spawn_pos = to_bevy_vec2(PLAYER_SPAWN_POSITION);
@@ -459,6 +466,10 @@ pub fn save_load_system(
         defense_gate_clears: data.defense_gate_clears,
         ..Default::default()
     };
+    *sector_res.conquest_state = ConquestState {
+        liberated_sectors: data.liberated_sectors,
+        ..Default::default()
+    };
 
     *sector_res.next_squad_id = NextSquadId::default();
     populate_sector_entities(
@@ -471,6 +482,7 @@ pub fn save_load_system(
         &sector_res.sector_registry,
         &mut fleet_state,
         defense_state.has_mastery(),
+        &sector_res.conquest_state,
     );
 
     // 5. Place player at clamped position with clamped HP/Shield

@@ -30,6 +30,7 @@ use domain::status_effects::{
     StatusEffectKind, calculate_corrosion_tick_damage, calculate_effective_enemy_speed,
     prune_expired_effects,
 };
+use domain::stronghold::sector_ambient_respawn_delay_mult;
 
 use crate::components::{
     Alien, AlienWander, Boss, BossShieldPylon, CombatDamageTimer, Combatant, FireCooldown, Health,
@@ -38,7 +39,8 @@ use crate::components::{
 };
 use crate::messages::{AlienHitMessage, TelegraphCueKind, TelegraphCueMessage};
 use crate::resources::{
-    ActiveSector, NextAlienId, NextSquadId, PendingAlienRespawns, SimRng, SpatialIndex, WorldConfig,
+    ActiveSector, ConquestState, NextAlienId, NextSquadId, PendingAlienRespawns, SimRng,
+    SpatialIndex, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -865,6 +867,7 @@ pub fn alien_respawn_system(
     time: Res<Time<Fixed>>,
     active_sector: Res<ActiveSector>,
     config: Res<WorldConfig>,
+    conquest_state: Res<ConquestState>,
     mut respawns: ResMut<PendingAlienRespawns>,
     mut rng: ResMut<SimRng>,
     mut next_id: ResMut<NextAlienId>,
@@ -875,7 +878,9 @@ pub fn alien_respawn_system(
         return;
     }
 
-    let dt = time.delta_secs();
+    let delay_mult =
+        sector_ambient_respawn_delay_mult(active_sector.current, &conquest_state.liberated_sectors);
+    let dt = time.delta_secs() / delay_mult.max(0.01);
     let mut ready_count = 0usize;
     let mut oldest_ready = 0.0_f32;
     for timer in &mut respawns.timers {
@@ -907,6 +912,11 @@ pub fn alien_respawn_system(
 
     let sector_def = sector_definition(active_sector.current);
     let bounds = config.world_bounds();
+    let effective_alien_cap = if conquest_state.is_liberated(active_sector.current) {
+        (sector_def.alien_cap * 3) / 5
+    } else {
+        sector_def.alien_cap
+    };
 
     if sector_uses_squads(active_sector.current) {
         // Wait for >= 3 ready respawns to form a tactical pack unless a slot has waited > 6s extra
@@ -914,8 +924,7 @@ pub fn alien_respawn_system(
             return;
         }
 
-        let mut remaining_slots = sector_def
-            .alien_cap
+        let mut remaining_slots = effective_alien_cap
             .saturating_sub(live_non_mite)
             .min(ready_count);
         if remaining_slots == 0 {

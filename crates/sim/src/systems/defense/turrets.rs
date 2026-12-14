@@ -10,6 +10,7 @@ use domain::projectile::calculate_spread_angle;
 
 use crate::components::{
     Boss, DefenseTurret, FireCooldown, Health, LaserProjectile, Position2D, SectorScoped,
+    StrongholdCore,
 };
 use crate::from_bevy_vec2;
 use crate::messages::{EmpBurstMessage, OutpostStructureDestroyedMessage, RailgunFiredMessage};
@@ -177,10 +178,12 @@ pub fn defense_turret_system(
                                 _,
                                 cand_boss,
                                 _,
+                                (cand_sh_core, _, _),
                             )) = combatants_q.get(cand)
                                 && cand_c.is_targetable
                                 && !is_destroyed(cand_hp.current)
                                 && !cand_boss.is_some_and(Boss::is_invulnerable)
+                                && !cand_sh_core.is_some_and(StrongholdCore::is_invulnerable)
                                 && Faction::Player.is_hostile_to(cand_c.faction)
                                 && line_segment_intersects_circle(
                                     from_bevy_vec2(snap.pos),
@@ -221,11 +224,26 @@ pub fn defense_turret_system(
                     spatial_index.query_radius(snap.pos, stats.range, &mut scratch.nearby);
                     scratch.cryo_targets.clear();
                     for &cand in &scratch.nearby {
-                        if let Ok((_, cand_c, cand_pos, cand_hp, _, _, _, _, _, _, _, cand_boss, _)) =
-                            combatants_q.get(cand)
+                        if let Ok((
+                            _,
+                            cand_c,
+                            cand_pos,
+                            cand_hp,
+                            _,
+                            _,
+                            _,
+                            _,
+                            _,
+                            _,
+                            _,
+                            cand_boss,
+                            _,
+                            (cand_sh_core, _, _),
+                        )) = combatants_q.get(cand)
                             && cand_c.is_targetable
                             && !is_destroyed(cand_hp.current)
                             && !cand_boss.is_some_and(Boss::is_invulnerable)
+                            && !cand_sh_core.is_some_and(StrongholdCore::is_invulnerable)
                             && Faction::Player.is_hostile_to(cand_c.faction)
                             && snap.pos.distance(cand_pos.0) <= stats.range
                         {
@@ -308,16 +326,31 @@ fn find_nearest_hostile(
     let mut best_pylon: Option<(Entity, Vec2, f32)> = None;
     let mut best_other: Option<(Entity, Vec2, f32)> = None;
     for &cand in nearby {
-        if let Ok((_, cand_c, cand_pos, cand_hp, _, _, _, _, _, _, _, boss, pylon)) =
-            combatants_q.get(cand)
+        if let Ok((
+            _,
+            cand_c,
+            cand_pos,
+            cand_hp,
+            _,
+            _,
+            _,
+            _,
+            _,
+            _,
+            _,
+            boss,
+            pylon,
+            (sh_core, sh_pylon, _),
+        )) = combatants_q.get(cand)
             && cand_c.is_targetable
             && !is_destroyed(cand_hp.current)
             && !boss.is_some_and(Boss::is_invulnerable)
+            && !sh_core.is_some_and(StrongholdCore::is_invulnerable)
             && Faction::Player.is_hostile_to(cand_c.faction)
         {
             let dist = origin.distance(cand_pos.0);
             if dist <= range {
-                if pylon.is_some() {
+                if pylon.is_some() || sh_pylon.is_some() {
                     if best_pylon.is_none_or(|(_, _, d)| dist < d) {
                         best_pylon = Some((cand, cand_pos.0, dist));
                     }

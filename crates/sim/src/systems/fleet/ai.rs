@@ -19,6 +19,7 @@ use domain::movement::clamp_to_world_bounds;
 use crate::components::{
     AimState, AlliedShieldTether, Boss, BossShieldPylon, Combatant, FireCooldown, FleetOrder,
     FleetUnit, Health, LaserProjectile, MiningHub, Position2D, SectorScoped, Shield,
+    StrongholdCore, StrongholdShieldPylon,
 };
 use crate::resources::{DefenseWaveState, FleetCommandState, SpatialIndex, WorldConfig};
 use crate::{from_bevy_vec2, to_bevy_vec2};
@@ -91,6 +92,10 @@ pub(super) type FleetCombatantsQuery<'w, 's> = Query<
         Option<&'static MiningHub>,
         Option<&'static Boss>,
         Option<&'static BossShieldPylon>,
+        (
+            Option<&'static StrongholdCore>,
+            Option<&'static StrongholdShieldPylon>,
+        ),
     ),
 >;
 
@@ -115,16 +120,30 @@ pub(super) fn find_nearest_hostile_in_radius(
     let mut best_pylon: Option<(Entity, Vec2, f32)> = None;
     let mut best_other: Option<(Entity, Vec2, f32)> = None;
     for &cand in nearby.iter() {
-        if let Ok((_, cand_c, cand_pos, cand_hp, _, _, _, _, _, _, boss, pylon)) =
-            combatants_q.get(cand)
+        if let Ok((
+            _,
+            cand_c,
+            cand_pos,
+            cand_hp,
+            _,
+            _,
+            _,
+            _,
+            _,
+            _,
+            boss,
+            pylon,
+            (sh_core, sh_pylon),
+        )) = combatants_q.get(cand)
             && cand_c.is_targetable
             && !is_destroyed(cand_hp.current)
             && !boss.is_some_and(Boss::is_invulnerable)
+            && !sh_core.is_some_and(StrongholdCore::is_invulnerable)
             && Faction::Player.is_hostile_to(cand_c.faction)
         {
             let dist_sq = origin.distance_squared(cand_pos.0);
             if dist_sq <= radius_sq {
-                if pylon.is_some() {
+                if pylon.is_some() || sh_pylon.is_some() {
                     if best_pylon.is_none_or(|(_, _, best_sq)| dist_sq < best_sq) {
                         best_pylon = Some((cand, cand_pos.0, dist_sq));
                     }
@@ -172,7 +191,8 @@ pub fn fleet_ai_system(
     let mut flagship_angle = 0.0f32;
 
     // Single pass over combatants: gather flagship, live hubs, 6-quadrant enemy samples, and fleet snapshots
-    for (entity, c, pos, hp, _, aim, unit, cd, tether, hub, boss, _) in &combatants_q {
+    for (entity, c, pos, hp, _, aim, unit, cd, tether, hub, boss, _, (sh_core, _)) in &combatants_q
+    {
         if let Some(a) = aim {
             flagship_pos = pos.0;
             flagship_angle = a.angle;
@@ -185,6 +205,7 @@ pub fn fleet_ai_system(
         }
         if c.is_targetable
             && !boss.is_some_and(Boss::is_invulnerable)
+            && !sh_core.is_some_and(StrongholdCore::is_invulnerable)
             && Faction::Player.is_hostile_to(c.faction)
         {
             let bucket = enemy_quadrant_bucket(pos.0, world_rect);

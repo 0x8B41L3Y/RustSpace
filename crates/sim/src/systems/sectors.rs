@@ -21,9 +21,10 @@ use crate::components::{
 };
 use crate::messages::{LootCollectedMessage, SectorChangedMessage};
 use crate::resources::{
-    ActiveSector, AmmoStock, DefensePhase, DefenseWaveState, FleetCommandState, NextAlienId,
-    NextSquadId, PendingAlienRespawns, PendingBonusBoxRespawns, PlayerInput, PlayerLoadout,
-    PlayerProgression, SectorRaidState, SectorRegistry, SimClockTimers, SimRng, WorldConfig,
+    ActiveSector, AmmoStock, ConquestState, DefensePhase, DefenseWaveState, FleetCommandState,
+    NextAlienId, NextSquadId, PendingAlienRespawns, PendingBonusBoxRespawns, PlayerInput,
+    PlayerLoadout, PlayerProgression, SectorRaidState, SectorRegistry, SimClockTimers, SimRng,
+    WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -127,6 +128,7 @@ pub(super) fn populate_sector_entities(
     registry: &SectorRegistry,
     fleet_state: &mut FleetCommandState,
     has_mastery: bool,
+    conquest: &ConquestState,
 ) {
     let def = sector_definition(sector_id);
     config.width = def.world_bounds.max_x;
@@ -235,6 +237,13 @@ pub(super) fn populate_sector_entities(
 
     spawn_sector_asteroids(commands, sector_id);
     restore_sector_outposts(commands, sector_id, registry, fleet_state, has_mastery);
+    if conquest.should_spawn_stronghold(sector_id) {
+        super::stronghold::spawn_sector_stronghold(
+            commands,
+            sector_id,
+            conquest.is_replay_active(sector_id),
+        );
+    }
 }
 
 /// Spawns a single collectible `BonusBox` outside any active safe zone.
@@ -284,6 +293,7 @@ pub struct JumpGateResources<'w> {
     alien_respawns: ResMut<'w, PendingAlienRespawns>,
     box_respawns: ResMut<'w, PendingBonusBoxRespawns>,
     defense_state: ResMut<'w, DefenseWaveState>,
+    conquest_state: ResMut<'w, ConquestState>,
     sector_registry: ResMut<'w, SectorRegistry>,
     clock_timers: Res<'w, SimClockTimers>,
     raid_state: ResMut<'w, SectorRaidState>,
@@ -386,6 +396,10 @@ pub fn jump_gate_system(
     res.alien_respawns.timers.clear();
     res.box_respawns.timers.clear();
     res.defense_state.reset_run_state();
+    res.conquest_state.active_stronghold_boss = None;
+    if res.conquest_state.replay_siege_sector == Some(from) {
+        res.conquest_state.replay_siege_sector = None;
+    }
 
     res.active_sector.current = destination;
 
@@ -405,6 +419,7 @@ pub fn jump_gate_system(
         &res.sector_registry,
         &mut res.fleet_state,
         has_mastery,
+        &res.conquest_state,
     );
 
     // Seamless Live Join: if destination had an active off-screen raid, promote remaining raiders into live Aliens

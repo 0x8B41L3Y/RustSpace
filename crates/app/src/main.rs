@@ -13,6 +13,7 @@ mod input;
 mod meshes;
 mod save_io;
 mod settings;
+mod stronghold_visuals;
 mod ui;
 mod vfx;
 mod visuals;
@@ -88,6 +89,7 @@ fn main() {
                 camera::setup_camera,
                 visuals::init_vector_assets,
                 boss_visuals::init_boss_vector_assets,
+                stronghold_visuals::init_stronghold_vector_assets,
                 backdrop::spawn_parallax_starfield,
                 backdrop::spawn_initial_sector_backdrop,
             ),
@@ -117,6 +119,7 @@ fn main() {
                         visuals::swap_player_hull_visuals_on_change,
                         visuals::attach_alien_visuals,
                         boss_visuals::attach_boss_and_pylon_visuals,
+                        stronghold_visuals::attach_stronghold_visuals,
                         visuals::attach_fleet_unit_visuals,
                         visuals::attach_warp_core_visuals,
                         visuals::attach_turret_visuals,
@@ -141,9 +144,13 @@ fn main() {
                         .run_if(sim::systems::sim_is_playing),
                     boss_visuals::animate_boss_and_pylons_and_hit_flash
                         .run_if(sim::systems::sim_is_playing),
-                    backdrop::draw_sector_grid_gizmos,
-                    gizmos::draw_world_gizmos,
-                    boss_visuals::draw_boss_and_telegraph_gizmos,
+                    (
+                        backdrop::draw_sector_grid_gizmos,
+                        gizmos::draw_world_gizmos,
+                        boss_visuals::draw_boss_and_telegraph_gizmos,
+                        stronghold_visuals::animate_stronghold_and_draw_gizmos,
+                    )
+                        .chain(),
                 )
                     .chain()
                     .in_set(AppSet::VisualSync),

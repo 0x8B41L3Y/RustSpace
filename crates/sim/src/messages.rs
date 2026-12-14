@@ -158,6 +158,7 @@ pub enum DevCommandMessage {
     SpawnGarrisonArmy,
     SpawnBoss(Option<BossProfileId>),
     SkipToDefenseWave10,
+    WarpToStronghold,
 }
 
 /// Emitted whenever the player warps through a Jump Gate or respawns back to Frontier Bay.
@@ -362,6 +363,47 @@ pub struct ExtractDefenseGateMessage;
 /// Request from the Gate Cleared modal to continue into Endless Wave 11+.
 #[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContinueDefenseEndlessMessage;
+
+/// Request from the `[M]` Operations panel to launch a Counter-Offensive Replay Siege in a liberated sector.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaunchReplaySiegeMessage {
+    pub sector: SectorId,
+}
+
+/// Emitted when a Stronghold Shield Pylon is destroyed.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct StrongholdPylonDestroyedMessage {
+    pub sector: SectorId,
+    pub pos: Vec2,
+    pub remaining_pylons: u8,
+}
+
+/// Emitted when the final Stronghold Shield Pylon falls and the Citadel Core becomes vulnerable.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct StrongholdBarrierBrokenMessage {
+    pub sector: SectorId,
+    pub core_pos: Vec2,
+}
+
+/// Emitted when a Stronghold Citadel Core explodes and spawns the Sector Boss.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct StrongholdCoreDestroyedMessage {
+    pub sector: SectorId,
+    pub core_pos: Vec2,
+    pub boss_profile: BossProfileId,
+}
+
+/// Emitted when a Stronghold's Sector Boss is defeated (either first liberation or replay siege).
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct SectorLiberatedMessage {
+    pub sector: SectorId,
+    pub boss_profile: BossProfileId,
+    pub is_first_liberation: bool,
+    pub is_replay: bool,
+    pub credits: u32,
+    pub scrap: u32,
+    pub ore: u32,
+}
 
 /// Request to build an open-sector outpost structure (`MiningHub` or `Turret`) at `position`.
 #[derive(Message, Debug, Clone, Copy, PartialEq)]

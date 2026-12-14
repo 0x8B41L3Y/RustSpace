@@ -12,6 +12,7 @@ use domain::loot::{LootKind, LootReward};
 use domain::models::{AlienBehavior, AlienType, Faction, LaserAmmoType};
 use domain::sector::SectorId;
 use domain::status_effects::ActiveStatusEffect;
+use domain::stronghold::AlienTurretKind;
 
 /// Marker component for the player ship entity.
 #[derive(Component, Debug, Default, Clone, Copy, Reflect)]
@@ -495,3 +496,57 @@ pub struct OutpostFactory {
 #[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
 #[reflect(Component)]
 pub struct RaiderTarget(pub Vec2);
+
+/// Central fortress core of a contested sector's Alien Stronghold.
+/// Invulnerable while `barrier_active` is true (any linked [`StrongholdShieldPylon`] lives).
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct StrongholdCore {
+    #[reflect(ignore)]
+    pub sector: SectorId,
+    pub barrier_active: bool,
+    pub initial_pylons: u8,
+    pub aggro_triggered: bool,
+    pub reinforce_cooldown: f32,
+    pub reinforce_waves_remaining: u8,
+    pub is_replay: bool,
+}
+
+impl StrongholdCore {
+    pub const fn is_invulnerable(&self) -> bool {
+        self.barrier_active
+    }
+}
+
+/// Shield Pylon anchoring an Alien Stronghold's barrier; must be destroyed before the Core takes damage.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct StrongholdShieldPylon {
+    #[reflect(ignore)]
+    pub sector: SectorId,
+    pub slot_index: u8,
+    pub orbit_angle: f32,
+    pub core_pos: Vec2,
+}
+
+/// Hostile Alien Defense Turret guarding a Stronghold perimeter.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component)]
+pub struct AlienDefenseTurret {
+    #[reflect(ignore)]
+    pub sector: SectorId,
+    #[reflect(ignore)]
+    pub kind: AlienTurretKind,
+    pub aim_angle: f32,
+    pub fire_cooldown: f32,
+    pub beam_flash_timer: f32,
+    pub beam_target: Option<Vec2>,
+}
+
+/// Marks an alien belonging to a Stronghold's defending garrison (for reinforcement cap tracking).
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Reflect)]
+#[reflect(Component)]
+pub struct StrongholdGarrisonMember {
+    #[reflect(ignore)]
+    pub sector: SectorId,
+}

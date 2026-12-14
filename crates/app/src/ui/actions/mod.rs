@@ -21,18 +21,18 @@ use sim::{
     DeployFromReserveMessage, DevCommandMessage, DismissFleetUnitMessage,
     DispatchCrossSectorTransitMessage, EmpireOverviewCache, EmpireReserveState,
     ExtractDefenseGateMessage, FleetOrderCommand, FleetStance, FleetUnit, Health,
-    IssueFleetOrderMessage, LastHitTime, LaunchSectorSweepMessage, MiningHub, OutpostFactory,
-    PlayerInput, PlayerLoadout, PlayerProgression, PurchaseAmmoPackMessage,
-    PurchaseAutoRocketCpuMessage, PurchaseItemMessage, PurchaseReactorMessage,
-    PurchaseShieldModulatorMessage, PurchaseShipHullMessage, PurchaseSystemUpgradeMessage,
-    PurchaseWeaponEmitterMessage, RecallGarrisonToWingMessage, RecallToReserveMessage,
-    RecruitFleetUnitMessage, RepairOutpostAllMessage, RepairStructureMessage,
-    SelectShieldModulatorMessage, SelectShipHullMessage, SelectWeaponEmitterMessage,
-    SellOutpostStructureMessage, SetFactoryPausedMessage, SetFactoryRecipeMessage,
-    SetFleetStanceMessage, SetGlobalShipyardPauseMessage, SetShipyardOutputModeMessage,
-    StartDefenseWaveEarlyMessage, ToggleAutoRocketCpuMessage, ToggleEquipMessage,
-    ToggleSectorAutoReinforceMessage, UpgradeItemMessage, UpgradeMiningHubMessage, WorldConfig,
-    from_bevy_vec2,
+    IssueFleetOrderMessage, LastHitTime, LaunchReplaySiegeMessage, LaunchSectorSweepMessage,
+    MiningHub, OutpostFactory, PlayerInput, PlayerLoadout, PlayerProgression,
+    PurchaseAmmoPackMessage, PurchaseAutoRocketCpuMessage, PurchaseItemMessage,
+    PurchaseReactorMessage, PurchaseShieldModulatorMessage, PurchaseShipHullMessage,
+    PurchaseSystemUpgradeMessage, PurchaseWeaponEmitterMessage, RecallGarrisonToWingMessage,
+    RecallToReserveMessage, RecruitFleetUnitMessage, RepairOutpostAllMessage,
+    RepairStructureMessage, SelectShieldModulatorMessage, SelectShipHullMessage,
+    SelectWeaponEmitterMessage, SellOutpostStructureMessage, SetFactoryPausedMessage,
+    SetFactoryRecipeMessage, SetFleetStanceMessage, SetGlobalShipyardPauseMessage,
+    SetShipyardOutputModeMessage, StartDefenseWaveEarlyMessage, ToggleAutoRocketCpuMessage,
+    ToggleEquipMessage, ToggleSectorAutoReinforceMessage, UpgradeItemMessage,
+    UpgradeMiningHubMessage, WorldConfig, from_bevy_vec2,
 };
 
 use crate::audio::UiSoundEvent;
@@ -92,6 +92,7 @@ pub(super) struct UiActionMessages<'w> {
     deploy_reserve: MessageWriter<'w, DeployFromReserveMessage>,
     recall_reserve: MessageWriter<'w, RecallToReserveMessage>,
     launch_sweep: MessageWriter<'w, LaunchSectorSweepMessage>,
+    launch_replay_siege: MessageWriter<'w, LaunchReplaySiegeMessage>,
     assign_sweep: MessageWriter<'w, AssignUnitsToSweepMessage>,
     toggle_sweep_auto: MessageWriter<'w, ToggleSectorAutoReinforceMessage>,
     cancel_sweep: MessageWriter<'w, CancelSectorSweepMessage>,
@@ -239,6 +240,7 @@ pub(super) fn handle_ui_button_clicks(
         | UiAction::LaunchSectorSweep { .. }
         | UiAction::ToggleSectorAutoReinforce { .. }
         | UiAction::CancelSectorSweep { .. }
+        | UiAction::LaunchReplaySiege(_)
         | UiAction::AssignSelectedToSweep => {
             empire::handle_empire_and_sweep(action, &mut res, &mut msgs, &queries)
         }
@@ -439,6 +441,13 @@ fn handle_navigation_and_misc(
                         "Skipped to Wave 10 Prep (Warden Boss)"
                     } else {
                         "Enter Galaxy Defense Gate first"
+                    }
+                }
+                DevCommandMessage::WarpToStronghold => {
+                    if domain::stronghold::sector_is_conquerable(res.active_sector.current) {
+                        "Warped near Sector Stronghold"
+                    } else {
+                        "Enter Amber Belt or Crimson Rift first"
                     }
                 }
             };

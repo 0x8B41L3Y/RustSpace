@@ -13,12 +13,14 @@ use domain::projectile::{EmpTarget, calculate_emp_effects, calculate_spread_angl
 
 use crate::components::{
     AbilityCooldowns, AimState, Boss, FireCooldown, HomingRocket, LaserProjectile, Player,
-    Position2D, SectorScoped,
+    Position2D, SectorScoped, StrongholdCore,
 };
 use crate::messages::{
     AlienHitMessage, EmpBurstMessage, PlayerHitMessage, PlayerShotMessage, RailgunFiredMessage,
 };
-use crate::resources::{AmmoStock, PlayerInput, PlayerLoadout, SpatialIndex, WorldConfig};
+use crate::resources::{
+    AmmoStock, ConquestState, PlayerInput, PlayerLoadout, SpatialIndex, WorldConfig,
+};
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::combat::{CombatHitMessages, CombatantHitQuery, apply_combat_hit};
@@ -39,6 +41,7 @@ pub fn player_weapons_and_abilities_system(
     time: Res<Time<Fixed>>,
     config: Res<WorldConfig>,
     loadout: Res<PlayerLoadout>,
+    conquest_state: Res<ConquestState>,
     spatial_index: Res<SpatialIndex>,
     mut input: ResMut<PlayerInput>,
     mut ammo: ResMut<AmmoStock>,
@@ -73,7 +76,8 @@ pub fn player_weapons_and_abilities_system(
                 config.base_player_damage,
                 stats.damage_multiplier,
                 loadout.stats.total_damage_bonus,
-            ) * loadout.weapon_damage_mult();
+            ) * loadout.weapon_damage_mult()
+                * conquest_state.flagship_damage_mult();
             let emitter = loadout.active_weapon_emitter;
             let emitter_def = loadout.active_emitter_def();
 
@@ -148,17 +152,36 @@ pub fn player_weapons_and_abilities_system(
                     let hit_entities: Vec<Entity> = segment_candidates
                         .into_iter()
                         .filter(|&cand| {
-                            combatants_q.get(cand).is_ok_and(|(_, c, cpos, hp, ..)| {
-                                c.is_targetable
-                                    && !is_destroyed(hp.current)
-                                    && Faction::Player.is_hostile_to(c.faction)
-                                    && line_segment_intersects_circle(
-                                        from_bevy_vec2(origin),
-                                        beam_end_domain,
-                                        from_bevy_vec2(cpos.0),
-                                        c.hit_radius,
-                                    )
-                            })
+                            combatants_q.get(cand).is_ok_and(
+                                |(
+                                    _,
+                                    c,
+                                    cpos,
+                                    hp,
+                                    _,
+                                    _,
+                                    _,
+                                    _,
+                                    _,
+                                    _,
+                                    _,
+                                    boss,
+                                    _,
+                                    (sh_core, _, _),
+                                )| {
+                                    c.is_targetable
+                                        && !is_destroyed(hp.current)
+                                        && !boss.is_some_and(Boss::is_invulnerable)
+                                        && !sh_core.is_some_and(StrongholdCore::is_invulnerable)
+                                        && Faction::Player.is_hostile_to(c.faction)
+                                        && line_segment_intersects_circle(
+                                            from_bevy_vec2(origin),
+                                            beam_end_domain,
+                                            from_bevy_vec2(cpos.0),
+                                            c.hit_radius,
+                                        )
+                                },
+                            )
                         })
                         .collect();
 
@@ -279,11 +302,12 @@ pub fn player_weapons_and_abilities_system(
             let targets: Vec<EmpTarget> = nearby
                 .into_iter()
                 .filter_map(|cand| {
-                    let (_, c, cpos, hp, sh, _, _, _, _, _, _, boss, _) =
+                    let (_, c, cpos, hp, sh, _, _, _, _, _, _, boss, _, (sh_core, _, _)) =
                         combatants_q.get(cand).ok()?;
                     if c.is_targetable
                         && !is_destroyed(hp.current)
                         && !boss.is_some_and(Boss::is_invulnerable)
+                        && !sh_core.is_some_and(StrongholdCore::is_invulnerable)
                         && Faction::Player.is_hostile_to(c.faction)
                     {
                         Some(EmpTarget {
@@ -320,6 +344,7 @@ pub fn player_weapons_and_abilities_system(
                     mut dmg_timer,
                     boss,
                     pylon,
+                    (sh_core, sh_pylon, sh_turret),
                 )) = combatants_q.get_mut(target_entity)
                 {
                     shield.current = effect.remaining_shield;
@@ -331,6 +356,9 @@ pub fn player_weapons_and_abilities_system(
                             .map(|a| a.id)
                             .or_else(|| boss.map(|b| b.id))
                             .or_else(|| pylon.map(|_| entity.to_bits()))
+                            .or_else(|| sh_core.map(|_| entity.to_bits()))
+                            .or_else(|| sh_pylon.map(|_| entity.to_bits()))
+                            .or_else(|| sh_turret.map(|_| entity.to_bits()))
                         {
                             hit_msgs.alien_hit.write(AlienHitMessage {
                                 alien_entity: entity,

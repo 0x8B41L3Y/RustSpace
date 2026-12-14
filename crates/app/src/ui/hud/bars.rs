@@ -9,6 +9,7 @@ use domain::fleet::FleetAssignment;
 use domain::industry::{StructureKind, sector_supports_outposts, structure_stats};
 use domain::sector::SectorId;
 use domain::settings::DisplaySettings;
+use domain::stronghold::sector_is_conquerable;
 use sim::{
     ActiveSector, Alien, AsteroidNode, Boss, BossShieldPylon, DefensePhase, DefenseWaveState,
     FleetCommandState, FleetStance, FleetUnit, Health, MiningHub, OutpostFactory, Player,
@@ -18,7 +19,7 @@ use sim::{
 use crate::input::{ControlMode, FleetSelection};
 use crate::settings::AppSettings;
 
-use super::super::dev_bar::DevSkipWave10Button;
+use super::super::dev_bar::{DevSkipWave10Button, DevWarpStrongholdButton};
 
 use super::super::theme::{
     CYAN_BORDER, EMERALD_BORDER, PANEL_BG, UiButtonStyle, active_glow_shadow, panel_shadow,
@@ -312,6 +313,7 @@ pub(in super::super) fn update_defense_hud_system(
             Without<DefenseBuildBar>,
             Without<StartWaveEarlyButton>,
             Without<DevSkipWave10Button>,
+            Without<DevWarpStrongholdButton>,
         ),
     >,
     mut banner_text_q: Query<&mut Text, With<DefenseWaveBannerText>>,
@@ -322,6 +324,7 @@ pub(in super::super) fn update_defense_hud_system(
             Without<DefenseWaveBanner>,
             Without<StartWaveEarlyButton>,
             Without<DevSkipWave10Button>,
+            Without<DevWarpStrongholdButton>,
         ),
     >,
     mut start_btn_q: Query<
@@ -331,6 +334,7 @@ pub(in super::super) fn update_defense_hud_system(
             Without<DefenseWaveBanner>,
             Without<DefenseBuildBar>,
             Without<DevSkipWave10Button>,
+            Without<DevWarpStrongholdButton>,
         ),
     >,
     mut dev_skip_q: Query<
@@ -340,6 +344,17 @@ pub(in super::super) fn update_defense_hud_system(
             Without<DefenseWaveBanner>,
             Without<DefenseBuildBar>,
             Without<StartWaveEarlyButton>,
+            Without<DevWarpStrongholdButton>,
+        ),
+    >,
+    mut dev_warp_q: Query<
+        &mut Node,
+        (
+            With<DevWarpStrongholdButton>,
+            Without<DefenseWaveBanner>,
+            Without<DefenseBuildBar>,
+            Without<StartWaveEarlyButton>,
+            Without<DevSkipWave10Button>,
         ),
     >,
     mut turret_btns_q: Query<(&DefenseTurretButton, &mut UiButtonStyle, &mut BoxShadow)>,
@@ -359,6 +374,16 @@ pub(in super::super) fn update_defense_hud_system(
     }
     if let Ok(mut node) = dev_skip_q.single_mut() {
         node.display = display;
+    }
+    if let Ok(mut node) = dev_warp_q.single_mut() {
+        let next = if sector_is_conquerable(active_sector.current) {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != next {
+            node.display = next;
+        }
     }
 
     if !in_defense {

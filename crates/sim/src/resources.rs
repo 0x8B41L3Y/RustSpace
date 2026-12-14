@@ -36,6 +36,10 @@ use domain::progression::{
 use domain::save::SavedFleetUnit;
 use domain::sector::SectorId;
 use domain::spatial::SpatialGrid;
+use domain::stronghold::{
+    CONQUEROR_WEAPON_DAMAGE_BONUS, flagship_conquest_damage_mult, sector_can_experience_raids,
+    sector_is_conquerable, sector_mining_bonus_mult,
+};
 
 use crate::components::FleetStance;
 use crate::from_bevy_vec2;
@@ -1029,5 +1033,83 @@ impl SpatialIndex {
     pub fn query_segment(&self, start: Vec2, end: Vec2, padding: f32, out: &mut Vec<Entity>) {
         self.grid
             .query_segment(from_bevy_vec2(start), from_bevy_vec2(end), padding, out);
+    }
+}
+
+/// Identifies a live Sector Boss spawned by a contested sector's destroyed Stronghold Core.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveStrongholdBoss {
+    pub sector: SectorId,
+    pub boss_id: u64,
+    pub is_replay: bool,
+}
+
+/// Empire-wide Alien Stronghold & Territorial Conquest state.
+#[derive(Resource, Debug, Default, Clone, PartialEq, Reflect)]
+#[reflect(Resource)]
+pub struct ConquestState {
+    #[reflect(ignore)]
+    pub liberated_sectors: Vec<SectorId>,
+    #[reflect(ignore)]
+    pub replay_siege_sector: Option<SectorId>,
+    #[reflect(ignore)]
+    pub active_stronghold_boss: Option<ActiveStrongholdBoss>,
+}
+
+impl ConquestState {
+    pub fn is_liberated(&self, sector: SectorId) -> bool {
+        self.liberated_sectors.contains(&sector)
+    }
+
+    pub fn liberated_count(&self) -> usize {
+        self.liberated_sectors.len()
+    }
+
+    pub fn is_replay_active(&self, sector: SectorId) -> bool {
+        self.replay_siege_sector == Some(sector)
+    }
+
+    pub fn should_spawn_stronghold(&self, sector: SectorId) -> bool {
+        sector_is_conquerable(sector)
+            && (!self.is_liberated(sector) || self.is_replay_active(sector))
+    }
+
+    /// Marks `sector` as permanently liberated. Returns `true` if this is the first liberation.
+    pub fn mark_liberated(&mut self, sector: SectorId) -> bool {
+        if self.replay_siege_sector == Some(sector) {
+            self.replay_siege_sector = None;
+        }
+        if sector_is_conquerable(sector) && !self.is_liberated(sector) {
+            self.liberated_sectors.push(sector);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn has_conqueror_overclock(&self) -> bool {
+        self.is_liberated(SectorId::CrimsonRift)
+    }
+
+    pub fn mining_bonus_mult(&self, sector: SectorId) -> f32 {
+        sector_mining_bonus_mult(sector, &self.liberated_sectors)
+    }
+
+    pub fn flagship_damage_mult(&self) -> f32 {
+        let bonus_active = flagship_conquest_damage_mult(&self.liberated_sectors);
+        if bonus_active > 1.0 {
+            1.0 + CONQUEROR_WEAPON_DAMAGE_BONUS
+        } else {
+            1.0
+        }
+    }
+
+    pub fn can_experience_raids(&self, sector: SectorId) -> bool {
+        sector_can_experience_raids(sector, &self.liberated_sectors)
+    }
+
+    pub fn clear_transient_siege_boss(&mut self) {
+        self.active_stronghold_boss = None;
+        self.replay_siege_sector = None;
     }
 }

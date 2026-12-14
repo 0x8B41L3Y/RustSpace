@@ -17,7 +17,7 @@ use crate::fleet::{
 };
 use crate::industry::{
     MAX_MINING_HUB_TIER, SavedOffscreenRaid, SavedSectorRaidState, SavedSectorState,
-    sector_is_contested_for_raids, sector_supports_outposts, structure_max_pools_with_mastery,
+    sector_supports_outposts, structure_max_pools_with_mastery,
 };
 use crate::models::{
     InventoryItem, ItemType, LaserAmmoType, Position, ShieldModulatorId, WeaponEmitterId,
@@ -28,9 +28,10 @@ use crate::progression::{
     calculate_hull_and_perk_stats, ship_hull_def,
 };
 use crate::sector::{SectorId, sector_definition};
+use crate::stronghold::{sector_can_experience_raids, sector_is_conquerable};
 
 /// Current save file schema version.
-pub const SAVE_FORMAT_VERSION: u32 = 4;
+pub const SAVE_FORMAT_VERSION: u32 = 5;
 
 /// Maximum accepted raw JSON size (1 MiB) to guard against oversized/corrupt inputs.
 pub const MAX_SAVE_JSON_BYTES: usize = 1024 * 1024;
@@ -123,6 +124,8 @@ pub struct SaveData {
     pub selected_ammo: LaserAmmoType,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub offscreen_raids: Vec<SavedOffscreenRaid>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub liberated_sectors: Vec<SectorId>,
 }
 
 /// Strict validation error returned when decoding or verifying a save file fails.
@@ -152,6 +155,7 @@ pub enum SaveValidationError {
     EquippedItemNotInInventory(String),
     DuplicateSectorOutpost(SectorId),
     InvalidTransitDestination(SectorId),
+    InvalidLiberatedSector(SectorId),
 }
 
 impl fmt::Display for SaveValidationError {
@@ -195,6 +199,9 @@ impl fmt::Display for SaveValidationError {
             }
             Self::InvalidTransitDestination(sector) => {
                 write!(f, "Invalid transit squad destination sector: {sector:?}")
+            }
+            Self::InvalidLiberatedSector(sector) => {
+                write!(f, "Sector {sector:?} cannot be liberated")
             }
         }
     }
@@ -653,11 +660,23 @@ pub fn validate_and_normalize_save_data(
     }
     data.sector_outposts = normalized_outposts;
 
-    // 10. Normalize contested-sector raid threat states and active off-screen raids
+    // 10. Validate & normalize liberated sectors, and filter out raids in liberated sectors
+    let mut normalized_liberated: Vec<SectorId> = Vec::with_capacity(data.liberated_sectors.len());
+    for sector in data.liberated_sectors {
+        if !sector_is_conquerable(sector) {
+            return Err(SaveValidationError::InvalidLiberatedSector(sector));
+        }
+        if !normalized_liberated.contains(&sector) {
+            normalized_liberated.push(sector);
+        }
+    }
+    normalized_liberated.sort_by_key(|s| s.number());
+    data.liberated_sectors = normalized_liberated;
+
     let mut normalized_raids: Vec<SavedSectorRaidState> =
         Vec::with_capacity(data.raid_states.len());
     for mut raid in data.raid_states {
-        if !sector_is_contested_for_raids(raid.sector) {
+        if !sector_can_experience_raids(raid.sector, &data.liberated_sectors) {
             continue;
         }
         if normalized_raids.iter().any(|r| r.sector == raid.sector) {
@@ -671,7 +690,7 @@ pub fn validate_and_normalize_save_data(
     let mut normalized_offscreen_raids: Vec<SavedOffscreenRaid> =
         Vec::with_capacity(data.offscreen_raids.len());
     for mut raid in data.offscreen_raids {
-        if !sector_is_contested_for_raids(raid.sector)
+        if !sector_can_experience_raids(raid.sector, &data.liberated_sectors)
             || raid.target_hub_id == 0
             || raid.raider_power <= 0.0
             || normalized_offscreen_raids
@@ -841,6 +860,7 @@ mod tests {
                 remaining_raiders: 4,
                 low_hp_alerted: true,
             }],
+            liberated_sectors: Vec::new(),
         }
     }
 
@@ -1064,6 +1084,7 @@ mod tests {
             default_stance: FleetStance::default(),
             selected_ammo: LaserAmmoType::default(),
             offscreen_raids: vec![],
+            liberated_sectors: vec![],
         };
 
         let encoded = encode_save(&data, 123).unwrap();
@@ -1076,10 +1097,10 @@ mod tests {
     }
 
     #[test]
-    fn rejects_old_v3_save_version_cleanly() {
+    fn rejects_old_v4_save_version_cleanly() {
         let data = sample_save_data();
         let envelope = SaveFileEnvelope {
-            version: 3,
+            version: 4,
             checksum: compute_save_checksum(&data).unwrap(),
             saved_at_unix: 1_733_600_000,
             data,
@@ -1088,10 +1109,36 @@ mod tests {
         assert_eq!(
             decode_and_validate_save(&raw),
             Err(SaveValidationError::UnsupportedVersion {
-                found: 3,
+                found: 4,
                 expected: SAVE_FORMAT_VERSION,
             })
         );
+    }
+
+    #[test]
+    fn validates_and_normalizes_liberated_sectors_and_strips_liberated_raids() {
+        let mut bad = sample_save_data();
+        bad.liberated_sectors = vec![SectorId::FrontierBay];
+        assert_eq!(
+            decode_and_validate_save(&encode_save(&bad, 400).unwrap()),
+            Err(SaveValidationError::InvalidLiberatedSector(
+                SectorId::FrontierBay
+            ))
+        );
+
+        let mut dup = sample_save_data();
+        dup.liberated_sectors = vec![
+            SectorId::CrimsonRift,
+            SectorId::AmberBelt,
+            SectorId::CrimsonRift,
+        ];
+        let decoded = decode_and_validate_save(&encode_save(&dup, 400).unwrap()).unwrap();
+        assert_eq!(
+            decoded.liberated_sectors,
+            vec![SectorId::AmberBelt, SectorId::CrimsonRift]
+        );
+        assert!(decoded.raid_states.is_empty());
+        assert!(decoded.offscreen_raids.is_empty());
     }
 
     #[test]

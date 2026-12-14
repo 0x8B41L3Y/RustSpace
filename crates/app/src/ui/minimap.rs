@@ -19,9 +19,10 @@ use domain::settings::{
     world_to_minimap_blip,
 };
 use sim::{
-    Alien, AmbientShip, AmbientShipKind, AsteroidNode, Boss, BossShieldPylon, DefenseTurret,
-    FleetUnit, JumpGate, LootPickup, MiningBot, MiningHub, OutpostFactory, Player, PlayerInput,
-    Position2D, WarpCore, WorldConfig, from_bevy_vec2, to_bevy_vec2,
+    Alien, AlienDefenseTurret, AmbientShip, AmbientShipKind, AsteroidNode, Boss, BossShieldPylon,
+    DefenseTurret, FleetUnit, JumpGate, LootPickup, MiningBot, MiningHub, OutpostFactory, Player,
+    PlayerInput, Position2D, StrongholdCore, StrongholdShieldPylon, WarpCore, WorldConfig,
+    from_bevy_vec2, to_bevy_vec2,
 };
 
 use crate::camera::LiveCameraState;
@@ -89,6 +90,9 @@ pub(super) struct MinimapWorldQueries<'w, 's> {
     alien_q: Query<'w, 's, (&'static Alien, &'static Position2D)>,
     boss_q: Query<'w, 's, &'static Position2D, With<Boss>>,
     pylon_q: Query<'w, 's, &'static Position2D, With<BossShieldPylon>>,
+    sh_core_q: Query<'w, 's, &'static Position2D, With<StrongholdCore>>,
+    sh_pylon_q: Query<'w, 's, &'static Position2D, With<StrongholdShieldPylon>>,
+    sh_turret_q: Query<'w, 's, &'static Position2D, With<AlienDefenseTurret>>,
     fleet_q: Query<'w, 's, (&'static FleetUnit, &'static Position2D)>,
     core_q: Query<'w, 's, &'static Position2D, With<WarpCore>>,
     turret_q: Query<'w, 's, &'static Position2D, With<DefenseTurret>>,
@@ -701,6 +705,41 @@ pub(super) fn update_minimap(
             1.5,
             Color::srgb(1.0, 0.82, 0.25),
             false,
+        );
+    }
+
+    // Alien Stronghold fortress, Shield Pylon, and Alien Defense Turret blips
+    for pos in &world_q.sh_turret_q {
+        push_blip(
+            &mut specs,
+            pos.0,
+            4.2,
+            Color::srgb(0.95, 0.22, 0.55),
+            0.0,
+            Color::NONE,
+            true,
+        );
+    }
+    for pos in &world_q.sh_pylon_q {
+        push_blip(
+            &mut specs,
+            pos.0,
+            4.5,
+            Color::srgb(0.35, 0.95, 1.0),
+            0.8,
+            Color::srgb(1.0, 0.78, 0.28),
+            false,
+        );
+    }
+    for pos in &world_q.sh_core_q {
+        push_blip(
+            &mut specs,
+            pos.0,
+            10.5,
+            Color::srgb(0.92, 0.15, 0.48),
+            1.8,
+            Color::srgb(1.0, 0.75, 0.28),
+            true,
         );
     }
 

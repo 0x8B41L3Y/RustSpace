@@ -24,7 +24,8 @@ use sim::{
     LootCollectedMessage, MineDetonatedMessage, MortarExplodedMessage, OreDepositedMessage, Player,
     PlayerDashMessage, PlayerDestroyedMessage, PlayerHitMessage, PlayerLoadout, Position2D,
     RailgunFiredMessage, RocketExplodedMessage, SectorChangedMessage, ShieldDrainMessage,
-    ThornsArcMessage,
+    StrongholdBarrierBrokenMessage, StrongholdCoreDestroyedMessage,
+    StrongholdPylonDestroyedMessage, ThornsArcMessage,
 };
 
 use crate::AppSet;
@@ -616,6 +617,9 @@ fn spawn_boss_vfx_system(
     mut pylon_msgs: MessageReader<BossPylonDestroyedMessage>,
     mut lockdown_msgs: MessageReader<BossLockdownBrokenMessage>,
     mut defeated_msgs: MessageReader<BossDefeatedMessage>,
+    mut sh_pylon_msgs: MessageReader<StrongholdPylonDestroyedMessage>,
+    mut sh_barrier_msgs: MessageReader<StrongholdBarrierBrokenMessage>,
+    mut sh_core_msgs: MessageReader<StrongholdCoreDestroyedMessage>,
 ) {
     for msg in phase_msgs.read() {
         let color = match msg.phase {
@@ -738,6 +742,71 @@ fn spawn_boss_vfx_system(
         );
         if settings.screen_shake {
             shake.intensity = shake.intensity.max(16.0);
+        }
+    }
+
+    for msg in sh_pylon_msgs.read() {
+        commands.spawn(ExpandingRingVfx {
+            origin: msg.pos,
+            max_radius: 105.0,
+            elapsed: 0.0,
+            duration: 0.36,
+            color: Color::srgb(0.45, 2.9, 3.6),
+        });
+        spawn_debris_burst(
+            &mut commands,
+            &vfx_assets,
+            vector_assets.debris_player_mat.clone(),
+            &mut rng,
+            msg.pos,
+            14,
+            1.15,
+        );
+    }
+
+    for msg in sh_barrier_msgs.read() {
+        commands.spawn(ExpandingRingVfx {
+            origin: msg.core_pos,
+            max_radius: 260.0,
+            elapsed: 0.0,
+            duration: 0.56,
+            color: Color::srgb(3.4, 2.5, 0.55),
+        });
+        if settings.screen_shake {
+            shake.intensity = shake.intensity.max(9.0);
+        }
+    }
+
+    for msg in sh_core_msgs.read() {
+        let prof = boss_profile(msg.boss_profile);
+        let primary = Color::srgb(
+            prof.primary_color_rgb[0],
+            prof.primary_color_rgb[1],
+            prof.primary_color_rgb[2],
+        );
+        for (radius, dur, color) in [
+            (310.0, 0.78, primary),
+            (205.0, 0.52, Color::srgb(3.6, 2.4, 0.65)),
+        ] {
+            commands.spawn(ExpandingRingVfx {
+                origin: msg.core_pos,
+                max_radius: radius,
+                elapsed: 0.0,
+                duration: dur,
+                color,
+            });
+        }
+        spawn_debris_burst(
+            &mut commands,
+            &vfx_assets,
+            vector_assets.juggernaut_mat.clone(),
+            &mut rng,
+            msg.core_pos,
+            30,
+            1.7,
+        );
+        if settings.screen_shake {
+            shake.intensity = shake.intensity.max(15.0);
         }
     }
 }

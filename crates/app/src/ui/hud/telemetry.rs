@@ -8,10 +8,11 @@ use domain::config::{laser_ammo_stats, shield_modulator_def, weapon_emitter_def}
 use domain::industry::sector_is_contested_for_raids;
 use domain::models::{LaserAmmoType, ShieldModulatorId, WeaponEmitterId};
 use domain::sector::{SectorId, sector_definition};
+use domain::stronghold::sector_is_conquerable;
 use sim::{
-    AbilityCooldowns, ActiveSector, AmmoStock, DashState, EmpireOverviewCache, EmpireReserveState,
-    FleetUnit, Health, JumpGate, MiningHub, Player, PlayerInput, PlayerLoadout, PlayerProgression,
-    Position2D, SectorRaidState, Shield, WorldConfig, from_bevy_vec2,
+    AbilityCooldowns, ActiveSector, AmmoStock, ConquestState, DashState, EmpireOverviewCache,
+    EmpireReserveState, FleetUnit, Health, JumpGate, MiningHub, Player, PlayerInput, PlayerLoadout,
+    PlayerProgression, Position2D, SectorRaidState, Shield, WorldConfig, from_bevy_vec2,
 };
 
 use super::super::theme::{
@@ -24,6 +25,7 @@ use super::*;
 #[derive(SystemParam)]
 pub(in super::super) struct HudTelemetryRes<'w> {
     active_sector: Res<'w, ActiveSector>,
+    conquest_state: Res<'w, ConquestState>,
     config: Res<'w, WorldConfig>,
     progression: Res<'w, PlayerProgression>,
     loadout: Res<'w, PlayerLoadout>,
@@ -220,14 +222,17 @@ pub(in super::super) fn update_hud_telemetry_bars_system(
         };
 
         let has_active_outpost = hubs_q.iter().any(|hhp| !is_destroyed(hhp.current));
-        let threat_line = if sector_is_contested_for_raids(active_sec) && has_active_outpost {
-            format!(
-                "\nOUTPOST THREAT: {:.0}%",
-                res.raid_state.threat_for(active_sec).clamp(0.0, 100.0)
-            )
-        } else {
-            String::new()
-        };
+        let threat_line =
+            if sector_is_conquerable(active_sec) && res.conquest_state.is_liberated(active_sec) {
+                "\nSECTOR LIBERATED ✓ (RAIDS SUPPRESSED)".to_string()
+            } else if sector_is_contested_for_raids(active_sec) && has_active_outpost {
+                format!(
+                    "\nOUTPOST THREAT: {:.0}%",
+                    res.raid_state.threat_for(active_sec).clamp(0.0, 100.0)
+                )
+            } else {
+                String::new()
+            };
 
         let total_empire_ships = eco
             .total_fleet_ships

@@ -12,14 +12,14 @@ use bevy::prelude::*;
 use domain::Vec2d;
 
 pub use components::{
-    AbilityCooldowns, AimState, Alien, AlienWander, AlliedShieldTether, AmbientShip,
-    AmbientShipKind, AsteroidNode, BaseSafeZone, Boss, BossShieldPylon, BossSweepingBeam,
-    CarrierSpawner, CombatDamageTimer, Combatant, DashState, DefenseTurret, FireCooldown,
-    FleetOrder, FleetStance, FleetUnit, Health, HomingRocket, JuggernautBarrage, JumpGate,
-    LaserProjectile, LastHitTime, LootPickup, MineLayerCooldown, MiningBot, MiningBotState,
-    MiningHub, MiteOwner, OutpostFactory, Player, Position2D, ProximityMine, RaiderTarget,
-    SectorScoped, Shield, ShieldTether, SniperTelegraph, SquadMember, StatusEffects, SwarmerLunge,
-    WarpCore,
+    AbilityCooldowns, AimState, Alien, AlienDefenseTurret, AlienWander, AlliedShieldTether,
+    AmbientShip, AmbientShipKind, AsteroidNode, BaseSafeZone, Boss, BossShieldPylon,
+    BossSweepingBeam, CarrierSpawner, CombatDamageTimer, Combatant, DashState, DefenseTurret,
+    FireCooldown, FleetOrder, FleetStance, FleetUnit, Health, HomingRocket, JuggernautBarrage,
+    JumpGate, LaserProjectile, LastHitTime, LootPickup, MineLayerCooldown, MiningBot,
+    MiningBotState, MiningHub, MiteOwner, OutpostFactory, Player, Position2D, ProximityMine,
+    RaiderTarget, SectorScoped, Shield, ShieldTether, SniperTelegraph, SquadMember, StatusEffects,
+    StrongholdCore, StrongholdGarrisonMember, StrongholdShieldPylon, SwarmerLunge, WarpCore,
 };
 pub use messages::{
     AlienDestroyedMessage, AlienHitMessage, AssignFleetToGarrisonMessage,
@@ -31,8 +31,8 @@ pub use messages::{
     DismissFleetUnitMessage, DispatchCrossSectorTransitMessage, EmpBurstMessage,
     EmpireAlertMessage, ExtractDefenseGateMessage, FactoryCycleCompletedMessage, FleetOrderCommand,
     FleetOrderIssuedMessage, FleetUnitDestroyedMessage, IssueFleetOrderMessage,
-    LaunchSectorSweepMessage, LoadSaveDataMessage, LootCollectedMessage, MineDetonatedMessage,
-    MortarExplodedMessage, OreDepositedMessage, OutpostRaidStartedMessage,
+    LaunchReplaySiegeMessage, LaunchSectorSweepMessage, LoadSaveDataMessage, LootCollectedMessage,
+    MineDetonatedMessage, MortarExplodedMessage, OreDepositedMessage, OutpostRaidStartedMessage,
     OutpostStructureDestroyedMessage, OutpostStructurePlacedMessage, PlaceOutpostStructureMessage,
     PlaceTurretMessage, PlayerDashMessage, PlayerDestroyedMessage, PlayerHitMessage,
     PlayerShotMessage, PurchaseAmmoPackMessage, PurchaseAutoRocketCpuMessage, PurchaseItemMessage,
@@ -40,21 +40,23 @@ pub use messages::{
     PurchaseSystemUpgradeMessage, PurchaseWeaponEmitterMessage, RailgunFiredMessage,
     RecallGarrisonToWingMessage, RecallToReserveMessage, RecruitFleetUnitMessage,
     RepairOutpostAllMessage, RepairStructureMessage, ResetProgressMessage, RocketExplodedMessage,
-    SectorChangedMessage, SelectShieldModulatorMessage, SelectShipHullMessage,
-    SelectWeaponEmitterMessage, SellOutpostStructureMessage, SellTurretMessage,
-    SetFactoryPausedMessage, SetFactoryRecipeMessage, SetFleetStanceMessage,
+    SectorChangedMessage, SectorLiberatedMessage, SelectShieldModulatorMessage,
+    SelectShipHullMessage, SelectWeaponEmitterMessage, SellOutpostStructureMessage,
+    SellTurretMessage, SetFactoryPausedMessage, SetFactoryRecipeMessage, SetFleetStanceMessage,
     SetGlobalShipyardPauseMessage, SetShipyardOutputModeMessage, ShieldDrainMessage,
-    ShipHullChangedMessage, StartDefenseWaveEarlyMessage, TelegraphCueKind, TelegraphCueMessage,
-    ThornsArcMessage, ToggleAutoRocketCpuMessage, ToggleEquipMessage,
+    ShipHullChangedMessage, StartDefenseWaveEarlyMessage, StrongholdBarrierBrokenMessage,
+    StrongholdCoreDestroyedMessage, StrongholdPylonDestroyedMessage, TelegraphCueKind,
+    TelegraphCueMessage, ThornsArcMessage, ToggleAutoRocketCpuMessage, ToggleEquipMessage,
     ToggleSectorAutoReinforceMessage, TransitSquadArrivedMessage, UpgradeItemMessage,
     UpgradeMiningHubMessage,
 };
 pub use resources::{
-    ActiveOffscreenRaid, ActiveSector, AmmoStock, DefensePhase, DefenseWaveState,
-    EmpireOverviewCache, EmpireReserveState, FleetCommandState, FleetTransitRegistry, NextAlienId,
-    NextSquadId, PendingAlienRespawns, PendingBonusBoxRespawns, PersistentSectorData, PlayerInput,
-    PlayerLoadout, PlayerProgression, SectorRaidEntry, SectorRaidState, SectorRegistry,
-    SimClockTimers, SimPaused, SimRng, SimTickCounter, SpatialIndex, WorldConfig,
+    ActiveOffscreenRaid, ActiveSector, ActiveStrongholdBoss, AmmoStock, ConquestState,
+    DefensePhase, DefenseWaveState, EmpireOverviewCache, EmpireReserveState, FleetCommandState,
+    FleetTransitRegistry, NextAlienId, NextSquadId, PendingAlienRespawns, PendingBonusBoxRespawns,
+    PersistentSectorData, PlayerInput, PlayerLoadout, PlayerProgression, SectorRaidEntry,
+    SectorRaidState, SectorRegistry, SimClockTimers, SimPaused, SimRng, SimTickCounter,
+    SpatialIndex, WorldConfig,
 };
 pub use systems::{
     SaveSnapshotInput, SimSet, SimUpdateSet, collect_sector_outposts_for_save, extract_save_data,
@@ -92,6 +94,7 @@ impl Plugin for SimPlugin {
             .init_resource::<SectorRaidState>()
             .init_resource::<EmpireOverviewCache>()
             .init_resource::<SimClockTimers>()
+            .init_resource::<ConquestState>()
             // Register reflected types for Bevy Remote Protocol (BRP) inspection
             .register_type::<Player>()
             .register_type::<Combatant>()
@@ -115,6 +118,11 @@ impl Plugin for SimPlugin {
             .register_type::<EmpireReserveState>()
             .register_type::<WarpCore>()
             .register_type::<DefenseTurret>()
+            .register_type::<AlienDefenseTurret>()
+            .register_type::<StrongholdCore>()
+            .register_type::<StrongholdShieldPylon>()
+            .register_type::<StrongholdGarrisonMember>()
+            .register_type::<ConquestState>()
             .register_type::<DefenseWaveState>()
             .register_type::<AsteroidNode>()
             .register_type::<MiningHub>()
@@ -238,6 +246,11 @@ impl Plugin for SimPlugin {
             .add_message::<BossPylonDestroyedMessage>()
             .add_message::<BossLockdownBrokenMessage>()
             .add_message::<BossDefeatedMessage>()
+            .add_message::<LaunchReplaySiegeMessage>()
+            .add_message::<StrongholdPylonDestroyedMessage>()
+            .add_message::<StrongholdBarrierBrokenMessage>()
+            .add_message::<StrongholdCoreDestroyedMessage>()
+            .add_message::<SectorLiberatedMessage>()
             // Explicit deterministic system set chain in FixedUpdate
             .configure_sets(
                 FixedUpdate,
@@ -263,6 +276,7 @@ impl Plugin for SimPlugin {
                     systems::process_sector_sweep_commands_system,
                     systems::process_defense_commands_system,
                     systems::process_outpost_commands_system,
+                    systems::process_conquest_commands_system,
                     systems::save_load_system,
                 )
                     .chain()
@@ -292,6 +306,7 @@ impl Plugin for SimPlugin {
                         systems::rebuild_spatial_index_system,
                         systems::player_weapons_and_abilities_system,
                         systems::defense_turret_system,
+                        systems::alien_defense_turret_system,
                     )
                         .chain()
                         .run_if(systems::sim_is_playing)
@@ -310,6 +325,7 @@ impl Plugin for SimPlugin {
                         systems::hive_carrier_spawn_system,
                         systems::sapper_mine_system,
                         systems::boss_ai_and_phase_system,
+                        systems::stronghold_director_system,
                         systems::fleet_ai_system,
                         systems::fleet_transit_system,
                         systems::sector_sweep_reinforce_system,
@@ -327,6 +343,7 @@ impl Plugin for SimPlugin {
                     (
                         systems::alien_destruction_system,
                         systems::boss_and_pylon_destruction_system,
+                        systems::stronghold_destruction_and_liberation_system,
                         systems::fleet_destruction_system,
                         systems::defense_turret_destruction_system,
                         systems::outpost_destruction_system,

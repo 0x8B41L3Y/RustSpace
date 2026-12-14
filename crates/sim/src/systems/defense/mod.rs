@@ -33,9 +33,9 @@ use crate::messages::{
     StartDefenseWaveEarlyMessage,
 };
 use crate::resources::{
-    ActiveSector, AmmoStock, DefensePhase, DefenseWaveState, FleetCommandState, NextAlienId,
-    NextSquadId, PendingAlienRespawns, PendingBonusBoxRespawns, PlayerInput, PlayerProgression,
-    SectorRegistry, SimRng, WorldConfig,
+    ActiveSector, AmmoStock, ConquestState, DefensePhase, DefenseWaveState, FleetCommandState,
+    NextAlienId, NextSquadId, PendingAlienRespawns, PendingBonusBoxRespawns, PlayerInput,
+    PlayerProgression, SectorRegistry, SimRng, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -154,6 +154,7 @@ fn evacuate_defense_gate_to_frontier_bay<'a>(
     alien_respawns: &mut PendingAlienRespawns,
     box_respawns: &mut PendingBonusBoxRespawns,
     defense_state: &mut DefenseWaveState,
+    conquest_state: &mut ConquestState,
     sector_registry: &SectorRegistry,
     fleet_state: &mut FleetCommandState,
     sector_changed: &mut MessageWriter<SectorChangedMessage>,
@@ -174,6 +175,7 @@ fn evacuate_defense_gate_to_frontier_bay<'a>(
     alien_respawns.timers.clear();
     box_respawns.timers.clear();
     defense_state.reset_run_state();
+    conquest_state.clear_transient_siege_boss();
 
     active_sector.current = SectorId::FrontierBay;
     populate_sector_entities(
@@ -186,6 +188,7 @@ fn evacuate_defense_gate_to_frontier_bay<'a>(
         sector_registry,
         fleet_state,
         defense_state.has_mastery(),
+        conquest_state,
     );
 
     let respawn_pos = to_bevy_vec2(BASE_SAFE_ZONE.center());
@@ -229,6 +232,7 @@ pub struct DefenseCommandResources<'w> {
     box_respawns: ResMut<'w, PendingBonusBoxRespawns>,
     progression: ResMut<'w, PlayerProgression>,
     defense_state: ResMut<'w, DefenseWaveState>,
+    conquest_state: ResMut<'w, ConquestState>,
     sector_registry: Res<'w, SectorRegistry>,
     fleet_state: ResMut<'w, FleetCommandState>,
 }
@@ -406,6 +410,7 @@ pub fn process_defense_commands_system(
                 &mut res.alien_respawns,
                 &mut res.box_respawns,
                 &mut res.defense_state,
+                &mut res.conquest_state,
                 &res.sector_registry,
                 &mut res.fleet_state,
                 &mut msgs.sector_changed_msgs,
@@ -438,6 +443,7 @@ pub struct DefenseDirectorResources<'w> {
     progression: ResMut<'w, PlayerProgression>,
     ammo: ResMut<'w, AmmoStock>,
     defense_state: ResMut<'w, DefenseWaveState>,
+    conquest_state: ResMut<'w, ConquestState>,
     sector_registry: Res<'w, SectorRegistry>,
     fleet_state: ResMut<'w, FleetCommandState>,
 }
@@ -548,6 +554,7 @@ pub fn defense_wave_director_system(
                 &mut res.alien_respawns,
                 &mut res.box_respawns,
                 &mut res.defense_state,
+                &mut res.conquest_state,
                 &res.sector_registry,
                 &mut res.fleet_state,
                 &mut msgs.sector_changed,

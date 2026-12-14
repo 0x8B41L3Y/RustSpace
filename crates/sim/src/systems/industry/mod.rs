@@ -54,6 +54,7 @@ pub(crate) fn count_total_empire_supply_and_cap(
     registry: &SectorRegistry,
     transit_registry: &FleetTransitRegistry,
     reserve_state: &EmpireReserveState,
+    conquered_strongholds: usize,
 ) -> (usize, usize) {
     let mut offscreen_garrison = 0usize;
     let mut offscreen_hubs = 0usize;
@@ -75,7 +76,7 @@ pub(crate) fn count_total_empire_supply_and_cap(
         .saturating_add(transit_count)
         .saturating_add(reserve_state.pool.total());
     let total_hubs = active_hub_count.saturating_add(offscreen_hubs);
-    let supply_cap = calculate_global_supply_cap(total_hubs, 0);
+    let supply_cap = calculate_global_supply_cap(total_hubs, conquered_strongholds);
     (total_ships, supply_cap)
 }
 

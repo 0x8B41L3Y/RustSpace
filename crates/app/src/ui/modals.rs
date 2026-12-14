@@ -11,13 +11,14 @@ use domain::combat::is_destroyed;
 use domain::equipment::can_switch_shield_modulator;
 use domain::fleet::FleetAssignment;
 use domain::industry::structure_stats;
+use domain::sector::sector_definition;
 use sim::{
-    AmmoStock, DefenseCoreDestroyedMessage, DefenseGateVictoryMessage, DefensePhase,
+    AmmoStock, ConquestState, DefenseCoreDestroyedMessage, DefenseGateVictoryMessage, DefensePhase,
     DefenseWaveClearedMessage, DefenseWaveStartedMessage, DefenseWaveState, EmpireOverviewCache,
     EmpireReserveState, FleetTransitRegistry, FleetUnit, Health, LastHitTime,
     OutpostRaidStartedMessage, OutpostStructureDestroyedMessage, OutpostStructurePlacedMessage,
-    Player, PlayerLoadout, PlayerProgression, Position2D, SectorRegistry, Shield, SimPaused,
-    WorldConfig, from_bevy_vec2,
+    Player, PlayerLoadout, PlayerProgression, Position2D, SectorLiberatedMessage, SectorRegistry,
+    Shield, SimPaused, StrongholdCore, WorldConfig, from_bevy_vec2,
 };
 
 use crate::audio::UiSoundEvent;
@@ -171,6 +172,7 @@ pub(super) struct ModalRebuildTracker {
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct ModalRebuildResources<'w> {
+    conquest_state: Res<'w, ConquestState>,
     sim_time: Res<'w, Time<Fixed>>,
     config: Res<'w, WorldConfig>,
     settings: Res<'w, AppSettings>,
@@ -185,12 +187,14 @@ pub(super) struct ModalRebuildResources<'w> {
     defense_state: Res<'w, DefenseWaveState>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn rebuild_modal_if_dirty(
     mut commands: Commands,
     mut ui_state: ResMut<UiState>,
     res: ModalRebuildResources,
     player_q: Query<(&Position2D, &LastHitTime), With<Player>>,
     fleet_q: Query<(&FleetUnit, &Health, &Shield)>,
+    sh_cores_q: Query<(&StrongholdCore, &Health)>,
     mut tracker: Local<ModalRebuildTracker>,
     existing_modal_q: Query<Entity, With<ModalRoot>>,
 ) {
@@ -226,6 +230,7 @@ pub(super) fn rebuild_modal_if_dirty(
                 || res.reserve_state.is_changed()
                 || res.sector_registry.is_changed()
                 || res.defense_state.is_changed()
+                || res.conquest_state.is_changed()
             {
                 tracker.last_empire_revision = res.empire_cache.revision;
                 ui_state.modal_dirty = true;
@@ -300,6 +305,10 @@ pub(super) fn rebuild_modal_if_dirty(
         }
         ActiveModal::Empire => {
             tracker.last_empire_revision = res.empire_cache.revision;
+            let live_siege_sector = sh_cores_q
+                .iter()
+                .find(|(_, hp)| !is_destroyed(hp.current))
+                .map(|(core, _)| core.sector);
             empire_modal::spawn_empire_modal(
                 &mut commands,
                 &ui_state,
@@ -308,6 +317,8 @@ pub(super) fn rebuild_modal_if_dirty(
                 &res.reserve_state,
                 &res.sector_registry,
                 &res.defense_state,
+                &res.conquest_state,
+                live_siege_sector,
             );
         }
         ActiveModal::DefenseVictory => {
@@ -354,6 +365,7 @@ pub(super) fn outpost_toasts_system(
     mut placed: MessageReader<OutpostStructurePlacedMessage>,
     mut destroyed: MessageReader<OutpostStructureDestroyedMessage>,
     mut raids: MessageReader<OutpostRaidStartedMessage>,
+    mut liberated: MessageReader<SectorLiberatedMessage>,
     mut toasts: MessageWriter<UiToastMessage>,
 ) {
     for msg in placed.read() {
@@ -374,6 +386,24 @@ pub(super) fn outpost_toasts_system(
         toasts.write(UiToastMessage {
             kind: ToastKind::Error,
             text: "WARNING: ALIEN RAID INCOMING ON OUTPOST!".to_string(),
+        });
+    }
+    for msg in liberated.read() {
+        let sec_name = sector_definition(msg.sector).name.to_uppercase();
+        let text = if msg.is_replay {
+            format!(
+                "{sec_name} COUNTER-OFFENSIVE REPELLED! +{} C / +{} Scrap / +{} Ore",
+                msg.credits, msg.scrap, msg.ore
+            )
+        } else {
+            format!(
+                "SECTOR LIBERATED: {sec_name}! +50 SUPPLY CAP & RAIDS SUPPRESSED (+{} C)",
+                msg.credits
+            )
+        };
+        toasts.write(UiToastMessage {
+            kind: ToastKind::Success,
+            text,
         });
     }
 }

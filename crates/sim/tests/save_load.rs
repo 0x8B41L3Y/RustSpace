@@ -16,18 +16,18 @@ use domain::progression::{ShipHullId, ShipUpgradeKind};
 use domain::save::{decode_and_validate_save, encode_save};
 use domain::sector::SectorId;
 use sim::{
-    ActiveOffscreenRaid, ActiveSector, AmmoStock, AssignFleetToGarrisonMessage, DefenseWaveState,
-    DispatchCrossSectorTransitMessage, EmpireReserveState, FleetCommandState, FleetTransitRegistry,
-    FleetUnit, Health, LaunchSectorSweepMessage, LoadSaveDataMessage, MiningHub, NextAlienId,
-    OutpostFactory, PlaceOutpostStructureMessage, Player, PlayerInput, PlayerLoadout,
-    PlayerProgression, Position2D, PurchaseAutoRocketCpuMessage, PurchaseItemMessage,
-    PurchaseReactorMessage, PurchaseShieldModulatorMessage, PurchaseShipHullMessage,
-    PurchaseSystemUpgradeMessage, PurchaseWeaponEmitterMessage, RecruitFleetUnitMessage,
-    ResetProgressMessage, SectorChangedMessage, SectorRaidEntry, SectorRaidState, SectorRegistry,
-    SetFactoryPausedMessage, SetFactoryRecipeMessage, SetFleetStanceMessage,
-    SetGlobalShipyardPauseMessage, Shield, ShipHullChangedMessage, SimClockTimers, SimTickCounter,
-    ToggleAutoRocketCpuMessage, UpgradeMiningHubMessage, extract_save_data_from_world,
-    to_bevy_vec2,
+    ActiveOffscreenRaid, ActiveSector, AmmoStock, AssignFleetToGarrisonMessage, ConquestState,
+    DefenseWaveState, DispatchCrossSectorTransitMessage, EmpireReserveState, FleetCommandState,
+    FleetTransitRegistry, FleetUnit, Health, LaunchSectorSweepMessage, LoadSaveDataMessage,
+    MiningHub, NextAlienId, OutpostFactory, PlaceOutpostStructureMessage, Player, PlayerInput,
+    PlayerLoadout, PlayerProgression, Position2D, PurchaseAutoRocketCpuMessage,
+    PurchaseItemMessage, PurchaseReactorMessage, PurchaseShieldModulatorMessage,
+    PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, PurchaseWeaponEmitterMessage,
+    RecruitFleetUnitMessage, ResetProgressMessage, SectorChangedMessage, SectorRaidEntry,
+    SectorRaidState, SectorRegistry, SetFactoryPausedMessage, SetFactoryRecipeMessage,
+    SetFleetStanceMessage, SetGlobalShipyardPauseMessage, Shield, ShipHullChangedMessage,
+    SimClockTimers, SimTickCounter, ToggleAutoRocketCpuMessage, UpgradeMiningHubMessage,
+    extract_save_data_from_world, to_bevy_vec2,
 };
 
 #[test]
@@ -646,5 +646,39 @@ fn save_inside_defense_gate_redirects_safely_to_frontier_bay() {
             .resource::<DefenseWaveState>()
             .highest_wave_cleared,
         5
+    );
+}
+
+#[test]
+fn liberated_sectors_round_trip_and_clear_on_reset() {
+    let mut app = build_headless_sim_app(0xC0C0_5A1E);
+    app.world_mut()
+        .resource_mut::<ConquestState>()
+        .liberated_sectors = vec![SectorId::AmberBelt, SectorId::CrimsonRift];
+
+    let snapshot = extract_save_data_from_world(app.world_mut()).expect("player must exist");
+    let encoded = encode_save(&snapshot, 1_760_000_000).expect("encode must succeed");
+    let validated = decode_and_validate_save(&encoded).expect("decode must succeed");
+    assert_eq!(
+        validated.liberated_sectors,
+        vec![SectorId::AmberBelt, SectorId::CrimsonRift]
+    );
+
+    app.world_mut().write_message(ResetProgressMessage);
+    step_ticks(&mut app, 2);
+    assert!(
+        app.world()
+            .resource::<ConquestState>()
+            .liberated_sectors
+            .is_empty(),
+        "ResetProgressMessage must clear liberated_sectors"
+    );
+
+    app.world_mut()
+        .write_message(LoadSaveDataMessage { data: validated });
+    step_ticks(&mut app, 2);
+    assert_eq!(
+        app.world().resource::<ConquestState>().liberated_sectors,
+        vec![SectorId::AmberBelt, SectorId::CrimsonRift]
     );
 }

@@ -25,19 +25,20 @@ use domain::status_effects::{
 };
 
 use crate::components::{
-    Alien, Boss, BossShieldPylon, CarrierSpawner, CombatDamageTimer, Combatant, DashState,
-    DefenseTurret, FleetUnit, Health, HomingRocket, JuggernautBarrage, LaserProjectile,
+    Alien, AlienDefenseTurret, Boss, BossShieldPylon, CarrierSpawner, CombatDamageTimer, Combatant,
+    DashState, DefenseTurret, FleetUnit, Health, HomingRocket, JuggernautBarrage, LaserProjectile,
     LastHitTime, LootPickup, MiningBot, MiningHub, MiteOwner, OutpostFactory, Player, Position2D,
-    ProximityMine, SectorScoped, Shield, SniperTelegraph, StatusEffects, SwarmerLunge, WarpCore,
+    ProximityMine, SectorScoped, Shield, SniperTelegraph, StatusEffects, StrongholdCore,
+    StrongholdGarrisonMember, StrongholdShieldPylon, SwarmerLunge, WarpCore,
 };
 use crate::messages::{
     AlienDestroyedMessage, AlienHitMessage, ChainLightningMessage, PlayerDestroyedMessage,
     PlayerHitMessage, SectorChangedMessage, ShieldDrainMessage, ThornsArcMessage,
 };
 use crate::resources::{
-    ActiveSector, DefenseWaveState, FleetCommandState, NextAlienId, PendingAlienRespawns,
-    PendingBonusBoxRespawns, PlayerProgression, SectorRaidState, SectorRegistry, SimClockTimers,
-    SimRng, SpatialIndex, WorldConfig,
+    ActiveSector, ConquestState, DefenseWaveState, FleetCommandState, NextAlienId,
+    PendingAlienRespawns, PendingBonusBoxRespawns, PlayerProgression, SectorRaidState,
+    SectorRegistry, SimClockTimers, SimRng, SpatialIndex, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -65,6 +66,11 @@ pub type CombatantHitQuery<'w, 's> = Query<
         Option<&'static mut CombatDamageTimer>,
         Option<&'static Boss>,
         Option<&'static BossShieldPylon>,
+        (
+            Option<&'static StrongholdCore>,
+            Option<&'static StrongholdShieldPylon>,
+            Option<&'static AlienDefenseTurret>,
+        ),
     ),
     (
         Without<LaserProjectile>,
@@ -102,8 +108,22 @@ pub(super) fn apply_combat_hit(
     msgs: &mut CombatHitMessages,
 ) {
     let (target_pos, target_faction, is_player, hit_id_opt, had_shield) = {
-        let Ok((_, combatant, pos, health, shield, _, _, dash, alien, player, _, boss, pylon)) =
-            combatants_q.get(target_entity)
+        let Ok((
+            _,
+            combatant,
+            pos,
+            health,
+            shield,
+            _,
+            _,
+            dash,
+            alien,
+            player,
+            _,
+            boss,
+            pylon,
+            (sh_core, sh_pylon, sh_turret),
+        )) = combatants_q.get(target_entity)
         else {
             return;
         };
@@ -111,6 +131,7 @@ pub(super) fn apply_combat_hit(
             || is_destroyed(health.current)
             || !attacker_faction.is_hostile_to(combatant.faction)
             || boss.is_some_and(Boss::is_invulnerable)
+            || sh_core.is_some_and(StrongholdCore::is_invulnerable)
         {
             return;
         }
@@ -123,7 +144,10 @@ pub(super) fn apply_combat_hit(
         let hit_id = alien
             .map(|a| a.id)
             .or_else(|| boss.map(|b| b.id))
-            .or_else(|| pylon.map(|_| target_entity.to_bits()));
+            .or_else(|| pylon.map(|_| target_entity.to_bits()))
+            .or_else(|| sh_core.map(|_| target_entity.to_bits()))
+            .or_else(|| sh_pylon.map(|_| target_entity.to_bits()))
+            .or_else(|| sh_turret.map(|_| target_entity.to_bits()));
         (
             pos.0,
             combatant.faction,
@@ -144,11 +168,26 @@ pub(super) fn apply_combat_hit(
             if cand_entity == target_entity {
                 continue;
             }
-            if let Ok((_, cand_c, cand_pos, cand_hp, _, _, _, _, _, _, _, cand_boss, _)) =
-                combatants_q.get(cand_entity)
+            if let Ok((
+                _,
+                cand_c,
+                cand_pos,
+                cand_hp,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                cand_boss,
+                _,
+                (cand_sh_core, _, _),
+            )) = combatants_q.get(cand_entity)
                 && cand_c.is_targetable
                 && !is_destroyed(cand_hp.current)
                 && !cand_boss.is_some_and(Boss::is_invulnerable)
+                && !cand_sh_core.is_some_and(StrongholdCore::is_invulnerable)
                 && attacker_faction.is_hostile_to(cand_c.faction)
                 && !(cand_c.faction == Faction::Player
                     && config.is_in_safe_zone(from_bevy_vec2(cand_pos.0)))
@@ -190,6 +229,7 @@ pub(super) fn apply_combat_hit(
             _,
             mut dmg_timer,
             boss,
+            _,
             _,
         )) = combatants_q.get_mut(target_entity)
         else {
@@ -289,11 +329,26 @@ pub(super) fn apply_combat_hit(
         let nearest = nearby
             .into_iter()
             .filter_map(|cand_entity| {
-                let (_, cand_c, cand_pos, cand_hp, _, _, _, _, _, _, _, cand_boss, _) =
-                    combatants_q.get(cand_entity).ok()?;
+                let (
+                    _,
+                    cand_c,
+                    cand_pos,
+                    cand_hp,
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    cand_boss,
+                    _,
+                    (cand_sh_core, _, _),
+                ) = combatants_q.get(cand_entity).ok()?;
                 if !cand_c.is_targetable
                     || is_destroyed(cand_hp.current)
                     || cand_boss.is_some_and(Boss::is_invulnerable)
+                    || cand_sh_core.is_some_and(StrongholdCore::is_invulnerable)
                     || !target_faction.is_hostile_to(cand_c.faction)
                 {
                     return None;
@@ -323,6 +378,7 @@ pub(super) fn apply_combat_hit(
                 mut tdmg_timer,
                 tboss,
                 tpylon,
+                _,
             )) = combatants_q.get_mut(thorns_target)
         {
             let thorns_dmg = damage * player_thorns_ratio;
@@ -413,6 +469,7 @@ pub(super) fn apply_combat_hit(
                     mut jdmg_timer,
                     jboss,
                     jpylon,
+                    _,
                 )) = combatants_q.get_mut(jump_entity)
                 && !is_destroyed(jhp.current)
             {
@@ -480,13 +537,23 @@ pub fn alien_destruction_system(
     mut progression: ResMut<PlayerProgression>,
     mut respawns: ResMut<PendingAlienRespawns>,
     mut destroyed_messages: MessageWriter<AlienDestroyedMessage>,
-    alien_q: Query<(Entity, &Alien, &Position2D, &Health, Option<&MiteOwner>), Without<Player>>,
+    alien_q: Query<
+        (
+            Entity,
+            &Alien,
+            &Position2D,
+            &Health,
+            Option<&MiteOwner>,
+            Option<&StrongholdGarrisonMember>,
+        ),
+        Without<Player>,
+    >,
     mut carrier_q: Query<&mut CarrierSpawner, With<Alien>>,
     mut player_q: Query<(&mut Health, &mut Shield), With<Player>>,
 ) {
     let sector_def = sector_definition(active_sector.current);
 
-    for (entity, alien, pos, health, mite_owner) in &alien_q {
+    for (entity, alien, pos, health, mite_owner, garrison_member) in &alien_q {
         if !is_destroyed(health.current) {
             continue;
         }
@@ -544,6 +611,7 @@ pub fn alien_destruction_system(
                 spawner.active_mites = spawner.active_mites.saturating_sub(1);
             }
         } else if alien.alien_type != AlienType::Mite
+            && garrison_member.is_none()
             && active_sector.current != SectorId::DefenseGate
         {
             respawns.timers.push(config.alien_respawn_delay_secs);
@@ -568,6 +636,7 @@ pub struct PlayerRespawnResources<'w> {
     clock_timers: Res<'w, SimClockTimers>,
     raid_state: ResMut<'w, SectorRaidState>,
     fleet_state: ResMut<'w, FleetCommandState>,
+    conquest_state: ResMut<'w, ConquestState>,
 }
 
 /// Handles player destruction: emits `PlayerDestroyedMessage`, respawns at Frontier Bay's
@@ -662,6 +731,7 @@ pub fn player_death_and_respawn_system(
         res.alien_respawns.timers.clear();
         res.box_respawns.timers.clear();
         res.defense_state.reset_run_state();
+        res.conquest_state.clear_transient_siege_boss();
 
         res.active_sector.current = SectorId::FrontierBay;
         let has_mastery = res.defense_state.has_mastery();
@@ -675,6 +745,7 @@ pub fn player_death_and_respawn_system(
             &res.sector_registry,
             &mut res.fleet_state,
             has_mastery,
+            &res.conquest_state,
         );
 
         let respawn_pos = to_bevy_vec2(BASE_SAFE_ZONE.center());

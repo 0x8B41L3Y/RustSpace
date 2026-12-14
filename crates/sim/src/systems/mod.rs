@@ -12,6 +12,7 @@ pub mod player;
 pub mod projectiles;
 pub mod save_load;
 pub mod sectors;
+pub mod stronghold;
 pub mod weapons;
 
 pub use ai::{alien_ai_system, alien_respawn_system, tick_status_effects_system};
@@ -47,6 +48,10 @@ pub use save_load::{
     SaveSnapshotInput, extract_save_data, extract_save_data_from_world, save_load_system,
 };
 pub use sectors::{jump_gate_system, step_loot_and_tractor_system};
+pub use stronghold::{
+    alien_defense_turret_system, process_conquest_commands_system, spawn_sector_stronghold,
+    stronghold_destruction_and_liberation_system, stronghold_director_system,
+};
 pub use weapons::player_weapons_and_abilities_system;
 
 use std::f32::consts::TAU;
@@ -60,14 +65,14 @@ use domain::models::{AlienBehavior, AlienType, Faction};
 use domain::spawn::{generate_random_position, validate_spawn_position};
 
 use crate::components::{
-    AbilityCooldowns, AimState, Alien, AlienWander, AmbientShip, Boss, CarrierSpawner,
-    CombatDamageTimer, Combatant, DashState, DefenseTurret, FireCooldown, FleetUnit, Health,
-    JuggernautBarrage, LastHitTime, MineLayerCooldown, MiningBot, Player, Position2D, SectorScoped,
-    Shield, StatusEffects,
+    AbilityCooldowns, AimState, Alien, AlienDefenseTurret, AlienWander, AmbientShip, Boss,
+    CarrierSpawner, CombatDamageTimer, Combatant, DashState, DefenseTurret, FireCooldown,
+    FleetUnit, Health, JuggernautBarrage, LastHitTime, MineLayerCooldown, MiningBot, Player,
+    Position2D, SectorScoped, Shield, StatusEffects,
 };
 use crate::resources::{
-    ActiveSector, FleetCommandState, NextAlienId, NextSquadId, PlayerLoadout, SectorRegistry,
-    SimPaused, SimRng, SimTickCounter, SpatialIndex, WorldConfig,
+    ActiveSector, ConquestState, FleetCommandState, NextAlienId, NextSquadId, PlayerLoadout,
+    SectorRegistry, SimPaused, SimRng, SimTickCounter, SpatialIndex, WorldConfig,
 };
 use crate::to_bevy_vec2;
 
@@ -126,6 +131,7 @@ pub fn spawn_initial_world(
     mut next_squad_id: ResMut<NextSquadId>,
     sector_registry: Res<SectorRegistry>,
     mut fleet_state: ResMut<FleetCommandState>,
+    conquest_state: Res<ConquestState>,
 ) {
     let spawn_pos = to_bevy_vec2(PLAYER_SPAWN_POSITION);
     commands.spawn((
@@ -166,6 +172,7 @@ pub fn spawn_initial_world(
         &sector_registry,
         &mut fleet_state,
         false,
+        &conquest_state,
     );
 }
 
@@ -256,10 +263,13 @@ pub fn sync_position_to_transform_system(
         Option<&AmbientShip>,
         Option<&FleetUnit>,
         Option<&DefenseTurret>,
+        Option<&AlienDefenseTurret>,
         Option<&MiningBot>,
     )>,
 ) {
-    for (pos, mut transform, alien, boss, ambient, fleet_unit, turret, bot) in &mut query {
+    for (pos, mut transform, alien, boss, ambient, fleet_unit, turret, alien_turret, bot) in
+        &mut query
+    {
         transform.translation.x = pos.0.x;
         transform.translation.y = pos.0.y;
         if let Some(alien) = alien {
@@ -272,6 +282,8 @@ pub fn sync_position_to_transform_system(
             transform.rotation = Quat::from_rotation_z(unit.heading);
         } else if let Some(t) = turret {
             transform.rotation = Quat::from_rotation_z(t.aim_angle);
+        } else if let Some(at) = alien_turret {
+            transform.rotation = Quat::from_rotation_z(at.aim_angle);
         } else if let Some(b) = bot {
             transform.rotation = Quat::from_rotation_z(b.heading);
         }

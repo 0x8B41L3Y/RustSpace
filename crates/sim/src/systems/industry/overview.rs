@@ -28,8 +28,8 @@ use crate::components::{
 use crate::from_bevy_vec2;
 use crate::messages::EmpireAlertMessage;
 use crate::resources::{
-    ActiveSector, DefenseWaveState, EmpireOverviewCache, EmpireReserveState, FleetTransitRegistry,
-    PersistentSectorData, SectorRaidState, SectorRegistry, SimClockTimers,
+    ActiveSector, ConquestState, DefenseWaveState, EmpireOverviewCache, EmpireReserveState,
+    FleetTransitRegistry, PersistentSectorData, SectorRaidState, SectorRegistry, SimClockTimers,
 };
 
 use super::structure_repair_cost;
@@ -40,6 +40,7 @@ const BOTTLENECK_ALERT_COOLDOWN_SECS: f32 = 90.0;
 #[derive(SystemParam)]
 pub struct OverviewResources<'w> {
     active_sector: Res<'w, ActiveSector>,
+    conquest_state: Res<'w, ConquestState>,
     defense_state: Res<'w, DefenseWaveState>,
     registry: Res<'w, SectorRegistry>,
     transit_registry: Res<'w, FleetTransitRegistry>,
@@ -130,6 +131,7 @@ pub fn refresh_empire_overview_system(
         active,
         res.reserve_state.shipyards_globally_paused,
         has_mastery,
+        res.conquest_state.mining_bonus_mult(active),
         &q,
         &mut acc,
     );
@@ -144,6 +146,7 @@ pub fn refresh_empire_overview_system(
             &res.raid_state,
             res.reserve_state.shipyards_globally_paused,
             has_mastery,
+            res.conquest_state.mining_bonus_mult(sec),
             &mut acc,
         );
     }
@@ -165,7 +168,7 @@ pub fn refresh_empire_overview_system(
         acc.total_fleet_ships,
         ships_in_transit,
         res.reserve_state.pool,
-        0,
+        res.conquest_state.liberated_count(),
         res.reserve_state.shipyards_globally_paused,
     );
 
@@ -195,6 +198,7 @@ fn snapshot_live_sector(
     active: SectorId,
     shipyards_globally_paused: bool,
     has_mastery: bool,
+    ore_bonus_mult: f32,
     q: &OverviewQueries,
     acc: &mut OverviewAccumulator,
 ) {
@@ -280,7 +284,11 @@ fn snapshot_live_sector(
             MINING_HUB_TETHER_RADIUS,
             &active_asteroids,
         );
-        acc.econ_hubs.push(EconomyHubInput { tier, best_grade });
+        acc.econ_hubs.push(EconomyHubInput {
+            tier,
+            best_grade,
+            ore_bonus_mult,
+        });
 
         let mut lowest_ratio = (hp / max_hp).clamp(0.0, 1.0);
         let (mut repair_credits, mut repair_scrap) =
@@ -363,6 +371,7 @@ fn snapshot_saved_sector(
     raid_state: &SectorRaidState,
     shipyards_globally_paused: bool,
     has_mastery: bool,
+    ore_bonus_mult: f32,
     acc: &mut OverviewAccumulator,
 ) {
     let sec_asteroids = sector_asteroid_nodes(sec);
@@ -418,6 +427,7 @@ fn snapshot_saved_sector(
                 acc.econ_hubs.push(EconomyHubInput {
                     tier: st.tier,
                     best_grade,
+                    ore_bonus_mult,
                 });
 
                 let tier_stats = mining_hub_tier_stats(st.tier);

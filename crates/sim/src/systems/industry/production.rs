@@ -11,7 +11,7 @@ use domain::industry::{
     AsteroidGrade, FactoryKind, ForgeRecipe, MINING_BOT_ASTEROID_RIM_PADDING,
     MINING_BOT_DEPOSIT_RADIUS, MINING_BOT_REBUILD_DELAY_SECS, MINING_BOT_SPEED_PER_60HZ,
     ShipyardOutputMode, factory_has_power, factory_stats, hub_bot_cap, mining_duration_secs,
-    mining_trip_ore_yield, step_factory_cycle,
+    mining_trip_ore_yield_with_bonus, step_factory_cycle,
 };
 use domain::models::LaserAmmoType;
 use domain::movement::clamp_to_world_bounds;
@@ -22,8 +22,8 @@ use crate::components::{
 };
 use crate::messages::{FactoryCycleCompletedMessage, OreDepositedMessage};
 use crate::resources::{
-    ActiveSector, AmmoStock, EmpireReserveState, FleetCommandState, FleetTransitRegistry,
-    PlayerProgression, SectorRegistry, WorldConfig,
+    ActiveSector, AmmoStock, ConquestState, EmpireReserveState, FleetCommandState,
+    FleetTransitRegistry, PlayerProgression, SectorRegistry, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -87,9 +87,12 @@ pub struct MiningBotQueries<'w, 's> {
 
 /// Steps autonomous [`MiningBot`] harvesting loops and parent [`MiningHub`] bot rebuild timers
 /// in `SimSet::Ai`.
+#[allow(clippy::too_many_arguments)]
 pub fn mining_hub_and_bots_system(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
+    active_sector: Res<ActiveSector>,
+    conquest_state: Res<ConquestState>,
     mut progression: ResMut<PlayerProgression>,
     mut ore_msgs: MessageWriter<OreDepositedMessage>,
     mut q: MiningBotQueries,
@@ -97,6 +100,7 @@ pub fn mining_hub_and_bots_system(
 ) {
     let dt = time.delta_secs();
     let bot_step = MINING_BOT_SPEED_PER_60HZ * 60.0 * dt;
+    let ore_bonus_mult = conquest_state.mining_bonus_mult(active_sector.current);
 
     let scratch = &mut *scratch;
     scratch.asteroids.clear();
@@ -202,7 +206,8 @@ pub fn mining_hub_and_bots_system(
                 bot.target_pos = asteroid.pos;
                 bot.mine_timer -= dt;
                 if bot.mine_timer <= 0.0 {
-                    bot.cargo_ore = mining_trip_ore_yield(hub.tier, asteroid.grade);
+                    bot.cargo_ore =
+                        mining_trip_ore_yield_with_bonus(hub.tier, asteroid.grade, ore_bonus_mult);
                     bot.mine_timer = 0.0;
                     bot.state = MiningBotState::ReturningToHub;
                 }
@@ -291,6 +296,7 @@ pub(super) fn apply_forge_recipe_output(ammo: &mut AmmoStock, recipe: ForgeRecip
 #[derive(SystemParam)]
 pub struct ActiveFactoryResources<'w> {
     active_sector: Res<'w, ActiveSector>,
+    conquest_state: Res<'w, ConquestState>,
     config: Res<'w, WorldConfig>,
     registry: Res<'w, SectorRegistry>,
     transit_registry: Res<'w, FleetTransitRegistry>,
@@ -350,6 +356,7 @@ pub fn outpost_factory_production_system(
         &res.registry,
         &res.transit_registry,
         &res.reserve_state,
+        res.conquest_state.liberated_count(),
     );
 
     for (mut factory, pos, hp) in &mut factories_q {

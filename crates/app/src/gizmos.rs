@@ -10,8 +10,8 @@ use domain::defense::{
 use domain::fleet::{FleetUnitKind, rect_from_drag_points};
 use domain::industry::{
     MINING_HUB_MAX_ASTEROID_DIST, MINING_HUB_TETHER_RADIUS, MINING_HUB_TURRET_PERIMETER_RADIUS,
-    StructureKind, can_place_outpost_structure, factory_stats, sector_asteroid_nodes,
-    sector_supports_outposts, structure_stats,
+    StructureKind, can_place_outpost_structure_with_stronghold, factory_stats,
+    sector_asteroid_nodes, sector_supports_outposts, structure_stats,
 };
 use domain::models::{AlienType, Position};
 use domain::sector::SectorId;
@@ -19,7 +19,8 @@ use sim::{
     ActiveSector, AimState, Alien, AlliedShieldTether, AsteroidNode, Combatant, DefenseTurret,
     FleetOrder, FleetUnit, Health, JumpGate, LootPickup, MiningBot, MiningBotState, MiningHub,
     OutpostFactory, Player, PlayerInput, PlayerProgression, Position2D, ProximityMine, Shield,
-    ShieldTether, SniperTelegraph, WarpCore, WorldConfig, from_bevy_vec2, to_bevy_vec2,
+    ShieldTether, SniperTelegraph, StrongholdCore, WarpCore, WorldConfig, from_bevy_vec2,
+    to_bevy_vec2,
 };
 
 use crate::input::{ControlMode, FleetSelection};
@@ -59,13 +60,14 @@ fn compute_visible_aabb(cam_transform: &Transform, projection: &Projection) -> V
 }
 
 #[derive(SystemParam)]
-pub struct GizmoWorldState<'w> {
+pub struct GizmoWorldState<'w, 's> {
     active_sector: Res<'w, ActiveSector>,
     config: Res<'w, WorldConfig>,
     control_mode: Res<'w, ControlMode>,
     fleet_selection: Res<'w, FleetSelection>,
     player_input: Res<'w, PlayerInput>,
     progression: Res<'w, PlayerProgression>,
+    stronghold_q: Query<'w, 's, (&'static Position2D, &'static Health), With<StrongholdCore>>,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -559,19 +561,25 @@ pub fn draw_world_gizmos(
             .chain(factory_q.iter().map(|(_, p, _, _)| from_bevy_vec2(p.0)))
             .collect();
         let asteroids = sector_asteroid_nodes(active_sector.current);
+        let active_stronghold_pos = state
+            .stronghold_q
+            .iter()
+            .find(|(_, hp)| hp.current > 0.0)
+            .map(|(p, _)| from_bevy_vec2(p.0));
 
         let stats = structure_stats(kind);
         let affordable = progression.credits >= stats.credit_cost
             && progression.scrap >= stats.scrap_cost
             && progression.ore >= stats.ore_cost;
         let valid = affordable
-            && can_place_outpost_structure(
+            && can_place_outpost_structure_with_stronghold(
                 active_sector.current,
                 kind,
                 from_bevy_vec2(cursor),
                 &existing_hubs,
                 &existing_other,
                 &asteroids,
+                active_stronghold_pos,
             )
             .is_ok();
 

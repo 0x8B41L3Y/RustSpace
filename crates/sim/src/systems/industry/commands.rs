@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use domain::combat::is_destroyed;
 use domain::industry::{
     FactoryKind, ForgeRecipe, MAX_MINING_HUB_TIER, MINING_HUB_TETHER_RADIUS, SavedSectorStructure,
-    ShipyardOutputMode, ShipyardRecipe, StructureKind, can_place_outpost_structure,
+    ShipyardOutputMode, ShipyardRecipe, StructureKind, can_place_outpost_structure_with_stronghold,
     mining_hub_tier_stats, mining_hub_upgrade_cost, sector_asteroid_nodes,
     sector_supports_outposts, structure_max_pools_with_mastery, structure_sell_refund_full,
     structure_stats,
@@ -16,6 +16,7 @@ use domain::sector::SectorId;
 
 use crate::components::{
     DefenseTurret, FleetUnit, Health, MiningBot, MiningHub, OutpostFactory, Position2D, Shield,
+    StrongholdCore,
 };
 use crate::messages::{
     DeployFromReserveMessage, EmpireAlertMessage, OutpostStructurePlacedMessage,
@@ -131,6 +132,18 @@ pub struct OutpostCommandQueries<'w, 's> {
         ),
     >,
     pub(super) bots: Query<'w, 's, (Entity, &'static MiningBot)>,
+    pub(super) strongholds: Query<
+        'w,
+        's,
+        (&'static Position2D, &'static Health),
+        (
+            With<StrongholdCore>,
+            Without<MiningHub>,
+            Without<DefenseTurret>,
+            Without<OutpostFactory>,
+            Without<FleetUnit>,
+        ),
+    >,
 }
 
 /// Processes outpost construction, selling, upgrades, factory pause/routing, reserve deploy/recall,
@@ -424,6 +437,11 @@ fn handle_place_structures(
     q: &mut OutpostCommandQueries,
 ) {
     let asteroids = sector_asteroid_nodes(sector);
+    let active_stronghold_pos = q
+        .strongholds
+        .iter()
+        .find(|(_, hp)| !is_destroyed(hp.current))
+        .map(|(p, _)| from_bevy_vec2(p.0));
     let mut existing_hub_records: Vec<(u64, Position)> = q
         .hubs
         .iter()
@@ -457,13 +475,14 @@ fn handle_place_structures(
         }
         let candidate = from_bevy_vec2(msg.position);
         let hub_positions: Vec<Position> = existing_hub_records.iter().map(|(_, p)| *p).collect();
-        if can_place_outpost_structure(
+        if can_place_outpost_structure_with_stronghold(
             sector,
             msg.kind,
             candidate,
             &hub_positions,
             &existing_other,
             &asteroids,
+            active_stronghold_pos,
         )
         .is_err()
         {

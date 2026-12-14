@@ -11,8 +11,7 @@ use domain::empire::{
 };
 use domain::fleet::FleetUnitKind;
 use domain::industry::{
-    StructureKind, calculate_raid_plan, mining_hub_tier_stats, sector_is_contested_for_raids,
-    sector_raid_threat_rate,
+    StructureKind, calculate_raid_plan, mining_hub_tier_stats, sector_raid_threat_rate,
 };
 use domain::movement::clamp_to_world_bounds;
 use domain::sector::{SectorId, sector_definition};
@@ -22,8 +21,8 @@ use crate::messages::{
     EmpireAlertMessage, OutpostRaidStartedMessage, OutpostStructureDestroyedMessage,
 };
 use crate::resources::{
-    ActiveOffscreenRaid, ActiveSector, DefenseWaveState, NextAlienId, SectorRaidState,
-    SectorRegistry, SimClockTimers, SimRng, WorldConfig,
+    ActiveOffscreenRaid, ActiveSector, ConquestState, DefenseWaveState, NextAlienId,
+    SectorRaidState, SectorRegistry, SimClockTimers, SimRng, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -35,6 +34,7 @@ const OFFSCREEN_RAID_STEP_SECS: f32 = 2.0;
 #[derive(SystemParam)]
 pub struct RaidSystemResources<'w> {
     active_sector: Res<'w, ActiveSector>,
+    conquest_state: Res<'w, ConquestState>,
     defense_state: Res<'w, DefenseWaveState>,
     config: Res<'w, WorldConfig>,
     rng: ResMut<'w, SimRng>,
@@ -100,7 +100,7 @@ pub fn sector_base_raid_system(
 
     let raid_already_active =
         res.raid_state.active_raid_sector == Some(sector) || live_raider_count > 0;
-    if sector_is_contested_for_raids(sector) && !raid_already_active {
+    if res.conquest_state.can_experience_raids(sector) && !raid_already_active {
         tick_onscreen_raid(
             &mut commands,
             dt,
@@ -226,7 +226,7 @@ fn tick_offscreen_raid_threat(
         .iter()
         .filter(|&(&sec, _)| {
             sec != active_sector
-                && sector_is_contested_for_raids(sec)
+                && res.conquest_state.can_experience_raids(sec)
                 && !res
                     .raid_state
                     .offscreen_raids
@@ -317,7 +317,7 @@ fn step_active_offscreen_raids(
     let mut surviving_raids: Vec<ActiveOffscreenRaid> =
         Vec::with_capacity(res.raid_state.offscreen_raids.len());
     for mut raid in res.raid_state.offscreen_raids.drain(..) {
-        if raid.sector == active_sector {
+        if raid.sector == active_sector || !res.conquest_state.can_experience_raids(raid.sector) {
             continue;
         }
         let Some(sector_data) = res.registry.sectors.get_mut(&raid.sector) else {

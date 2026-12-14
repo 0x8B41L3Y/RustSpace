@@ -6,7 +6,11 @@ use bevy::prelude::*;
 use bevy::text::FontSize;
 use domain::boss::{BOSS_PYLON_COUNT, BossPhase, boss_profile};
 use domain::combat::is_destroyed;
-use sim::{Boss, BossShieldPylon, Health, Shield};
+use domain::stronghold::stronghold_profile;
+use sim::{
+    Boss, BossShieldPylon, Health, Player, Position2D, Shield, StrongholdCore,
+    StrongholdShieldPylon,
+};
 
 use super::super::theme::{PANEL_BG, panel_shadow};
 use super::{DefenseWaveBanner, RaidAlertBanner, set_text_if_changed};
@@ -205,6 +209,9 @@ pub(in super::super) fn update_boss_hud_bar_system(
     mut cache: Local<BossHudCache>,
     boss_q: Query<(Entity, &Boss, &Health, &Shield)>,
     pylon_q: Query<(&BossShieldPylon, &Health)>,
+    player_q: Query<&Position2D, With<Player>>,
+    sh_core_q: Query<(&StrongholdCore, &Position2D, &Health, &Shield)>,
+    sh_pylon_q: Query<(&StrongholdShieldPylon, &Health)>,
     banner_q: Query<
         &Node,
         (
@@ -241,12 +248,89 @@ pub(in super::super) fn update_boss_hud_bar_system(
         .iter()
         .find(|(_, _, hp, _)| !is_destroyed(hp.current));
 
-    let Some((boss_entity, boss, hp, sh)) = live_boss else {
-        if cache.visible {
-            root_node.display = Display::None;
-            cache.visible = false;
-        }
-        return;
+    let (
+        display_name,
+        name_color,
+        hp_cur,
+        hp_max,
+        sh_cur,
+        sh_max,
+        invulnerable,
+        overdrive,
+        phase_key,
+        live_pylons,
+        total_pylons,
+    ) = if let Some((boss_entity, boss, hp, sh)) = live_boss {
+        let prof = boss_profile(boss.profile);
+        let live_pylons = pylon_q
+            .iter()
+            .filter(|(p, php)| p.boss_entity == boss_entity && !is_destroyed(php.current))
+            .count();
+        let phase_key = match (boss.phase, boss.is_invulnerable()) {
+            (BossPhase::Phase1Pressure, _) => 1,
+            (BossPhase::Phase2ShieldLockdown, true) => 2,
+            (BossPhase::Phase2ShieldLockdown, false) => 3,
+            (BossPhase::Phase3Overdrive, _) => 4,
+        };
+        (
+            prof.name,
+            Color::srgb(
+                (prof.primary_color_rgb[0] * 0.45).clamp(0.4, 1.0),
+                (prof.primary_color_rgb[1] * 0.45).clamp(0.4, 1.0),
+                (prof.primary_color_rgb[2] * 0.45).clamp(0.4, 1.0),
+            ),
+            hp.current,
+            hp.max,
+            sh.current,
+            sh.max,
+            boss.is_invulnerable(),
+            boss.phase == BossPhase::Phase3Overdrive,
+            phase_key,
+            live_pylons,
+            BOSS_PYLON_COUNT,
+        )
+    } else {
+        let p_pos = player_q.single().ok().map(|p| p.0);
+        let live_sh = sh_core_q.iter().find(|(core, pos, hp, sh)| {
+            !is_destroyed(hp.current)
+                && (core.aggro_triggered
+                    || !core.barrier_active
+                    || hp.current < hp.max
+                    || sh.current < sh.max
+                    || p_pos.is_some_and(|p| p.distance(pos.0) <= 1_650.0))
+        });
+        let Some((core, _, hp, sh)) = live_sh else {
+            if cache.visible {
+                root_node.display = Display::None;
+                cache.visible = false;
+            }
+            return;
+        };
+        let Some(prof) = stronghold_profile(core.sector) else {
+            return;
+        };
+        let live_pylons = sh_pylon_q
+            .iter()
+            .filter(|(p, php)| p.sector == core.sector && !is_destroyed(php.current))
+            .count();
+        let phase_key = if core.barrier_active { 10 } else { 11 };
+        (
+            prof.name,
+            Color::srgb(
+                (prof.primary_color_rgb[0] * 0.45).clamp(0.4, 1.0),
+                (prof.primary_color_rgb[1] * 0.45).clamp(0.4, 1.0),
+                (prof.primary_color_rgb[2] * 0.45).clamp(0.4, 1.0),
+            ),
+            hp.current,
+            hp.max,
+            sh.current,
+            sh.max,
+            core.is_invulnerable(),
+            false,
+            phase_key,
+            live_pylons,
+            core.initial_pylons as usize,
+        )
     };
 
     let any_top_banner = banner_q.iter().any(|n| n.display != Display::None);
@@ -261,39 +345,26 @@ pub(in super::super) fn update_boss_hud_bar_system(
         cache.top_px = target_top_px;
     }
 
-    let prof = boss_profile(boss.profile);
-    let live_pylons = pylon_q
-        .iter()
-        .filter(|(p, php)| p.boss_entity == boss_entity && !is_destroyed(php.current))
-        .count();
-
-    let hp_ratio = if hp.max > 0.0 {
-        (hp.current / hp.max).clamp(0.0, 1.0)
+    let hp_ratio = if hp_max > 0.0 {
+        (hp_cur / hp_max).clamp(0.0, 1.0)
     } else {
         0.0
     };
-    let sh_ratio = if sh.max > 0.0 {
-        (sh.current / sh.max).clamp(0.0, 1.0)
+    let sh_ratio = if sh_max > 0.0 {
+        (sh_cur / sh_max).clamp(0.0, 1.0)
     } else {
         0.0
     };
     let hp_pct = (hp_ratio * 100.0).round() as u32;
     let sh_pct = (sh_ratio * 100.0).round() as u32;
-    let hp_int = hp.current.round().max(0.0) as u32;
-    let hp_max_int = hp.max.round().max(0.0) as u32;
-    let sh_int = sh.current.round().max(0.0) as u32;
-    let sh_max_int = sh.max.round().max(0.0) as u32;
-
-    let phase_key = match (boss.phase, boss.is_invulnerable()) {
-        (BossPhase::Phase1Pressure, _) => 1,
-        (BossPhase::Phase2ShieldLockdown, true) => 2,
-        (BossPhase::Phase2ShieldLockdown, false) => 3,
-        (BossPhase::Phase3Overdrive, _) => 4,
-    };
+    let hp_int = hp_cur.round().max(0.0) as u32;
+    let hp_max_int = hp_max.round().max(0.0) as u32;
+    let sh_int = sh_cur.round().max(0.0) as u32;
+    let sh_max_int = sh_max.round().max(0.0) as u32;
 
     if let Ok((mut fill_node, mut fill_color)) = fills_q.p0().single_mut() {
         fill_node.width = Val::Percent(sh_ratio * 100.0);
-        if boss.is_invulnerable() {
+        if invulnerable {
             let pulse = 0.5 + 0.5 * (time.elapsed_secs() * 7.0).sin();
             fill_color.0 = Color::srgb(0.85 + 0.15 * pulse, 0.72 + 0.18 * pulse, 0.25);
         } else {
@@ -303,37 +374,41 @@ pub(in super::super) fn update_boss_hud_bar_system(
 
     if let Ok((mut fill_node, mut fill_color)) = fills_q.p1().single_mut() {
         fill_node.width = Val::Percent(hp_ratio * 100.0);
-        fill_color.0 = if boss.is_invulnerable() {
+        fill_color.0 = if invulnerable {
             Color::srgb(0.65, 0.58, 0.28)
-        } else if boss.phase == BossPhase::Phase3Overdrive {
+        } else if overdrive {
             Color::srgb(1.0, 0.22, 0.42)
         } else {
             Color::srgb(0.92, 0.22, 0.26)
         };
     }
 
-    if cache.boss_name != prof.name
+    if cache.boss_name != display_name
         || cache.phase_key != phase_key
         || cache.live_pylons != live_pylons
     {
         if let Ok((mut name_t, mut name_c)) = texts_q.p0().single_mut() {
-            set_text_if_changed(&mut name_t, prof.name);
-            name_c.0 = Color::srgb(
-                (prof.primary_color_rgb[0] * 0.45).clamp(0.4, 1.0),
-                (prof.primary_color_rgb[1] * 0.45).clamp(0.4, 1.0),
-                (prof.primary_color_rgb[2] * 0.45).clamp(0.4, 1.0),
-            );
+            set_text_if_changed(&mut name_t, display_name);
+            name_c.0 = name_color;
         }
         if let Ok((mut phase_t, mut phase_c)) = texts_q.p1().single_mut() {
             let (label, color) = match phase_key {
                 1 => ("PHASE 1".to_string(), Color::srgb(1.0, 0.68, 0.35)),
                 2 => (
-                    format!("PHASE 2 • DESTROY SHIELD PYLONS ({live_pylons}/{BOSS_PYLON_COUNT})"),
+                    format!("PHASE 2 • DESTROY SHIELD PYLONS ({live_pylons}/{total_pylons})"),
                     Color::srgb(1.0, 0.90, 0.32),
                 ),
                 3 => (
                     "PHASE 2 • BARRIER SHATTERED".to_string(),
                     Color::srgb(0.45, 0.96, 1.0),
+                ),
+                10 => (
+                    format!("STRONGHOLD • DESTROY SHIELD PYLONS ({live_pylons}/{total_pylons})"),
+                    Color::srgb(1.0, 0.90, 0.32),
+                ),
+                11 => (
+                    "STRONGHOLD • CORE VULNERABLE".to_string(),
+                    Color::srgb(1.0, 0.50, 0.35),
                 ),
                 _ => (
                     "PHASE 3 • OVERDRIVE".to_string(),
@@ -343,14 +418,14 @@ pub(in super::super) fn update_boss_hud_bar_system(
             set_text_if_changed(&mut phase_t, &label);
             phase_c.0 = color;
         }
-        cache.boss_name = prof.name;
+        cache.boss_name = display_name;
         cache.phase_key = phase_key;
         cache.live_pylons = live_pylons;
     }
 
     if cache.sh_int != sh_int || cache.sh_max_int != sh_max_int || cache.sh_pct != sh_pct {
         if let Ok(mut t) = texts_q.p2().single_mut() {
-            let label = if boss.is_invulnerable() {
+            let label = if invulnerable {
                 format!("SHIELD LOCKED • {sh_int} / {sh_max_int}")
             } else {
                 format!("SHD {sh_int} / {sh_max_int}")

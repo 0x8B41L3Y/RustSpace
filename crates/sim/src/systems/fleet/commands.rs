@@ -23,8 +23,8 @@ use crate::messages::{
     RecallGarrisonToWingMessage, RecruitFleetUnitMessage, SetFleetStanceMessage,
 };
 use crate::resources::{
-    ActiveSector, EmpireReserveState, FleetCommandState, FleetTransitRegistry, PlayerLoadout,
-    PlayerProgression, SectorRegistry, WorldConfig,
+    ActiveSector, ConquestState, EmpireReserveState, FleetCommandState, FleetTransitRegistry,
+    PlayerLoadout, PlayerProgression, SectorRegistry, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -48,6 +48,7 @@ pub struct FleetCommandMessages<'w, 's> {
 #[derive(SystemParam)]
 pub struct FleetCommandResources<'w> {
     active_sector: Res<'w, ActiveSector>,
+    conquest_state: Res<'w, ConquestState>,
     config: Res<'w, WorldConfig>,
     loadout: Res<'w, PlayerLoadout>,
     reserve_state: Res<'w, EmpireReserveState>,
@@ -130,6 +131,7 @@ pub fn process_fleet_commands_system(
         &res.sector_registry,
         &res.transit_registry,
         &res.reserve_state,
+        res.conquest_state.liberated_count(),
     );
 
     for msg in msgs.recruit.read() {

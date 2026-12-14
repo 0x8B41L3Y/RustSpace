@@ -5,8 +5,9 @@ use domain::fleet::draft_sweep_composition_from_reserve;
 use domain::sector::sector_definition;
 use sim::{
     AssignUnitsToSweepMessage, CancelSectorSweepMessage, DeployFromReserveMessage,
-    DispatchCrossSectorTransitMessage, LaunchSectorSweepMessage, RecallToReserveMessage,
-    RepairOutpostAllMessage, SetGlobalShipyardPauseMessage, ToggleSectorAutoReinforceMessage,
+    DispatchCrossSectorTransitMessage, LaunchReplaySiegeMessage, LaunchSectorSweepMessage,
+    RecallToReserveMessage, RepairOutpostAllMessage, SetGlobalShipyardPauseMessage,
+    ToggleSectorAutoReinforceMessage,
 };
 
 use crate::audio::UiSoundEvent;
@@ -292,6 +293,18 @@ pub(super) fn handle_empire_and_sweep(
                 );
                 (FLASH_CYAN, Some(UiSoundEvent::Success))
             }
+        }
+        UiAction::LaunchReplaySiege(sector) => {
+            msgs.launch_replay_siege
+                .write(LaunchReplaySiegeMessage { sector: *sector });
+            res.ui_state.modal_dirty = true;
+            let sec_name = sector_definition(*sector).name;
+            toast(
+                &mut msgs.toasts,
+                ToastKind::Warning,
+                format!("Counter-Offensive Siege Triggered in {sec_name}!"),
+            );
+            (FLASH_AMBER, Some(UiSoundEvent::Success))
         }
         _ => return None,
     };

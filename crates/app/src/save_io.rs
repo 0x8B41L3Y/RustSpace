@@ -11,7 +11,7 @@ use domain::combat::is_destroyed;
 use domain::fleet::FleetAssignment;
 use domain::save::{SaveData, SavedFleetUnit, decode_and_validate_save, encode_save};
 use sim::{
-    ActiveSector, AmmoStock, DefenseTurret, DefenseWaveState, EmpireReserveState,
+    ActiveSector, AmmoStock, ConquestState, DefenseTurret, DefenseWaveState, EmpireReserveState,
     FleetCommandState, FleetTransitRegistry, FleetUnit, Health, LoadSaveDataMessage, MiningHub,
     OutpostFactory, Player, PlayerInput, PlayerLoadout, PlayerProgression, Position2D,
     ResetProgressMessage, SaveSnapshotInput, SectorChangedMessage, SectorRaidState, SectorRegistry,
@@ -270,6 +270,7 @@ struct SaveSnapshotQueries<'w, 's> {
     loadout: Res<'w, PlayerLoadout>,
     ammo: Res<'w, AmmoStock>,
     defense_state: Res<'w, DefenseWaveState>,
+    conquest_state: Res<'w, ConquestState>,
     sector_registry: Res<'w, SectorRegistry>,
     clock_timers: Res<'w, SimClockTimers>,
     raid_state: Res<'w, SectorRaidState>,
@@ -338,6 +339,7 @@ impl SaveSnapshotQueries<'_, '_> {
             default_stance: self.fleet_state.default_stance,
             selected_ammo: self.player_input.selected_ammo,
             offscreen_raids,
+            liberated_sectors: self.conquest_state.liberated_sectors.clone(),
         }))
     }
 }

@@ -245,6 +245,7 @@ pub(super) enum UiAction {
         sector: SectorId,
         recall_to_reserve: bool,
     },
+    LaunchReplaySiege(SectorId),
     AssignSelectedToSweep,
     RepairSelectedFactory,
     SellSelectedFactory,
