@@ -31,9 +31,9 @@ pub use fleet::{
     process_sector_sweep_commands_system, sector_sweep_reinforce_system,
 };
 pub use industry::{
-    background_sector_production_system, collect_sector_outposts_for_save,
-    mining_bot_destruction_system, mining_hub_and_bots_system, outpost_destruction_system,
-    outpost_factory_production_system, process_outpost_commands_system,
+    background_sector_production_system, collect_offscreen_raids_for_save,
+    collect_sector_outposts_for_save, mining_bot_destruction_system, mining_hub_and_bots_system,
+    outpost_destruction_system, outpost_factory_production_system, process_outpost_commands_system,
     refresh_empire_overview_system, sector_base_raid_system, tick_sector_registry_clock_system,
 };
 pub use npc_roles::{

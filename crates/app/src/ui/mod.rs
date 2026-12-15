@@ -17,6 +17,7 @@ mod victory_modal;
 mod widgets;
 
 pub(crate) use alerts::HudAlertFeed;
+pub(crate) use hud::HudAnimationState;
 pub(crate) use minimap::MinimapPanState;
 
 use bevy::picking::hover::Hovered;
@@ -25,13 +26,19 @@ use bevy::ui::Pressed;
 use bevy::ui_widgets::Button as UiButton;
 use domain::combat::is_destroyed;
 use domain::defense::TurretKind;
-use domain::fleet::{FleetAssignment, FleetUnitKind, fleet_unit_stats};
-use domain::industry::{ForgeRecipe, ShipyardRecipe, StructureKind};
+use domain::equipment::can_switch_shield_modulator;
+use domain::fleet::{
+    FleetAssignment, FleetUnitKind, calculate_global_supply_cap, fleet_unit_stats,
+};
+use domain::industry::{ForgeRecipe, ShipyardRecipe, StructureKind, sector_supports_outposts};
 use domain::models::{AmmoPackKind, LaserAmmoType, ShieldModulatorId, WeaponEmitterId};
 use domain::progression::{ShipHullId, ShipUpgradeKind};
 use domain::sector::SectorId;
 use domain::settings::{BloomPreset, FpsLimit, MinimapSize};
-use sim::{DevCommandMessage, FleetStance, FleetUnit, Health};
+use sim::{
+    ConquestState, DevCommandMessage, EmpireReserveState, FleetStance, FleetTransitRegistry,
+    FleetUnit, Health, LastHitTime, Position2D, SectorRegistry, WorldConfig, from_bevy_vec2,
+};
 
 use crate::AppSet;
 use crate::audio::AudioCategory;
@@ -109,6 +116,65 @@ pub(super) fn fleet_roster_used_cmd(roster: &[FleetRosterEntry]) -> u32 {
         .iter()
         .map(|u| fleet_unit_stats(u.kind).command_cost)
         .sum()
+}
+
+/// Shared helper: returns `true` if the player is currently allowed to swap combat-locked loadout
+/// items (inside Base Safe Zone or out of combat for `SHIELD_MODULATOR_COMBAT_LOCK_SECS`).
+#[must_use]
+pub(super) fn player_can_swap_loadout(
+    player: Option<(&Position2D, &LastHitTime)>,
+    config: &WorldConfig,
+    sim_time: &Time<Fixed>,
+) -> bool {
+    player.is_some_and(|(pos, last_hit)| {
+        let in_safe_zone = config.is_in_safe_zone(from_bevy_vec2(pos.0));
+        let secs_since_damage = (sim_time.elapsed_secs_f64() - last_hit.0) as f32;
+        can_switch_shield_modulator(in_safe_zone, secs_since_damage)
+    })
+}
+
+/// Shared helper: computes live `(total_supply, global_supply_cap)` directly from live ECS counts,
+/// off-screen sector snapshots, transit squads, and reserves, without relying on
+/// `EmpireOverviewCache` (which freezes while `SimPaused` is true during open modals).
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compute_live_empire_supply(
+    active_sector: SectorId,
+    live_fleet_count: usize,
+    live_hub_count: usize,
+    sector_registry: &SectorRegistry,
+    transit_registry: &FleetTransitRegistry,
+    reserve_state: &EmpireReserveState,
+    conquest_state: &ConquestState,
+) -> (usize, usize) {
+    let mut offscreen_ships = 0usize;
+    let mut offscreen_hubs = 0usize;
+    for (&sector_id, state) in &sector_registry.sectors {
+        if sector_id == active_sector {
+            continue;
+        }
+        offscreen_ships = offscreen_ships
+            .saturating_add(state.garrison_units.len())
+            .saturating_add(state.sweep_units.len());
+        if sector_supports_outposts(sector_id) {
+            offscreen_hubs = offscreen_hubs.saturating_add(
+                state
+                    .structures
+                    .iter()
+                    .filter(|s| s.kind == StructureKind::MiningHub)
+                    .count(),
+            );
+        }
+    }
+    let in_transit: usize = transit_registry.squads.iter().map(|s| s.units.len()).sum();
+    let total_supply = live_fleet_count
+        .saturating_add(offscreen_ships)
+        .saturating_add(in_transit)
+        .saturating_add(reserve_state.pool.total());
+    let total_hubs = live_hub_count.saturating_add(offscreen_hubs);
+    let global_supply_cap =
+        calculate_global_supply_cap(total_hubs, conquest_state.liberated_count());
+    (total_supply, global_supply_cap)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -290,12 +356,19 @@ pub(super) enum UiAction {
 #[derive(Component)]
 pub(super) struct ModalRoot;
 
-/// Returns `true` when any modal is open or the pointer is hovering/pressing a UI button.
+/// Marker on non-button opaque HUD panels (inspectors, telemetry, stance strip, minimap frame, etc.)
+/// so hovering or clicking inside their padding blocks world weapon fire and RTS selection.
+#[derive(Component)]
+pub struct BlocksWorldInput;
+
+/// Shared query type used by [`ui_blocks_world_input`] across `input.rs` and UI systems.
+#[allow(clippy::type_complexity)]
+pub type UiBlockQuery<'w, 's> =
+    Query<'w, 's, (&'static Hovered, Has<Pressed>), Or<(With<UiButton>, With<BlocksWorldInput>)>>;
+
+/// Returns `true` when any modal is open or the pointer is hovering/pressing a UI button or opaque HUD panel.
 #[must_use]
-pub fn ui_blocks_world_input(
-    ui_state: &UiState,
-    hovered_q: &Query<(&Hovered, Has<Pressed>), With<UiButton>>,
-) -> bool {
+pub fn ui_blocks_world_input(ui_state: &UiState, hovered_q: &UiBlockQuery) -> bool {
     if ui_state.active_modal != ActiveModal::None {
         return true;
     }

@@ -5,7 +5,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::fleet::{
-    BASE_EMPIRE_SUPPLY_CAP, EmpireReservePool, SectorSweepOrder, calculate_global_supply_cap,
+    BASE_EMPIRE_SUPPLY_CAP, EmpireReservePool, FleetUnitKind, SectorSweepOrder,
+    calculate_global_supply_cap,
 };
 use crate::industry::{
     ALL_FORGE_RECIPES, AsteroidGrade, FactoryKind, ForgeRecipe, MINING_HUB_TURRET_PERIMETER_RADIUS,
@@ -197,6 +198,35 @@ pub struct OffscreenRaidStep {
     pub garrison_attrition_damage: f32,
 }
 
+/// Counts `(vanguards, aegis_drones, frigates)` defending the outpost anchored at `target_hub_id`,
+/// including units assigned to `target_hub_id`, unbound sector garrisons (`hub_id == 0`), and
+/// sector sweepers. Shared between off-screen raid resolution and Empire Overview snapshots.
+#[must_use]
+pub fn count_outpost_defenders(
+    target_hub_id: u64,
+    garrison_units: impl IntoIterator<Item = (u64, FleetUnitKind)>,
+    sweep_units: impl IntoIterator<Item = FleetUnitKind>,
+) -> (u32, u32, u32) {
+    let (mut vanguards, mut aegis, mut frigates) = (0u32, 0u32, 0u32);
+    for (hub_id, kind) in garrison_units {
+        if hub_id == target_hub_id || hub_id == 0 {
+            match kind {
+                FleetUnitKind::VanguardInterceptor => vanguards = vanguards.saturating_add(1),
+                FleetUnitKind::AegisSupportDrone => aegis = aegis.saturating_add(1),
+                FleetUnitKind::SiegeFrigate => frigates = frigates.saturating_add(1),
+            }
+        }
+    }
+    for kind in sweep_units {
+        match kind {
+            FleetUnitKind::VanguardInterceptor => vanguards = vanguards.saturating_add(1),
+            FleetUnitKind::AegisSupportDrone => aegis = aegis.saturating_add(1),
+            FleetUnitKind::SiegeFrigate => frigates = frigates.saturating_add(1),
+        }
+    }
+    (vanguards, aegis, frigates)
+}
+
 /// Computes aggregate combat defense power for an outpost's stationed garrison and perimeter turrets,
 /// applying Galaxy Gate Mastery's `+15%` turret and fleet damage multipliers when unlocked.
 #[must_use]
@@ -234,20 +264,28 @@ pub fn calculate_raider_squad_power(enemies: &[AlienType]) -> f32 {
         .sum()
 }
 
-/// Evaluates an outpost's strategic [`DefenseRating`] based on sector danger, local defense power,
-/// hull integrity, and active attack state.
+/// Evaluates an outpost's strategic [`DefenseRating`] based on sector danger, liberation raid
+/// suppression, local defense power, hull integrity, and active attack state.
 #[must_use]
 pub fn calculate_outpost_defense_rating(
     sector: SectorId,
     defender_power: f32,
     hub_hp_ratio: f32,
     under_attack: bool,
+    is_liberated: bool,
 ) -> DefenseRating {
     if under_attack {
         return DefenseRating::UnderAttack;
     }
     if hub_hp_ratio < 0.45 {
         return DefenseRating::Vulnerable;
+    }
+    if is_liberated {
+        return if defender_power >= 30.0 {
+            DefenseRating::Fortified
+        } else {
+            DefenseRating::Moderate
+        };
     }
 
     match sector {
@@ -415,40 +453,49 @@ mod tests {
     #[test]
     fn defense_ratings_grade_safe_and_contested_sectors() {
         assert_eq!(
-            calculate_outpost_defense_rating(SectorId::FrontierBay, 0.0, 1.0, false),
+            calculate_outpost_defense_rating(SectorId::FrontierBay, 0.0, 1.0, false, false),
             DefenseRating::Moderate
         );
         assert_eq!(
-            calculate_outpost_defense_rating(SectorId::FrontierBay, 40.0, 1.0, false),
+            calculate_outpost_defense_rating(SectorId::FrontierBay, 40.0, 1.0, false, false),
             DefenseRating::Fortified
         );
         assert_eq!(
-            calculate_outpost_defense_rating(SectorId::AmberBelt, 10.0, 1.0, false),
+            calculate_outpost_defense_rating(SectorId::AmberBelt, 10.0, 1.0, false, false),
             DefenseRating::Vulnerable
         );
         assert_eq!(
-            calculate_outpost_defense_rating(SectorId::AmberBelt, 70.0, 1.0, false),
+            calculate_outpost_defense_rating(SectorId::AmberBelt, 70.0, 1.0, false, false),
             DefenseRating::Moderate
         );
         assert_eq!(
-            calculate_outpost_defense_rating(SectorId::AmberBelt, 140.0, 1.0, false),
+            calculate_outpost_defense_rating(SectorId::AmberBelt, 140.0, 1.0, false, false),
             DefenseRating::Fortified
         );
         assert_eq!(
-            calculate_outpost_defense_rating(SectorId::CrimsonRift, 140.0, 1.0, false),
+            calculate_outpost_defense_rating(SectorId::CrimsonRift, 140.0, 1.0, false, false),
             DefenseRating::Moderate
         );
         assert_eq!(
-            calculate_outpost_defense_rating(SectorId::CrimsonRift, 200.0, 1.0, false),
+            calculate_outpost_defense_rating(SectorId::CrimsonRift, 200.0, 1.0, false, false),
             DefenseRating::Fortified
         );
         assert_eq!(
-            calculate_outpost_defense_rating(SectorId::AmberBelt, 200.0, 1.0, true),
+            calculate_outpost_defense_rating(SectorId::AmberBelt, 200.0, 1.0, true, false),
             DefenseRating::UnderAttack
         );
         assert_eq!(
-            calculate_outpost_defense_rating(SectorId::FrontierBay, 100.0, 0.30, false),
+            calculate_outpost_defense_rating(SectorId::FrontierBay, 100.0, 0.30, false, false),
             DefenseRating::Vulnerable
+        );
+        // Liberated sectors suppress raids and use safe-sector thresholds
+        assert_eq!(
+            calculate_outpost_defense_rating(SectorId::AmberBelt, 0.0, 1.0, false, true),
+            DefenseRating::Moderate
+        );
+        assert_eq!(
+            calculate_outpost_defense_rating(SectorId::CrimsonRift, 36.0, 1.0, false, true),
+            DefenseRating::Fortified
         );
     }
 
@@ -639,5 +686,19 @@ mod tests {
             hub_pos,
             2,
         ));
+
+        let counts = count_outpost_defenders(
+            10,
+            [
+                (10, FleetUnitKind::VanguardInterceptor),
+                (0, FleetUnitKind::AegisSupportDrone),
+                (99, FleetUnitKind::SiegeFrigate),
+            ],
+            [
+                FleetUnitKind::SiegeFrigate,
+                FleetUnitKind::VanguardInterceptor,
+            ],
+        );
+        assert_eq!(counts, (2, 1, 1));
     }
 }

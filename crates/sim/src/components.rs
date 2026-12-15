@@ -446,7 +446,6 @@ pub struct MiningHub {
     pub structure_id: u64,
     pub tier: u8,
     pub tether_radius: f32,
-    pub harvest_progress: f32,
     pub bot_rebuild_timer: f32,
 }
 

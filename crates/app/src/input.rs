@@ -3,10 +3,7 @@
 use std::collections::HashSet;
 
 use bevy::ecs::system::SystemParam;
-use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
-use bevy::ui::Pressed;
-use bevy::ui_widgets::Button as UiButton;
 use bevy::window::PrimaryWindow;
 use domain::combat::is_destroyed;
 use domain::config::weapon_emitter_def;
@@ -28,7 +25,7 @@ use sim::{
 use crate::audio::UiSoundEvent;
 use crate::camera::LiveCameraState;
 use crate::ui::toast::{ToastKind, UiToastMessage};
-use crate::ui::{ActiveModal, MinimapPanState, UiState, ui_blocks_world_input};
+use crate::ui::{ActiveModal, MinimapPanState, UiBlockQuery, UiState, ui_blocks_world_input};
 use crate::vfx::ExpandingRingVfx;
 
 const DRAG_SELECT_THRESHOLD_PX: f32 = 8.0;
@@ -145,14 +142,18 @@ pub enum ControlMode {
 }
 
 /// Toggles between `Pilot` and `TacticalCommand`, snapping tactical focus onto the flagship
-/// when entering Tactical mode, playing a crisp UI click, and showing a toast.
+/// when entering Tactical mode, cancelling any active minimap drag, auto-opening the Outpost
+/// Build Bar once on entering Tactical, playing a crisp UI click, and showing a toast.
 pub fn toggle_control_mode(
     mode: &mut ControlMode,
     live_cam: &mut LiveCameraState,
+    minimap_pan: &mut MinimapPanState,
+    ui_state: &mut UiState,
     player_pos: Option<Vec2>,
     sound_msgs: &mut MessageWriter<UiSoundEvent>,
     toast_msgs: &mut MessageWriter<UiToastMessage>,
 ) {
+    minimap_pan.cancel();
     match *mode {
         ControlMode::Pilot => {
             *mode = ControlMode::TacticalCommand;
@@ -160,6 +161,7 @@ pub fn toggle_control_mode(
                 live_cam.tactical_focus = pos;
             }
             live_cam.is_panning = false;
+            ui_state.show_outpost_bar = true;
             toast_msgs.write(UiToastMessage {
                 kind: ToastKind::Info,
                 text: "Tactical Command View".to_string(),
@@ -178,11 +180,13 @@ pub fn toggle_control_mode(
 }
 
 /// Handles `Tab` keybind to toggle between `Pilot` and `TacticalCommand` when no modal is open.
+#[allow(clippy::too_many_arguments)]
 pub fn toggle_control_mode_system(
     keys: Res<ButtonInput<KeyCode>>,
-    ui_state: Res<UiState>,
+    mut ui_state: ResMut<UiState>,
     mut mode: ResMut<ControlMode>,
     mut live_cam: ResMut<LiveCameraState>,
+    mut minimap_pan: ResMut<MinimapPanState>,
     player_q: Query<&Position2D, With<Player>>,
     mut sound_msgs: MessageWriter<UiSoundEvent>,
     mut toast_msgs: MessageWriter<UiToastMessage>,
@@ -196,6 +200,8 @@ pub fn toggle_control_mode_system(
         toggle_control_mode(
             &mut mode,
             &mut live_cam,
+            &mut minimap_pan,
+            &mut ui_state,
             player_pos,
             &mut sound_msgs,
             &mut toast_msgs,
@@ -212,7 +218,7 @@ pub fn bridge_os_input(
     ui_state: Res<UiState>,
     minimap_pan: Res<MinimapPanState>,
     loadout: Res<PlayerLoadout>,
-    ui_hovered: Query<(&Hovered, Has<Pressed>), With<UiButton>>,
+    ui_hovered: UiBlockQuery,
     window_q: Query<&Window, With<PrimaryWindow>>,
     camera_q: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
     mut player_input: ResMut<PlayerInput>,
@@ -229,8 +235,8 @@ pub fn bridge_os_input(
         player_input.aim_world_pos = world_pos;
     }
 
-    // Elemental Ammo selection: 1–5 (Pilot mode only; 1–4 are RTS control groups in Tactical mode)
-    if *control_mode == ControlMode::Pilot {
+    // Elemental Ammo selection: 1–5 (Pilot mode only, and never while any modal is open)
+    if *control_mode == ControlMode::Pilot && ui_state.active_modal == ActiveModal::None {
         if keys.just_pressed(KeyCode::Digit1) {
             player_input.selected_ammo = LaserAmmoType::Plasma;
         } else if keys.just_pressed(KeyCode::Digit2) {
@@ -258,7 +264,7 @@ pub fn bridge_os_input(
     }
 
     player_input.autopilot_suspended = false;
-    let blocked_by_ui = ui_blocks_world_input(&ui_state, &ui_hovered) || minimap_pan.active;
+    let blocked_by_ui = ui_blocks_world_input(&ui_state, &ui_hovered) || minimap_pan.blocks_world();
 
     // In-flight Weapon Emitter hot-swap: Q (Pilot mode only; Q in Tactical assigns Sector Sweep)
     if !blocked_by_ui && keys.just_pressed(KeyCode::KeyQ) {
@@ -414,7 +420,7 @@ type RtsHostileQuery<'w, 's> = Query<
 
 #[derive(SystemParam)]
 pub struct RtsWorldQueries<'w, 's> {
-    ui_hovered: Query<'w, 's, (&'static Hovered, Has<Pressed>), With<UiButton>>,
+    ui_hovered: UiBlockQuery<'w, 's>,
     fleet: Query<
         'w,
         's,
@@ -501,7 +507,8 @@ pub fn tactical_rts_input_system(
         selection.selected_factory_id = None;
     }
 
-    let blocked_by_ui = ui_blocks_world_input(&ui_state, &queries.ui_hovered) || minimap_pan.active;
+    let blocked_by_ui =
+        ui_blocks_world_input(&ui_state, &queries.ui_hovered) || minimap_pan.blocks_world();
     let world_pos = player_input.aim_world_pos;
 
     // Pilot Mode: 1-tap Fleet Stance Hotkeys (Z = Escort, X = Engage, V = Hold)

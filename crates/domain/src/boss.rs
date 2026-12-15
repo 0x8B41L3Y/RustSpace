@@ -219,19 +219,26 @@ pub fn evaluate_boss_phase_transition(
     }
 }
 
-/// Clamps Phase 1 post-hit HP at `70%` (`BOSS_PHASE2_HP_THRESHOLD * hp_max`) so massive
-/// single-tick burst damage triggers Phase 2 Shield Lockdown cleanly instead of skipping it.
+/// Clamps Boss post-hit HP at phase thresholds so massive single-tick burst damage cannot skip
+/// Phase 2 Shield Lockdown (`70%`) or Phase 3 Overdrive (`35%` once lockdown is completed).
 #[must_use]
-pub fn clamp_boss_phase1_hp(
+pub fn clamp_boss_phase_hp(
     hp_after_hit: f32,
     hp_max: f32,
     phase: BossPhase,
     lockdown_completed: bool,
 ) -> f32 {
-    if phase == BossPhase::Phase1Pressure && !lockdown_completed && hp_max > 0.0 {
-        hp_after_hit.max(hp_max * BOSS_PHASE2_HP_THRESHOLD)
-    } else {
-        hp_after_hit
+    if hp_max <= 0.0 {
+        return hp_after_hit;
+    }
+    match phase {
+        BossPhase::Phase1Pressure if !lockdown_completed => {
+            hp_after_hit.max(hp_max * BOSS_PHASE2_HP_THRESHOLD)
+        }
+        BossPhase::Phase2ShieldLockdown if lockdown_completed => {
+            hp_after_hit.max(hp_max * BOSS_PHASE3_HP_THRESHOLD)
+        }
+        _ => hp_after_hit,
     }
 }
 
@@ -326,8 +333,19 @@ mod tests {
     #[test]
     fn burst_damage_clamps_phase1_to_lockdown_and_never_skips_phase2() {
         let max_hp = 100_000.0;
-        let clamped = clamp_boss_phase1_hp(25_000.0, max_hp, BossPhase::Phase1Pressure, false);
+        let clamped = clamp_boss_phase_hp(25_000.0, max_hp, BossPhase::Phase1Pressure, false);
         assert!(approximately(clamped, 70_000.0, 1e-3));
+
+        // After lockdown breaks, a massive hit cannot skip past 35% HP straight to 0 HP
+        let clamped_p3 = clamp_boss_phase_hp(0.0, max_hp, BossPhase::Phase2ShieldLockdown, true);
+        assert!(approximately(clamped_p3, 35_000.0, 1e-3));
+
+        // Once in Phase 3 Overdrive, lethal damage drops cleanly to 0 HP
+        assert!(approximately(
+            clamp_boss_phase_hp(0.0, max_hp, BossPhase::Phase3Overdrive, true),
+            0.0,
+            1e-3
+        ));
 
         // Even if HP were already below 35%, Phase 1 must transition to Phase 2 first
         assert_eq!(

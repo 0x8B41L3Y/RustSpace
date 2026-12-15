@@ -23,6 +23,7 @@ use super::widgets::{
 };
 use super::{FleetRosterEntry, ShopTab, UiAction, fleet_roster_used_cmd, format_item_stat_line};
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_shop_modal(
     commands: &mut Commands,
     active_tab: ShopTab,
@@ -30,6 +31,7 @@ pub(super) fn spawn_shop_modal(
     loadout: &PlayerLoadout,
     ammo: &AmmoStock,
     fleet_roster: &[FleetRosterEntry],
+    live_supply: (usize, usize),
     can_switch_modulator: bool,
 ) {
     let title = format!(
@@ -132,6 +134,8 @@ pub(super) fn spawn_shop_modal(
                         ShopTab::Fleet => {
                             let used_cmd = fleet_roster_used_cmd(fleet_roster);
                             let max_cmd = loadout.command_capacity();
+                            let (total_supply, global_supply_cap) = live_supply;
+                            let fits_supply = total_supply < global_supply_cap;
 
                             grid.spawn((
                                 Node {
@@ -147,7 +151,7 @@ pub(super) fn spawn_shop_modal(
                             .with_children(|hdr| {
                                 hdr.spawn((
                                     Text::new(format!(
-                                        "COMMAND CAPACITY: {used_cmd} / {max_cmd} CMD   |   Active Escort Units: {}   (Upgrade hull for higher capacity)",
+                                        "COMMAND CAPACITY: {used_cmd} / {max_cmd} CMD   |   EMPIRE SUPPLY: {total_supply} / {global_supply_cap}   |   Escort Units: {}",
                                         fleet_roster.len()
                                     )),
                                     TextFont {
@@ -163,9 +167,11 @@ pub(super) fn spawn_shop_modal(
                                 let fits_cmd = used_cmd.saturating_add(stats.command_cost) <= max_cmd;
                                 let affordable = progression.credits >= stats.credit_cost
                                     && progression.scrap >= stats.scrap_cost;
-                                let can_recruit = fits_cmd && affordable;
+                                let can_recruit = fits_supply && fits_cmd && affordable;
 
-                                let btn_label = if !fits_cmd {
+                                let btn_label = if !fits_supply {
+                                    format!("SUPPLY FULL ({total_supply}/{global_supply_cap})")
+                                } else if !fits_cmd {
                                     format!("CAP FULL ({} CMD)", stats.command_cost)
                                 } else {
                                     format!(

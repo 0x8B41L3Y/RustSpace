@@ -48,7 +48,6 @@ pub const PLAYER_ROTATION_THRESHOLD: f32 = 50.0;
 pub const PLAYER_BASE_REACTOR_POWER_MW: f32 = 100.0;
 
 pub const AUTO_REPAIR_DELAY_MS: f32 = 5_000.0;
-pub const AUTO_REPAIR_MIN_DELAY_MS: f32 = 1_500.0;
 pub const AUTO_REPAIR_HP_REGEN_RATE: f32 = 100.0;
 pub const AUTO_REPAIR_SHIELD_REGEN_RATE: f32 = 0.02;
 
@@ -106,11 +105,8 @@ pub const CHAIN_LIGHTNING_DAMAGE_FALLOFF: f32 = 0.5;
 // Equipment & Economy
 // ---------------------------------------------------------------------------
 
-pub const MAX_LASER_SLOTS: usize = 4;
-pub const MAX_GENERATOR_SLOTS: usize = 5;
 pub const SHIELD_MODULATOR_COMBAT_LOCK_SECS: f32 = 5.0;
 
-pub const SELL_BACK_RATE: f32 = 0.5;
 pub const MAX_UPGRADE_TIER: u8 = 5;
 pub const UPGRADE_STAT_MULTIPLIER: f32 = 1.15;
 pub const UPGRADE_BASE_SCRAP_COST: u32 = 25;

@@ -639,10 +639,47 @@ pub fn hub_ore_per_second(hub_tier: u8, best_asteroid_grade: AsteroidGrade) -> f
     hub_ore_per_second_with_bonus(hub_tier, best_asteroid_grade, 1.0)
 }
 
+/// Returns the rounded Ore/minute production rate for HUD telemetry display, scaled by `bonus_mult`.
+#[must_use]
+pub fn hub_ore_per_minute_with_bonus(
+    hub_tier: u8,
+    best_asteroid_grade: AsteroidGrade,
+    bonus_mult: f32,
+) -> u32 {
+    (hub_ore_per_second_with_bonus(hub_tier, best_asteroid_grade, bonus_mult) * 60.0).round() as u32
+}
+
 /// Returns the rounded Ore/minute production rate for HUD telemetry display.
 #[must_use]
 pub fn hub_ore_per_minute(hub_tier: u8, best_asteroid_grade: AsteroidGrade) -> u32 {
-    (hub_ore_per_second(hub_tier, best_asteroid_grade) * 60.0).round() as u32
+    hub_ore_per_minute_with_bonus(hub_tier, best_asteroid_grade, 1.0)
+}
+
+/// Advances an off-screen Mining Hub's Ore yield over `elapsed_secs` (clamped to
+/// [`OFFSCREEN_CATCHUP_MAX_SECS`]) while carrying fractional Ore remainders in `[0.0, 1.0)` across
+/// catch-up ticks. Returns `(whole_ore_yielded, next_remainder)`.
+#[must_use]
+pub fn step_offscreen_ore_yield_with_bonus(
+    elapsed_secs: f32,
+    hub_tier: u8,
+    best_asteroid_grade: AsteroidGrade,
+    bonus_mult: f32,
+    carry_remainder: f32,
+) -> (u32, f32) {
+    let safe_carry = if carry_remainder.is_finite() {
+        carry_remainder.clamp(0.0, 0.999_999)
+    } else {
+        0.0
+    };
+    if !elapsed_secs.is_finite() || elapsed_secs <= 0.0 {
+        return (0, safe_carry);
+    }
+    let clamped_secs = elapsed_secs.min(OFFSCREEN_CATCHUP_MAX_SECS);
+    let total = safe_carry
+        + hub_ore_per_second_with_bonus(hub_tier, best_asteroid_grade, bonus_mult) * clamped_secs;
+    let whole = total.floor().max(0.0) as u32;
+    let remainder = (total - (whole as f32)).clamp(0.0, 0.999_999);
+    (whole, remainder)
 }
 
 /// Computes deterministic Ore harvested by an off-screen Mining Hub during `elapsed_secs`
@@ -654,12 +691,14 @@ pub fn calculate_offscreen_ore_yield_with_bonus(
     best_asteroid_grade: AsteroidGrade,
     bonus_mult: f32,
 ) -> u32 {
-    if !elapsed_secs.is_finite() || elapsed_secs <= 0.0 {
-        return 0;
-    }
-    let clamped_secs = elapsed_secs.min(OFFSCREEN_CATCHUP_MAX_SECS);
-    let rate = hub_ore_per_second_with_bonus(hub_tier, best_asteroid_grade, bonus_mult);
-    (rate * clamped_secs).floor().max(0.0) as u32
+    step_offscreen_ore_yield_with_bonus(
+        elapsed_secs,
+        hub_tier,
+        best_asteroid_grade,
+        bonus_mult,
+        0.0,
+    )
+    .0
 }
 
 /// Computes deterministic Ore harvested by an off-screen Mining Hub during `elapsed_secs`
@@ -1141,7 +1180,9 @@ pub fn can_place_outpost_structure_with_stronghold(
         }
     }
 
-    if crate::stronghold::is_blocked_by_stronghold(pos, active_stronghold_pos) {
+    let reserved_stronghold_pos = active_stronghold_pos
+        .or_else(|| crate::stronghold::stronghold_profile(sector).map(|p| p.position));
+    if crate::stronghold::is_blocked_by_stronghold(pos, reserved_stronghold_pos) {
         return Err(OutpostPlacementError::TooCloseToStronghold);
     }
 
@@ -1229,6 +1270,8 @@ pub struct SavedSectorStructure {
     pub output_mode: ShipyardOutputMode,
     #[serde(default, skip_serializing_if = "is_zero_f32")]
     pub cycle_progress: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub ore_remainder: f32,
 }
 
 /// Persistent snapshot of all player-built structures, stationed garrison units, and active sweep ops in a single open sector.
@@ -1781,6 +1824,41 @@ mod tests {
                 Some(stronghold_pos),
             ),
             Err(OutpostPlacementError::TooCloseToStronghold)
+        );
+        // Stronghold footprint remains reserved unconditionally even when active_stronghold_pos is None
+        assert_eq!(
+            can_place_outpost_structure_with_stronghold(
+                SectorId::AmberBelt,
+                StructureKind::MiningHub,
+                Position::new(stronghold_pos.x + 100.0, stronghold_pos.y),
+                &[],
+                &[],
+                &asteroids,
+                None,
+            ),
+            Err(OutpostPlacementError::TooCloseToStronghold)
+        );
+
+        // Fractional off-screen ore carryover over 12 x 5s ticks matches a single 60s calculation
+        let mut total_stepped = 0u32;
+        let mut remainder = 0.0_f32;
+        for _ in 0..12 {
+            let (ore, next_rem) = step_offscreen_ore_yield_with_bonus(
+                5.0,
+                1,
+                AsteroidGrade::Standard,
+                1.25,
+                remainder,
+            );
+            total_stepped += ore;
+            remainder = next_rem;
+        }
+        let continuous_60 =
+            calculate_offscreen_ore_yield_with_bonus(60.0, 1, AsteroidGrade::Standard, 1.25);
+        assert_eq!(total_stepped, continuous_60);
+        assert!(
+            hub_ore_per_minute_with_bonus(1, AsteroidGrade::Rich, 1.25)
+                > hub_ore_per_minute(1, AsteroidGrade::Rich)
         );
     }
 }

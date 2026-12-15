@@ -40,6 +40,7 @@ pub(in super::super) struct HudTelemetryCache {
     hp_pair: Option<(i32, i32)>,
     shield_pair: Option<(i32, i32)>,
     mw_pair: Option<(i32, i32)>,
+    sector: Option<SectorId>,
     emitter: Option<WeaponEmitterId>,
     modulator: Option<ShieldModulatorId>,
 }
@@ -104,8 +105,11 @@ pub(in super::super) fn update_hud_telemetry_bars_system(
 
     // Hull HP bar (flashes red below 25%)
     if let Ok((mut node, mut bg)) = bar_q.p0().single_mut() {
-        node.width = Val::Percent(anim.hp_ratio * 100.0);
-        bg.0 = if target_hp < 0.25 {
+        let next_w = Val::Percent((anim.hp_ratio * 1000.0).round() * 0.1);
+        if node.width != next_w {
+            node.width = next_w;
+        }
+        let next_bg = if target_hp < 0.25 {
             let pulse = 0.5 + 0.5 * (elapsed * 12.0).sin();
             lerp_color(
                 Color::srgb(0.85, 0.14, 0.16),
@@ -115,6 +119,9 @@ pub(in super::super) fn update_hud_telemetry_bars_system(
         } else {
             Color::srgb(0.22, 0.90, 0.45)
         };
+        if bg.0 != next_bg {
+            bg.0 = next_bg;
+        }
     }
     let hp_key = (hp.current.round() as i32, hp.max.round() as i32);
     if cache.hp_pair != Some(hp_key)
@@ -127,7 +134,10 @@ pub(in super::super) fn update_hud_telemetry_bars_system(
 
     // Shield bar
     if let Ok(mut node) = bar_q.p1().single_mut() {
-        node.width = Val::Percent(anim.shield_ratio * 100.0);
+        let next_w = Val::Percent((anim.shield_ratio * 1000.0).round() * 0.1);
+        if node.width != next_w {
+            node.width = next_w;
+        }
     }
     let sh_key = (shield.current.round() as i32, shield.max.round() as i32);
     if cache.shield_pair != Some(sh_key)
@@ -140,14 +150,20 @@ pub(in super::super) fn update_hud_telemetry_bars_system(
 
     // Reactor Grid MW bar (amber >80%, red at 100%)
     if let Ok((mut node, mut bg)) = bar_q.p2().single_mut() {
-        node.width = Val::Percent(anim.reactor_ratio * 100.0);
-        bg.0 = if target_mw >= 0.999 {
+        let next_w = Val::Percent((anim.reactor_ratio * 1000.0).round() * 0.1);
+        if node.width != next_w {
+            node.width = next_w;
+        }
+        let next_bg = if target_mw >= 0.999 {
             Color::srgb(1.0, 0.26, 0.28)
         } else if target_mw > 0.80 {
             Color::srgb(1.0, 0.72, 0.20)
         } else {
             Color::srgb(0.55, 0.45, 1.0)
         };
+        if bg.0 != next_bg {
+            bg.0 = next_bg;
+        }
     }
     let mw_key = (
         res.loadout.stats.total_power_draw.round() as i32,
@@ -161,21 +177,24 @@ pub(in super::super) fn update_hud_telemetry_bars_system(
         set_text_if_changed(&mut text, &next);
     }
 
-    // Sector header
+    // Sector header (cached by SectorId)
     let active_sec = res.active_sector.current;
-    let sector_def = sector_definition(active_sec);
-    let sector_header = format!(
-        "SECTOR {}: {}",
-        active_sec.number(),
-        sector_def.name.to_uppercase()
-    );
-    let sector_color = match active_sec {
-        SectorId::FrontierBay => Color::srgb(0.35, 0.92, 1.0),
-        SectorId::AmberBelt => Color::srgb(1.0, 0.76, 0.30),
-        SectorId::CrimsonRift => Color::srgb(1.0, 0.35, 0.62),
-        SectorId::DefenseGate => Color::srgb(1.0, 0.85, 0.38),
-    };
-    if let Ok((mut text, mut color)) = text_q.p5().single_mut() {
+    if cache.sector != Some(active_sec)
+        && let Ok((mut text, mut color)) = text_q.p5().single_mut()
+    {
+        cache.sector = Some(active_sec);
+        let sector_def = sector_definition(active_sec);
+        let sector_header = format!(
+            "SECTOR {}: {}",
+            active_sec.number(),
+            sector_def.name.to_uppercase()
+        );
+        let sector_color = match active_sec {
+            SectorId::FrontierBay => Color::srgb(0.35, 0.92, 1.0),
+            SectorId::AmberBelt => Color::srgb(1.0, 0.76, 0.30),
+            SectorId::CrimsonRift => Color::srgb(1.0, 0.35, 0.62),
+            SectorId::DefenseGate => Color::srgb(1.0, 0.85, 0.38),
+        };
         set_text_if_changed(&mut text, &sector_header);
         if color.0 != sector_color {
             color.0 = sector_color;
@@ -285,9 +304,15 @@ pub(in super::super) fn update_hud_telemetry_bars_system(
                 Val::Px(10.0),
             );
         } else {
-            *style = UiButtonStyle::emerald();
-            style.normal_border = EMERALD_BORDER.with_alpha(0.65);
-            *shadow = BoxShadow::default();
+            let mut next_style = UiButtonStyle::emerald();
+            next_style.normal_border = EMERALD_BORDER.with_alpha(0.65);
+            if *style != next_style {
+                *style = next_style;
+            }
+            let default_shadow = BoxShadow::default();
+            if *shadow != default_shadow {
+                *shadow = default_shadow;
+            }
         }
     }
 }
@@ -393,7 +418,10 @@ pub(in super::super) fn update_hud_action_bar_system(
             } else {
                 0.0
             };
-            bar.width = Val::Percent(ratio * 100.0);
+            let next_w = Val::Percent((ratio * 100.0).round());
+            if bar.width != next_w {
+                bar.width = next_w;
+            }
         }
         let dash_tenths = if dash_cooling {
             (dash_cd * 10.0).round() as u32
@@ -450,7 +478,10 @@ pub(in super::super) fn update_hud_action_bar_system(
             } else {
                 0.0
             };
-            bar.width = Val::Percent(ratio * 100.0);
+            let next_w = Val::Percent((ratio * 100.0).round());
+            if bar.width != next_w {
+                bar.width = next_w;
+            }
         }
         let rocket_tenths = if rocket_cooling {
             (abilities.rocket_remaining * 10.0).round() as u32
@@ -498,7 +529,10 @@ pub(in super::super) fn update_hud_action_bar_system(
             } else {
                 0.0
             };
-            bar.width = Val::Percent(ratio * 100.0);
+            let next_w = Val::Percent((ratio * 100.0).round());
+            if bar.width != next_w {
+                bar.width = next_w;
+            }
         }
         let emp_tenths = if emp_cooling {
             (abilities.emp_remaining * 10.0).round() as u32
@@ -525,17 +559,26 @@ pub(in super::super) fn update_hud_action_bar_system(
     for (entity, slot, mut style, mut transform, mut shadow) in &mut ammo_btn_q {
         let selected = slot.0 == res.input.selected_ammo;
         let accent = hex_to_ui_color(laser_ammo_stats(slot.0).color);
-        *style = UiButtonStyle::ammo_slot(accent, selected);
-        transform.translation = if selected {
+        let next_style = UiButtonStyle::ammo_slot(accent, selected);
+        if *style != next_style {
+            *style = next_style;
+        }
+        let next_trans = if selected {
             Val2::px(0.0, -3.0)
         } else {
             Val2::ZERO
         };
-        *shadow = if selected {
+        if transform.translation != next_trans {
+            transform.translation = next_trans;
+        }
+        let next_shadow = if selected {
             active_glow_shadow(accent)
         } else {
             BoxShadow::default()
         };
+        if *shadow != next_shadow {
+            *shadow = next_shadow;
+        }
         if ammo_switched && selected {
             commands
                 .entity(entity)

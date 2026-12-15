@@ -325,9 +325,16 @@ type ActiveFactoriesMutQuery<'w, 's> = Query<
     Without<MiningHub>,
 >;
 
+/// Reusable scratch buffer avoiding 60 Hz heap allocations in [`outpost_factory_production_system`].
+#[derive(Default)]
+pub struct ActiveFactoryScratch {
+    live_hub_ids: Vec<u64>,
+}
+
 /// Steps all active-sector [`OutpostFactory`] production cycles (`ScrapSmelter`, `MunitionsForge`,
 /// `FleetShipyard`) in `SimSet::Ai`, pausing cleanly without wasting Ore when paused, at global
 /// supply cap, or when output is full.
+#[allow(clippy::too_many_arguments)]
 pub fn outpost_factory_production_system(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -336,23 +343,29 @@ pub fn outpost_factory_production_system(
     hubs_q: ActiveFactoryHubsQuery,
     fleet_q: ActiveFactoryFleetQuery,
     mut factories_q: ActiveFactoriesMutQuery,
+    mut scratch: Local<ActiveFactoryScratch>,
 ) {
+    if factories_q.is_empty() {
+        return;
+    }
+
     let dt = time.delta_secs();
     let mut sector_fleet_count: usize = fleet_q
         .iter()
         .filter(|(_, hp)| !is_destroyed(hp.current))
         .count();
 
-    let live_hub_ids: Vec<u64> = hubs_q
-        .iter()
-        .filter(|(_, hp)| !is_destroyed(hp.current))
-        .map(|(h, _)| h.structure_id)
-        .collect();
+    scratch.live_hub_ids.clear();
+    for (h, hp) in &hubs_q {
+        if !is_destroyed(hp.current) {
+            scratch.live_hub_ids.push(h.structure_id);
+        }
+    }
 
     let (mut total_empire_ships, global_supply_cap) = count_total_empire_supply_and_cap(
         res.active_sector.current,
         sector_fleet_count,
-        live_hub_ids.len(),
+        scratch.live_hub_ids.len(),
         &res.registry,
         &res.transit_registry,
         &res.reserve_state,
@@ -366,7 +379,7 @@ pub fn outpost_factory_production_system(
         let is_paused = factory.paused
             || (factory.kind == FactoryKind::FleetShipyard
                 && res.reserve_state.shipyards_globally_paused);
-        let has_power = factory_has_power(factory.parent_hub_id, &live_hub_ids);
+        let has_power = factory_has_power(factory.parent_hub_id, &scratch.live_hub_ids);
         let has_capacity = match factory.kind {
             FactoryKind::ScrapSmelter => true,
             FactoryKind::MunitionsForge => {

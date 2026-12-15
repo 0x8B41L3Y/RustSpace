@@ -30,7 +30,7 @@ use crate::input::ControlMode;
 use crate::settings::AppSettings;
 
 use super::theme::{CYAN_BORDER, UiButtonStyle, panel_shadow};
-use super::{ActiveModal, UiAction, UiState};
+use super::{ActiveModal, BlocksWorldInput, UiAction, UiState};
 
 #[derive(Component)]
 pub(super) struct MinimapContainer;
@@ -67,10 +67,26 @@ pub(super) struct MinimapBlipPool {
     slots: Vec<Entity>,
 }
 
-/// Tracks whether the player is actively click-dragging inside the minimap to pan the tactical camera.
+/// Tracks whether the player is actively click-dragging inside the minimap to pan the tactical camera
+/// or suppressing world clicks until LMB release after pressing a minimap resize button.
 #[derive(Resource, Default)]
 pub struct MinimapPanState {
     pub active: bool,
+    pub suppress_world_click_until_lmb_release: bool,
+}
+
+impl MinimapPanState {
+    /// Cancels any active minimap drag (e.g., on `Tab` mode switch, save import, or reset).
+    pub fn cancel(&mut self) {
+        self.active = false;
+        self.suppress_world_click_until_lmb_release = false;
+    }
+
+    /// Returns `true` when minimap interaction should block world clicks/weapons/marquees.
+    #[must_use]
+    pub const fn blocks_world(&self) -> bool {
+        self.active || self.suppress_world_click_until_lmb_release
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -120,7 +136,7 @@ pub(super) fn spawn_minimap(
     commands
         .spawn((
             MinimapContainer,
-            UiButton,
+            BlocksWorldInput,
             Hovered::default(),
             Node {
                 position_type: PositionType::Absolute,
@@ -355,22 +371,26 @@ pub(super) fn minimap_click_to_pan_system(
     resize_btn_q: Query<&Hovered, With<MinimapResizeButton>>,
 ) {
     if ui_state.active_modal != ActiveModal::None {
-        pan_state.active = false;
+        pan_state.cancel();
         return;
     }
 
     let Ok((computed, ui_transform, hovered)) = map_q.single() else {
-        pan_state.active = false;
+        pan_state.cancel();
         return;
     };
 
     let hovering_resize = resize_btn_q.iter().any(Hovered::get);
 
-    if mouse_buttons.just_pressed(MouseButton::Left) && hovered.get() && !hovering_resize {
-        pan_state.active = true;
+    if mouse_buttons.just_pressed(MouseButton::Left) {
+        if hovering_resize {
+            pan_state.suppress_world_click_until_lmb_release = true;
+        } else if hovered.get() {
+            pan_state.active = true;
+        }
     }
     if !mouse_buttons.pressed(MouseButton::Left) {
-        pan_state.active = false;
+        pan_state.cancel();
         return;
     }
     if !pan_state.active {
@@ -522,8 +542,10 @@ pub(super) fn update_minimap(
         dot_node.height = Val::Px(dot_size);
     }
 
-    // Pulsing autopilot waypoint ring & faint route line on minimap
-    if let Some(wp) = player_input.autopilot_target {
+    // Pulsing autopilot waypoint ring & faint route line on minimap (hidden while suspended in Tactical)
+    if !player_input.autopilot_suspended
+        && let Some(wp) = player_input.autopilot_target
+    {
         let pulse = 0.5 + 0.5 * (time.elapsed_secs() * 5.0).sin();
         let marker_size = ((7.5 + 2.0 * pulse) * blip_scale).round();
         let (wp_left, wp_bottom) =
@@ -830,27 +852,51 @@ pub(super) fn update_minimap(
         pool.slots.extend(new_entities);
     }
 
-    // Update active pooled slots in place and hide unused slots via Display::None
+    // Update active pooled slots in place and hide unused slots via Display::None (change-guarded)
     let mut slot_q = ui_nodes_q.p4();
     for (idx, &slot_entity) in pool.slots.iter().enumerate() {
         let Ok((mut node, mut bg, mut border)) = slot_q.get_mut(slot_entity) else {
             continue;
         };
         if let Some(spec) = specs.get(idx) {
-            node.display = Display::Flex;
-            node.left = Val::Px(spec.left);
-            node.bottom = Val::Px(spec.bottom);
-            node.width = Val::Px(spec.size);
-            node.height = Val::Px(spec.size);
-            node.border = UiRect::all(Val::Px(spec.border_px));
-            node.border_radius = if spec.square {
+            let next_left = Val::Px((spec.left * 2.0).round() * 0.5);
+            let next_bottom = Val::Px((spec.bottom * 2.0).round() * 0.5);
+            let next_size = Val::Px(spec.size);
+            let next_border = UiRect::all(Val::Px(spec.border_px));
+            let next_radius = if spec.square {
                 BorderRadius::all(Val::Px(1.0))
             } else {
                 BorderRadius::MAX
             };
-            bg.0 = spec.bg;
-            *border = BorderColor::all(spec.border_color);
-        } else {
+            if node.display != Display::Flex {
+                node.display = Display::Flex;
+            }
+            if node.left != next_left {
+                node.left = next_left;
+            }
+            if node.bottom != next_bottom {
+                node.bottom = next_bottom;
+            }
+            if node.width != next_size {
+                node.width = next_size;
+            }
+            if node.height != next_size {
+                node.height = next_size;
+            }
+            if node.border != next_border {
+                node.border = next_border;
+            }
+            if node.border_radius != next_radius {
+                node.border_radius = next_radius;
+            }
+            if bg.0 != spec.bg {
+                bg.0 = spec.bg;
+            }
+            let next_border_color = BorderColor::all(spec.border_color);
+            if *border != next_border_color {
+                *border = next_border_color;
+            }
+        } else if node.display != Display::None {
             node.display = Display::None;
         }
     }
@@ -909,5 +955,22 @@ mod tests {
             .single(app.world())
             .expect("waypoint marker spawned");
         assert_eq!(marker_node.display, Display::Flex);
+    }
+
+    #[test]
+    fn minimap_pan_state_cancel_clears_drag_and_resize_latch() {
+        let mut pan = MinimapPanState {
+            active: true,
+            suppress_world_click_until_lmb_release: true,
+        };
+        assert!(pan.blocks_world());
+
+        pan.cancel();
+        assert!(!pan.active);
+        assert!(!pan.suppress_world_click_until_lmb_release);
+        assert!(!pan.blocks_world());
+
+        pan.suppress_world_click_until_lmb_release = true;
+        assert!(pan.blocks_world());
     }
 }

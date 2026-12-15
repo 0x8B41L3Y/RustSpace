@@ -8,7 +8,6 @@ use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui_widgets::Button as UiButton;
 use domain::combat::is_destroyed;
-use domain::equipment::can_switch_shield_modulator;
 use domain::fleet::FleetAssignment;
 use domain::industry::structure_stats;
 use domain::sector::sector_definition;
@@ -18,7 +17,7 @@ use sim::{
     EmpireReserveState, FleetTransitRegistry, FleetUnit, Health, LastHitTime,
     OutpostRaidStartedMessage, OutpostStructureDestroyedMessage, OutpostStructurePlacedMessage,
     Player, PlayerLoadout, PlayerProgression, Position2D, SectorLiberatedMessage, SectorRegistry,
-    Shield, SimPaused, StrongholdCore, WorldConfig, from_bevy_vec2,
+    Shield, SimPaused, StrongholdCore, WorldConfig,
 };
 
 use crate::audio::UiSoundEvent;
@@ -28,8 +27,8 @@ use crate::settings::AppSettings;
 use super::theme::UiButtonStyle;
 use super::toast::{ToastKind, UiToastMessage};
 use super::{
-    ActiveModal, FleetRosterEntry, ModalRoot, UiState, dev_bar, empire_modal, hangar, hud,
-    settings_modal, shop, victory_modal,
+    ActiveModal, EmpireTab, FleetRosterEntry, ModalRoot, UiState, dev_bar, empire_modal, hangar,
+    hud, settings_modal, shop, victory_modal,
 };
 
 pub(super) fn handle_defense_victory_system(
@@ -45,8 +44,11 @@ pub(super) fn handle_defense_victory_system(
         toasts.write(UiToastMessage {
             kind: ToastKind::Success,
             text: if msg.first_time_mastery {
-                "GALAXY DEFENSE GATE CLEARED! PERMANENT MASTERY UNLOCKED (+15% TURRET/FLEET)!"
-                    .to_string()
+                let mastery_pct =
+                    (domain::defense::GALAXY_GATE_MASTERY_BONUS * 100.0).round() as u32;
+                format!(
+                    "GALAXY DEFENSE GATE CLEARED! PERMANENT MASTERY UNLOCKED (+{mastery_pct}% TURRET/FLEET)!"
+                )
             } else {
                 format!("GALAXY DEFENSE GATE CLEARED! (+{} C)", msg.credits)
             },
@@ -115,10 +117,10 @@ pub(super) fn handle_ui_hotkeys(
             };
             ui_state.modal_dirty = true;
         }
-    }
 
-    if keys.just_pressed(KeyCode::Backquote) {
-        ui_state.show_dev_bar = !ui_state.show_dev_bar;
+        if keys.just_pressed(KeyCode::Backquote) {
+            ui_state.show_dev_bar = !ui_state.show_dev_bar;
+        }
     }
 
     if let Ok(mut node) = controls_q.single_mut() {
@@ -168,10 +170,25 @@ pub(super) fn sync_sim_pause(ui_state: Res<UiState>, mut paused: ResMut<SimPause
 pub(super) struct ModalRebuildTracker {
     last_wing_count: usize,
     last_empire_revision: u64,
+    last_transit_sig: (usize, u64),
+}
+
+/// Computes a quantized 1.0s signature of in-flight transit squads so the Empire Outposts tab
+/// refreshes countdowns cleanly at 1 Hz instead of rebuilding at 60 Hz.
+pub(super) fn quantized_transit_signature(registry: &FleetTransitRegistry) -> (usize, u64) {
+    let mut acc: u64 = 0xcbf2_9ce4_8422_2325;
+    for s in &registry.squads {
+        let secs_bucket = s.remaining_secs.ceil().max(0.0) as u64;
+        acc = acc
+            .wrapping_mul(0x0000_0100_0000_01b3)
+            .wrapping_add(s.id ^ (secs_bucket << 16));
+    }
+    (registry.squads.len(), acc)
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct ModalRebuildResources<'w> {
+    active_sector: Res<'w, sim::ActiveSector>,
     conquest_state: Res<'w, ConquestState>,
     sim_time: Res<'w, Time<Fixed>>,
     config: Res<'w, WorldConfig>,
@@ -194,6 +211,7 @@ pub(super) fn rebuild_modal_if_dirty(
     res: ModalRebuildResources,
     player_q: Query<(&Position2D, &LastHitTime), With<Player>>,
     fleet_q: Query<(&FleetUnit, &Health, &Shield)>,
+    hubs_q: Query<&Health, With<sim::MiningHub>>,
     sh_cores_q: Query<(&StrongholdCore, &Health)>,
     mut tracker: Local<ModalRebuildTracker>,
     existing_modal_q: Query<Entity, With<ModalRoot>>,
@@ -225,14 +243,22 @@ pub(super) fn rebuild_modal_if_dirty(
         }
         ActiveModal::Empire => {
             let rev_changed = res.empire_cache.revision != tracker.last_empire_revision;
+            let transit_sig = if ui_state.empire_tab == EmpireTab::Outposts {
+                quantized_transit_signature(&res.transit_registry)
+            } else {
+                tracker.last_transit_sig
+            };
+            let transit_changed = ui_state.empire_tab == EmpireTab::Outposts
+                && transit_sig != tracker.last_transit_sig;
             if rev_changed
-                || res.transit_registry.is_changed()
+                || transit_changed
                 || res.reserve_state.is_changed()
                 || res.sector_registry.is_changed()
                 || res.defense_state.is_changed()
                 || res.conquest_state.is_changed()
             {
                 tracker.last_empire_revision = res.empire_cache.revision;
+                tracker.last_transit_sig = transit_sig;
                 ui_state.modal_dirty = true;
             }
         }
@@ -269,13 +295,24 @@ pub(super) fn rebuild_modal_if_dirty(
             roster.sort_by_key(|e| e.id);
             tracker.last_wing_count = roster.len();
 
-            let can_switch_modulator = player_q.single().ok().is_some_and(|(pos, last_hit)| {
-                let in_safe_zone = res.config.is_in_safe_zone(from_bevy_vec2(pos.0));
-                let secs_since_damage = (res.sim_time.elapsed_secs_f64() - last_hit.0) as f32;
-                can_switch_shield_modulator(in_safe_zone, secs_since_damage)
-            });
+            let can_switch_modulator =
+                super::player_can_swap_loadout(player_q.single().ok(), &res.config, &res.sim_time);
 
             if active_modal == ActiveModal::Shop {
+                let live_fleet_count = fleet_q
+                    .iter()
+                    .filter(|(_, hp, _)| !is_destroyed(hp.current))
+                    .count();
+                let live_hub_count = hubs_q.iter().filter(|hp| !is_destroyed(hp.current)).count();
+                let live_supply = super::compute_live_empire_supply(
+                    res.active_sector.current,
+                    live_fleet_count,
+                    live_hub_count,
+                    &res.sector_registry,
+                    &res.transit_registry,
+                    &res.reserve_state,
+                    &res.conquest_state,
+                );
                 shop::spawn_shop_modal(
                     &mut commands,
                     ui_state.shop_tab,
@@ -283,6 +320,7 @@ pub(super) fn rebuild_modal_if_dirty(
                     &res.loadout,
                     &res.ammo,
                     &roster,
+                    live_supply,
                     can_switch_modulator,
                 );
             } else {
@@ -305,6 +343,7 @@ pub(super) fn rebuild_modal_if_dirty(
         }
         ActiveModal::Empire => {
             tracker.last_empire_revision = res.empire_cache.revision;
+            tracker.last_transit_sig = quantized_transit_signature(&res.transit_registry);
             let live_siege_sector = sh_cores_q
                 .iter()
                 .find(|(_, hp)| !is_destroyed(hp.current))
@@ -396,8 +435,9 @@ pub(super) fn outpost_toasts_system(
                 msg.credits, msg.scrap, msg.ore
             )
         } else {
+            let supply_bonus = domain::fleet::SUPPLY_CAP_PER_STRONGHOLD;
             format!(
-                "SECTOR LIBERATED: {sec_name}! +50 SUPPLY CAP & RAIDS SUPPRESSED (+{} C)",
+                "SECTOR LIBERATED: {sec_name}! +{supply_bonus} SUPPLY CAP & RAIDS SUPPRESSED (+{} C)",
                 msg.credits
             )
         };
@@ -405,5 +445,40 @@ pub(super) fn outpost_toasts_system(
             kind: ToastKind::Success,
             text,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use domain::fleet::TransitSquad;
+    use domain::sector::SectorId;
+
+    #[test]
+    fn quantized_transit_signature_is_stable_within_one_second_bucket() {
+        let mut reg = FleetTransitRegistry::default();
+        reg.squads.push(TransitSquad {
+            id: 7,
+            from_sector: SectorId::FrontierBay,
+            to_sector: SectorId::AmberBelt,
+            target_hub_id: Some(1),
+            units: Vec::new(),
+            remaining_secs: 4.8,
+            total_secs: 8.0,
+        });
+        let sig_a = quantized_transit_signature(&reg);
+        reg.squads[0].remaining_secs = 4.2;
+        let sig_b = quantized_transit_signature(&reg);
+        assert_eq!(
+            sig_a, sig_b,
+            "sub-second ticks must not trigger modal rebuild"
+        );
+
+        reg.squads[0].remaining_secs = 3.9;
+        let sig_c = quantized_transit_signature(&reg);
+        assert_ne!(
+            sig_a, sig_c,
+            "crossing 1s boundary must update countdown display"
+        );
     }
 }

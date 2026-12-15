@@ -1,8 +1,8 @@
 //! Shop, Hangar, Settings, and Save/Load pointer-click action handlers.
 
 use domain::config::{
-    MAX_UPGRADE_TIER, ammo_pack_for, item_catalog, reactor_core_catalog, shield_modulator_def,
-    weapon_emitter_def,
+    MAX_UPGRADE_TIER, SHIELD_MODULATOR_COMBAT_LOCK_SECS, ammo_pack_for, item_catalog,
+    reactor_core_catalog, shield_modulator_def, weapon_emitter_def,
 };
 use domain::economy::{can_afford, can_purchase_item, can_upgrade_item};
 use domain::equipment::can_equip_item;
@@ -225,7 +225,10 @@ pub(super) fn handle_shop_and_hangar(
                 toast(
                     &mut msgs.toasts,
                     ToastKind::Error,
-                    "Cannot switch Shield Modulator while in combat (wait 5s or dock at Base)",
+                    format!(
+                        "Cannot switch Shield Modulator while in combat (wait {:.0}s or dock at Base)",
+                        SHIELD_MODULATOR_COMBAT_LOCK_SECS
+                    ),
                 );
                 (FLASH_RED, Some(UiSoundEvent::Error))
             } else {
@@ -492,6 +495,7 @@ pub(super) fn handle_settings_and_save(
             (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::ShrinkMinimap => {
+            res.minimap_pan.suppress_world_click_until_lmb_release = true;
             let next = res.settings.hud.minimap_size.smaller();
             if next == res.settings.hud.minimap_size {
                 return None;
@@ -501,6 +505,7 @@ pub(super) fn handle_settings_and_save(
             (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::GrowMinimap => {
+            res.minimap_pan.suppress_world_click_until_lmb_release = true;
             let next = res.settings.hud.minimap_size.larger();
             if next == res.settings.hud.minimap_size {
                 return None;

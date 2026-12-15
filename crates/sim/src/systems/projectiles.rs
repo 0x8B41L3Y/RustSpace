@@ -19,6 +19,20 @@ use super::combat::{CombatHitMessages, CombatantHitQuery, apply_combat_hit};
 const MORTAR_SPLASH_DAMAGE_MULT: f32 = 0.5;
 const ROCKET_ACQUISITION_RANGE: f32 = 1200.0;
 
+/// Reusable scratch buffers eliminating 60 Hz heap allocations in [`step_projectiles_system`].
+#[derive(Default)]
+pub struct ProjectileStepScratch {
+    candidates: Vec<Entity>,
+    splash_targets: Vec<Entity>,
+}
+
+/// Reusable scratch buffers eliminating 60 Hz heap allocations in [`step_homing_rockets_system`].
+#[derive(Default)]
+pub struct HomingRocketScratch {
+    candidates: Vec<Entity>,
+    domain_candidates: Vec<TargetCandidate>,
+}
+
 /// Steps all laser/mortar projectiles and resolves direct, splash, elemental, and thorns hits
 /// against any hostile [`crate::Combatant`] via [`SpatialIndex`].
 #[allow(clippy::too_many_arguments)]
@@ -32,15 +46,18 @@ pub fn step_projectiles_system(
     mut mortar_messages: MessageWriter<MortarExplodedMessage>,
     mut proj_q: Query<(Entity, &mut Position2D, &mut LaserProjectile)>,
     mut combatants_q: CombatantHitQuery,
+    mut scratch: Local<ProjectileStepScratch>,
 ) {
+    if proj_q.is_empty() {
+        return;
+    }
+
     let dt = time.delta_secs();
     let now_secs = time.elapsed_secs_f64();
     let bounds = config.world_bounds();
     let player_shield_ratio = loadout.shield_damage_ratio();
     let thorns_ratio = loadout.thorns_damage_ratio();
-
-    let mut candidates: Vec<Entity> = Vec::with_capacity(16);
-    let mut splash_targets: Vec<Entity> = Vec::with_capacity(16);
+    let scratch = &mut *scratch;
 
     for (proj_entity, mut proj_pos, mut proj) in &mut proj_q {
         let step = proj.speed * dt;
@@ -49,12 +66,29 @@ pub fn step_projectiles_system(
         proj.traveled += step;
 
         let mut hit_target: Option<Entity> = None;
-        spatial_index.query_radius(proj_pos.0, LASER_HIT_RADIUS, &mut candidates);
+        spatial_index.query_radius(proj_pos.0, LASER_HIT_RADIUS, &mut scratch.candidates);
 
-        for &cand_entity in &candidates {
-            if let Ok((_, combatant, target_pos, health, ..)) = combatants_q.get(cand_entity)
+        for &cand_entity in &scratch.candidates {
+            if let Ok((
+                _,
+                combatant,
+                target_pos,
+                health,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                boss,
+                _,
+                (sh_core, _, _),
+            )) = combatants_q.get(cand_entity)
                 && combatant.is_targetable
                 && !is_destroyed(health.current)
+                && !boss.is_some_and(Boss::is_invulnerable)
+                && !sh_core.is_some_and(StrongholdCore::is_invulnerable)
                 && proj.faction.is_hostile_to(combatant.faction)
                 && check_circle_hit(
                     from_bevy_vec2(proj_pos.0),
@@ -90,24 +124,41 @@ pub fn step_projectiles_system(
             let det_pos = proj_pos.0;
             let splash_dmg = proj.damage * MORTAR_SPLASH_DAMAGE_MULT;
 
-            spatial_index.query_radius(det_pos, proj.splash_radius, &mut candidates);
-            splash_targets.clear();
-            for &cand_entity in &candidates {
+            spatial_index.query_radius(det_pos, proj.splash_radius, &mut scratch.candidates);
+            scratch.splash_targets.clear();
+            for &cand_entity in &scratch.candidates {
                 if Some(cand_entity) == hit_target {
                     continue;
                 }
-                if let Ok((_, combatant, target_pos, health, ..)) = combatants_q.get(cand_entity)
+                if let Ok((
+                    _,
+                    combatant,
+                    target_pos,
+                    health,
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    boss,
+                    _,
+                    (sh_core, _, _),
+                )) = combatants_q.get(cand_entity)
                     && combatant.is_targetable
                     && !is_destroyed(health.current)
+                    && !boss.is_some_and(Boss::is_invulnerable)
+                    && !sh_core.is_some_and(StrongholdCore::is_invulnerable)
                     && proj.faction.is_hostile_to(combatant.faction)
                     && distance(from_bevy_vec2(det_pos), from_bevy_vec2(target_pos.0))
                         <= proj.splash_radius
                 {
-                    splash_targets.push(cand_entity);
+                    scratch.splash_targets.push(cand_entity);
                 }
             }
 
-            for &splash_entity in &splash_targets {
+            for &splash_entity in &scratch.splash_targets {
                 apply_combat_hit(
                     proj.faction,
                     proj.owner_entity,
@@ -149,23 +200,26 @@ pub fn step_homing_rockets_system(
     mut hit_msgs: CombatHitMessages,
     mut rocket_q: Query<(Entity, &mut Position2D, &mut Transform, &mut HomingRocket)>,
     mut combatants_q: CombatantHitQuery,
+    mut scratch: Local<HomingRocketScratch>,
 ) {
+    if rocket_q.is_empty() {
+        return;
+    }
+
     let dt = time.delta_secs();
     let now_secs = time.elapsed_secs_f64();
     let bounds = config.world_bounds();
     let player_shield_ratio = loadout.shield_damage_ratio();
     let thorns_ratio = loadout.thorns_damage_ratio();
-
-    let mut candidates: Vec<Entity> = Vec::with_capacity(32);
-    let mut domain_candidates: Vec<TargetCandidate> = Vec::with_capacity(32);
+    let scratch = &mut *scratch;
 
     for (rocket_entity, mut pos, mut transform, mut rocket) in &mut rocket_q {
         rocket.remaining_lifetime -= dt;
 
         // Acquire nearest hostile combatant within 1200px cone via SpatialIndex
-        spatial_index.query_radius(pos.0, ROCKET_ACQUISITION_RANGE, &mut candidates);
-        domain_candidates.clear();
-        for &cand_entity in &candidates {
+        spatial_index.query_radius(pos.0, ROCKET_ACQUISITION_RANGE, &mut scratch.candidates);
+        scratch.domain_candidates.clear();
+        for &cand_entity in &scratch.candidates {
             if let Ok((_, combatant, cpos, health, _, _, _, _, _, _, _, boss, _, (sh_core, _, _))) =
                 combatants_q.get(cand_entity)
                 && combatant.is_targetable
@@ -176,7 +230,7 @@ pub fn step_homing_rockets_system(
                 && !(combatant.faction == Faction::Player
                     && config.is_in_safe_zone(from_bevy_vec2(cpos.0)))
             {
-                domain_candidates.push(TargetCandidate {
+                scratch.domain_candidates.push(TargetCandidate {
                     id: cand_entity.to_bits(),
                     position: from_bevy_vec2(cpos.0),
                 });
@@ -188,9 +242,9 @@ pub fn step_homing_rockets_system(
             rocket.angle,
             FRAC_PI_2,
             ROCKET_ACQUISITION_RANGE,
-            &domain_candidates,
+            &scratch.domain_candidates,
         )
-        .and_then(|id| domain_candidates.iter().find(|c| c.id == id))
+        .and_then(|id| scratch.domain_candidates.iter().find(|c| c.id == id))
         .map(|c| c.position);
 
         if let Some(t_pos) = target_pos {
@@ -210,12 +264,15 @@ pub fn step_homing_rockets_system(
         transform.rotation = Quat::from_rotation_z(rocket.angle);
 
         // Impact check against nearby hostile combatants via SpatialIndex
-        spatial_index.query_radius(pos.0, rocket.impact_radius, &mut candidates);
+        spatial_index.query_radius(pos.0, rocket.impact_radius, &mut scratch.candidates);
         let mut hit_target: Option<Entity> = None;
-        for &cand_entity in &candidates {
-            if let Ok((_, combatant, cpos, health, ..)) = combatants_q.get(cand_entity)
+        for &cand_entity in &scratch.candidates {
+            if let Ok((_, combatant, cpos, health, _, _, _, _, _, _, _, boss, _, (sh_core, _, _))) =
+                combatants_q.get(cand_entity)
                 && combatant.is_targetable
                 && !is_destroyed(health.current)
+                && !boss.is_some_and(Boss::is_invulnerable)
+                && !sh_core.is_some_and(StrongholdCore::is_invulnerable)
                 && rocket.faction.is_hostile_to(combatant.faction)
                 && check_circle_hit(
                     from_bevy_vec2(pos.0),

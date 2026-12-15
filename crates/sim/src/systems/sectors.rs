@@ -396,10 +396,7 @@ pub fn jump_gate_system(
     res.alien_respawns.timers.clear();
     res.box_respawns.timers.clear();
     res.defense_state.reset_run_state();
-    res.conquest_state.active_stronghold_boss = None;
-    if res.conquest_state.replay_siege_sector == Some(from) {
-        res.conquest_state.replay_siege_sector = None;
-    }
+    res.conquest_state.clear_transient_siege_for_sector(from);
 
     res.active_sector.current = destination;
 

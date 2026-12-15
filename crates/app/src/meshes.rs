@@ -4,7 +4,8 @@ use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 
-fn build_2d_mesh(vertices: &[[f32; 3]], indices: &[u32]) -> Mesh {
+#[must_use]
+pub fn build_2d_mesh(vertices: &[[f32; 3]], indices: &[u32]) -> Mesh {
     let normals = vec![[0.0, 0.0, 1.0]; vertices.len()];
     let uvs = vec![[0.0, 0.0]; vertices.len()];
 

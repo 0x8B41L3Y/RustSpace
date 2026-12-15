@@ -316,7 +316,6 @@ pub(super) fn spawn_label(
 }
 
 /// Spawns a horizontal `SpaceBetween` key-value telemetry / stat row.
-#[allow(dead_code)]
 pub(super) fn spawn_stat_row(
     parent: &mut ChildSpawnerCommands,
     label: &str,

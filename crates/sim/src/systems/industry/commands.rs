@@ -579,6 +579,7 @@ fn handle_place_structures(
             paused: false,
             output_mode: ShipyardOutputMode::default(),
             cycle_progress: 0.0,
+            ore_remainder: 0.0,
         });
 
         placed_writer.write(OutpostStructurePlacedMessage {

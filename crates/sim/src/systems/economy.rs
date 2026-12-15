@@ -112,14 +112,17 @@ pub fn process_economy_and_loadout_system(
     let old_base_shield = loadout.effective_base_shield();
     let old_shield_bonus = loadout.stats.total_shield_bonus;
 
-    let player_can_switch_modulator =
+    let (player_in_safe_zone, player_can_swap_loadout) =
         player_q
             .single()
             .ok()
-            .is_some_and(|(p_pos, _, last_hit, ..)| {
+            .map_or((false, false), |(p_pos, _, last_hit, ..)| {
                 let in_safe_zone = config.is_in_safe_zone(from_bevy_vec2(p_pos.0));
                 let secs_since_damage = (sim_time.elapsed_secs_f64() - last_hit.0) as f32;
-                can_switch_shield_modulator(in_safe_zone, secs_since_damage)
+                (
+                    in_safe_zone,
+                    can_switch_shield_modulator(in_safe_zone, secs_since_damage),
+                )
             });
 
     // 1. Developer Debug Commands (processed first so resource grants apply to same-frame purchases)
@@ -331,8 +334,9 @@ pub fn process_economy_and_loadout_system(
         let item_id = inv_item.id.clone();
         loadout.inventory.push(inv_item);
 
-        // Auto-equip if slot and Reactor MW capacity permit
-        if let Some(added) = loadout.inventory.iter().find(|i| i.id == item_id).cloned()
+        // Auto-equip if out-of-combat (or in safe zone) and slot & Reactor MW capacity permit
+        if player_can_swap_loadout
+            && let Some(added) = loadout.inventory.iter().find(|i| i.id == item_id).cloned()
             && can_equip_item(
                 &added,
                 &loadout.inventory,
@@ -426,7 +430,7 @@ pub fn process_economy_and_loadout_system(
         if let Some(remaining) = process_purchase(progression.credits, def.price) {
             progression.credits = remaining;
             loadout.unlocked_shield_modulators.push(msg.modulator);
-            if player_can_switch_modulator {
+            if player_can_swap_loadout {
                 loadout.active_shield_modulator = msg.modulator;
                 modulator_changed = true;
             }
@@ -435,7 +439,7 @@ pub fn process_economy_and_loadout_system(
     for msg in tech_msgs.select_modulator.read() {
         if !loadout.owns_shield_modulator(msg.modulator)
             || loadout.active_shield_modulator == msg.modulator
-            || !player_can_switch_modulator
+            || !player_can_swap_loadout
         {
             continue;
         }
@@ -462,8 +466,11 @@ pub fn process_economy_and_loadout_system(
         }
     }
 
-    // 5. Toggle Equip / Unequip
+    // 5. Toggle Equip / Unequip (locked while in combat outside Base Safe Zone)
     for msg in msgs.toggle_equip.read() {
+        if !player_can_swap_loadout {
+            continue;
+        }
         if let Some(pos) = loadout
             .equipped_lasers
             .iter()
@@ -528,7 +535,7 @@ pub fn process_economy_and_loadout_system(
         }
     }
 
-    // 7. Purchase Playable Ship Hulls (auto-equips upon purchase)
+    // 7. Purchase Playable Ship Hulls (auto-equips if out of combat or in Base Safe Zone)
     for msg in msgs.purchase_hull.read() {
         if loadout.owns_hull(msg.hull) {
             continue;
@@ -537,28 +544,33 @@ pub fn process_economy_and_loadout_system(
         if let Some(remaining) = process_purchase(progression.credits, def.price) {
             progression.credits = remaining;
             loadout.owned_hulls.push(msg.hull);
-            loadout.active_hull = msg.hull;
-            let max_lasers = loadout.max_laser_slots();
-            let max_gens = loadout.max_generator_slots();
-            let max_mw = loadout.max_power_capacity();
-            let l = &mut *loadout;
-            trim_loadout_for_hull(
-                &l.inventory,
-                &mut l.equipped_lasers,
-                &mut l.equipped_generators,
-                max_lasers,
-                max_gens,
-                max_mw,
-            );
-            msgs.hull_changed
-                .write(ShipHullChangedMessage { hull: msg.hull });
-            hardware_changed = true;
+            if player_can_swap_loadout {
+                loadout.active_hull = msg.hull;
+                let max_lasers = loadout.max_laser_slots();
+                let max_gens = loadout.max_generator_slots();
+                let max_mw = loadout.max_power_capacity();
+                let l = &mut *loadout;
+                trim_loadout_for_hull(
+                    &l.inventory,
+                    &mut l.equipped_lasers,
+                    &mut l.equipped_generators,
+                    max_lasers,
+                    max_gens,
+                    max_mw,
+                );
+                msgs.hull_changed
+                    .write(ShipHullChangedMessage { hull: msg.hull });
+                hardware_changed = true;
+            }
         }
     }
 
-    // 8. Select an already-owned Ship Hull (safely trims overflow slots / MW)
+    // 8. Select an already-owned Ship Hull (locked while in combat; safely trims overflow slots / MW)
     for msg in msgs.select_hull.read() {
-        if !loadout.owns_hull(msg.hull) || loadout.active_hull == msg.hull {
+        if !player_can_swap_loadout
+            || !loadout.owns_hull(msg.hull)
+            || loadout.active_hull == msg.hull
+        {
             continue;
         }
         loadout.active_hull = msg.hull;
@@ -609,13 +621,19 @@ pub fn process_economy_and_loadout_system(
             player_q.single_mut()
         {
             player_combatant.hit_radius = loadout.hit_radius();
-            let hp_delta = (new_max_hp - player_hp.max).max(0.0);
+            let hp_delta = if player_in_safe_zone {
+                (new_max_hp - player_hp.max).max(0.0)
+            } else {
+                0.0
+            };
             player_hp.max = new_max_hp;
-            player_hp.current = (player_hp.current + hp_delta).min(player_hp.max);
+            if !is_destroyed(player_hp.current) {
+                player_hp.current = (player_hp.current + hp_delta).clamp(1.0, player_hp.max);
+            }
 
-            // Never grant free shield HP from switching Shield Modulators (e.g., into Bulwark);
-            // only hardware/hull flat shield gains add to current_shield.
-            let hardware_shield_delta = if hardware_changed {
+            // Never grant free HP or shield outside the Base Safe Zone (or from switching
+            // Shield Modulators); preserve current pools clamped to [1.0, max_hp] / [0.0, max_shield].
+            let hardware_shield_delta = if player_in_safe_zone && hardware_changed {
                 ((new_base_shield + new_shield_bonus) - (old_base_shield + old_shield_bonus))
                     .max(0.0)
             } else {
@@ -623,7 +641,7 @@ pub fn process_economy_and_loadout_system(
             };
             player_shield.max = new_max_shield;
             player_shield.current =
-                (player_shield.current + hardware_shield_delta).min(player_shield.max);
+                (player_shield.current + hardware_shield_delta).clamp(0.0, player_shield.max);
         }
     }
 }

@@ -4,10 +4,10 @@
   "fps_limit": "Vsync",
   "bloom_preset": "Normal",
   "screen_shake": true,
-  "show_fps_overlay": false,
+  "show_fps_overlay": true,
   "show_damage_numbers": true,
   "hud": {
-    "minimap_size": "Large",
+    "minimap_size": "Xl",
     "show_ship_bars": true,
     "show_fleet_strip": false,
     "show_mode_pill": false,

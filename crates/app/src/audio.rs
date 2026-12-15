@@ -14,7 +14,7 @@ use domain::settings::AudioSettings;
 use sim::{
     AlienDestroyedMessage, BossDefeatedMessage, BossLockdownBrokenMessage, BossPhaseChangedMessage,
     BossPylonDestroyedMessage, ChainLightningMessage, DefenseCoreDestroyedMessage,
-    DefenseGateVictoryMessage, DefenseTurret, DefenseWaveClearedMessage, DefenseWaveStartedMessage,
+    DefenseGateVictoryMessage, DefenseWaveClearedMessage, DefenseWaveStartedMessage,
     EmpBurstMessage, EmpireAlertMessage, FleetOrderIssuedMessage, FleetUnitDestroyedMessage,
     HomingRocket, LootCollectedMessage, MineDetonatedMessage, MortarExplodedMessage,
     OutpostRaidStartedMessage, PlayerDashMessage, PlayerDestroyedMessage, PlayerHitMessage,
@@ -269,6 +269,13 @@ impl Default for AudioCooldowns {
     }
 }
 
+/// Fully drains a `MessageReader` and returns `true` if at least one message was present.
+/// Prevents `.read().next().is_some()` cursor leaks across multi-event ticks.
+#[inline]
+pub(crate) fn drain_any<M: Message>(reader: &mut MessageReader<M>) -> bool {
+    reader.read().count() > 0
+}
+
 /// Plays procedural synth sirens and chimes for base raids and [`EmpireAlertMessage`]s.
 fn play_raid_alert_audio_system(
     mut commands: Commands,
@@ -280,7 +287,7 @@ fn play_raid_alert_audio_system(
     mut alert_msgs: MessageReader<EmpireAlertMessage>,
 ) {
     let now = time.elapsed_secs();
-    let mut play_klaxon = raid_msgs.read().next().is_some();
+    let mut play_klaxon = drain_any(&mut raid_msgs);
     let mut play_warning = false;
     let mut play_logistics = false;
 
@@ -402,7 +409,7 @@ fn play_boss_and_telegraph_audio_system(
     let now = time.elapsed_secs();
     let audio = &settings.audio;
 
-    if telegraph_msgs.read().next().is_some() {
+    if drain_any(&mut telegraph_msgs) {
         try_play_sound(
             &mut commands,
             audio,
@@ -412,7 +419,7 @@ fn play_boss_and_telegraph_audio_system(
             SoundId::TelegraphWarn,
         );
     }
-    if phase_msgs.read().next().is_some() {
+    if drain_any(&mut phase_msgs) {
         try_play_sound(
             &mut commands,
             audio,
@@ -422,10 +429,10 @@ fn play_boss_and_telegraph_audio_system(
             SoundId::BossPhaseShift,
         );
     }
-    if pylon_msgs.read().next().is_some()
-        || lockdown_msgs.read().next().is_some()
-        || sh_pylon_msgs.read().next().is_some()
-        || sh_barrier_msgs.read().next().is_some()
+    if drain_any(&mut pylon_msgs)
+        | drain_any(&mut lockdown_msgs)
+        | drain_any(&mut sh_pylon_msgs)
+        | drain_any(&mut sh_barrier_msgs)
     {
         try_play_sound(
             &mut commands,
@@ -436,7 +443,7 @@ fn play_boss_and_telegraph_audio_system(
             SoundId::PylonShatter,
         );
     }
-    if defeated_msgs.read().next().is_some() || sh_core_msgs.read().next().is_some() {
+    if drain_any(&mut defeated_msgs) | drain_any(&mut sh_core_msgs) {
         try_play_sound(
             &mut commands,
             audio,
@@ -446,7 +453,7 @@ fn play_boss_and_telegraph_audio_system(
             SoundId::BossDefeated,
         );
     }
-    if victory_msgs.read().next().is_some() || liberated_msgs.read().next().is_some() {
+    if drain_any(&mut victory_msgs) | drain_any(&mut liberated_msgs) {
         try_play_sound(
             &mut commands,
             audio,
@@ -468,6 +475,7 @@ struct CombatAudioMessages<'w, 's> {
     mine_detonated: MessageReader<'w, 's, MineDetonatedMessage>,
     fleet_destroyed: MessageReader<'w, 's, FleetUnitDestroyedMessage>,
     fleet_order: MessageReader<'w, 's, FleetOrderIssuedMessage>,
+    structure_placed: MessageReader<'w, 's, sim::OutpostStructurePlacedMessage>,
     wave_started: MessageReader<'w, 's, DefenseWaveStartedMessage>,
     wave_cleared: MessageReader<'w, 's, DefenseWaveClearedMessage>,
     core_destroyed: MessageReader<'w, 's, DefenseCoreDestroyedMessage>,
@@ -492,7 +500,6 @@ fn play_combat_and_world_audio_system(
     mut cooldowns: ResMut<AudioCooldowns>,
     loadout: Res<PlayerLoadout>,
     added_rockets: Query<Entity, Added<HomingRocket>>,
-    added_turrets: Query<Entity, Added<DefenseTurret>>,
     mut msgs: CombatAudioMessages,
 ) {
     let now = time.elapsed_secs();
@@ -500,7 +507,7 @@ fn play_combat_and_world_audio_system(
 
     // 1. Weapons
     let active_emitter = loadout.active_weapon_emitter;
-    if msgs.shot.read().next().is_some() {
+    if drain_any(&mut msgs.shot) {
         match active_emitter {
             WeaponEmitterId::Pulse => {
                 try_play_sound(
@@ -537,7 +544,7 @@ fn play_combat_and_world_audio_system(
             }
         }
     }
-    if msgs.railgun.read().next().is_some() {
+    if drain_any(&mut msgs.railgun) {
         try_play_sound(
             &mut commands,
             audio,
@@ -557,15 +564,15 @@ fn play_combat_and_world_audio_system(
             _ => small_explosion = true,
         }
     }
-    if msgs.rocket_exploded.read().next().is_some()
-        || msgs.mortar_exploded.read().next().is_some()
-        || msgs.mine_detonated.read().next().is_some()
-        || msgs.fleet_destroyed.read().next().is_some()
+    if drain_any(&mut msgs.rocket_exploded)
+        | drain_any(&mut msgs.mortar_exploded)
+        | drain_any(&mut msgs.mine_detonated)
+        | drain_any(&mut msgs.fleet_destroyed)
     {
         small_explosion = true;
     }
 
-    let player_died = msgs.player_destroyed.read().next().is_some();
+    let player_died = drain_any(&mut msgs.player_destroyed);
     if player_died {
         large_explosion = true;
     }
@@ -601,7 +608,7 @@ fn play_combat_and_world_audio_system(
             SoundId::RocketLaunch,
         );
     }
-    if msgs.dash.read().next().is_some() {
+    if drain_any(&mut msgs.dash) {
         try_play_sound(
             &mut commands,
             audio,
@@ -611,7 +618,7 @@ fn play_combat_and_world_audio_system(
             SoundId::DashWarp,
         );
     }
-    if msgs.fleet_order.read().next().is_some() {
+    if drain_any(&mut msgs.fleet_order) {
         try_play_sound(
             &mut commands,
             audio,
@@ -621,9 +628,9 @@ fn play_combat_and_world_audio_system(
             SoundId::UiClick,
         );
     }
-    if !added_turrets.is_empty()
-        || msgs.wave_cleared.read().next().is_some()
-        || msgs.transit_arrived.read().next().is_some()
+    if drain_any(&mut msgs.structure_placed)
+        | drain_any(&mut msgs.wave_cleared)
+        | drain_any(&mut msgs.transit_arrived)
     {
         try_play_sound(
             &mut commands,
@@ -634,7 +641,7 @@ fn play_combat_and_world_audio_system(
             SoundId::UiSuccess,
         );
     }
-    if msgs.wave_started.read().next().is_some() {
+    if drain_any(&mut msgs.wave_started) {
         try_play_sound(
             &mut commands,
             audio,
@@ -644,7 +651,7 @@ fn play_combat_and_world_audio_system(
             SoundId::JumpWarp,
         );
     }
-    if msgs.core_destroyed.read().next().is_some() {
+    if drain_any(&mut msgs.core_destroyed) {
         try_play_sound(
             &mut commands,
             audio,
@@ -654,7 +661,7 @@ fn play_combat_and_world_audio_system(
             SoundId::ExplosionLarge,
         );
     }
-    if msgs.emp.read().next().is_some() {
+    if drain_any(&mut msgs.emp) {
         try_play_sound(
             &mut commands,
             audio,
@@ -664,7 +671,7 @@ fn play_combat_and_world_audio_system(
             SoundId::EmpBlast,
         );
     }
-    if msgs.chain.read().next().is_some() || msgs.thorns.read().next().is_some() {
+    if drain_any(&mut msgs.chain) | drain_any(&mut msgs.thorns) {
         try_play_sound(
             &mut commands,
             audio,
@@ -674,7 +681,7 @@ fn play_combat_and_world_audio_system(
             SoundId::ElectricZap,
         );
     }
-    if msgs.drain.read().next().is_some() {
+    if drain_any(&mut msgs.drain) {
         try_play_sound(
             &mut commands,
             audio,
@@ -686,7 +693,7 @@ fn play_combat_and_world_audio_system(
     }
 
     // 4. Loot & Warp
-    if msgs.loot.read().next().is_some() {
+    if drain_any(&mut msgs.loot) {
         try_play_sound(
             &mut commands,
             audio,
@@ -696,7 +703,8 @@ fn play_combat_and_world_audio_system(
             SoundId::LootPickup,
         );
     }
-    if msgs.sector.read().next().is_some() && !player_died {
+    let sector_changed = drain_any(&mut msgs.sector);
+    if sector_changed && !player_died {
         try_play_sound(
             &mut commands,
             audio,
@@ -708,7 +716,7 @@ fn play_combat_and_world_audio_system(
     }
 
     // 5. Damage Alerts & Respawn
-    if msgs.player_hit.read().next().is_some() {
+    if drain_any(&mut msgs.player_hit) {
         try_play_sound(
             &mut commands,
             audio,
@@ -1558,5 +1566,36 @@ mod tests {
                 "{name} rodio decoded sample count mismatch"
             );
         }
+    }
+
+    #[derive(Message, Clone, Copy)]
+    struct DummyAudioMsg;
+
+    #[derive(Resource, Default)]
+    struct DrainResults(Vec<bool>);
+
+    #[test]
+    fn drain_any_consumes_all_queued_messages_without_leaking_to_next_frame() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_message::<DummyAudioMsg>()
+            .init_resource::<DrainResults>()
+            .add_systems(
+                Update,
+                |mut reader: MessageReader<DummyAudioMsg>, mut out: ResMut<DrainResults>| {
+                    out.0.push(drain_any(&mut reader));
+                },
+            );
+
+        // Emit 5 messages in a single frame
+        for _ in 0..5 {
+            app.world_mut().write_message(DummyAudioMsg);
+        }
+        app.update();
+        // Second frame with no new messages must NOT observe leftover messages
+        app.update();
+
+        let results = &app.world().resource::<DrainResults>().0;
+        assert_eq!(results, &[true, false]);
     }
 }

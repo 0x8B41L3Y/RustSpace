@@ -29,7 +29,7 @@ pub(super) const FLASH_AMBER: Color = Color::srgba(1.0, 0.78, 0.25, 1.0);
 pub(super) const FLASH_RED: Color = Color::srgba(1.0, 0.28, 0.30, 1.0);
 
 /// Reusable styling & interactive state colors for Bevy 0.20.1 UI buttons.
-#[derive(Component, Debug, Clone, Copy)]
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub(super) struct UiButtonStyle {
     pub normal_bg: Color,
     pub hover_bg: Color,

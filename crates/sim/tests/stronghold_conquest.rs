@@ -598,8 +598,8 @@ fn replay_siege_spawns_counter_offensive_and_awards_repeat_payout_without_double
 }
 
 #[test]
-fn save_v5_conquest_round_trip_normalization_and_reset() {
-    assert_eq!(SAVE_FORMAT_VERSION, 5);
+fn save_conquest_round_trip_normalization_and_reset() {
+    assert_eq!(SAVE_FORMAT_VERSION, 6);
     let mut app = build_headless_sim_app(0x57A0_0005);
     app.world_mut()
         .resource_mut::<ConquestState>()
@@ -629,13 +629,17 @@ fn save_v5_conquest_round_trip_normalization_and_reset() {
         ))
     );
 
-    // Old v4 rejected cleanly
-    let old_v4 = encoded.replacen("\"version\": 5", "\"version\": 4", 1);
+    // Older version rejected cleanly
+    let old_prev = encoded.replacen(
+        &format!("\"version\": {SAVE_FORMAT_VERSION}"),
+        &format!("\"version\": {}", SAVE_FORMAT_VERSION - 1),
+        1,
+    );
     assert_eq!(
-        decode_and_validate_save(&old_v4),
+        decode_and_validate_save(&old_prev),
         Err(SaveValidationError::UnsupportedVersion {
-            found: 4,
-            expected: 5,
+            found: SAVE_FORMAT_VERSION - 1,
+            expected: SAVE_FORMAT_VERSION,
         })
     );
 

@@ -4,8 +4,6 @@
 
 use std::f32::consts::TAU;
 
-use bevy::asset::RenderAssetUsages;
-use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use domain::ai::{JUGGERNAUT_BARRAGE_BOLT_COUNT, JUGGERNAUT_BARRAGE_SPREAD_RAD};
 use domain::boss::{
@@ -19,6 +17,8 @@ use sim::{
     StatusEffects, SwarmerLunge,
 };
 
+use crate::gizmos::compute_visible_aabb_with_margin;
+use crate::meshes::build_2d_mesh;
 use crate::vfx::HitFlash;
 use crate::visuals::VectorAssets;
 
@@ -77,20 +77,6 @@ impl BossVectorAssets {
             BossProfileId::GalaxyGateWarden => self.warden_accent_mat.clone(),
         }
     }
-}
-
-fn build_2d_mesh(vertices: &[[f32; 3]], indices: &[u32]) -> Mesh {
-    let normals = vec![[0.0, 0.0, 1.0]; vertices.len()];
-    let uvs = vec![[0.0, 0.0]; vertices.len()];
-    let mut mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
-    );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vertices.to_vec());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    mesh.insert_indices(Indices::U32(indices.to_vec()));
-    mesh
 }
 
 fn build_amber_overseer_mesh() -> Mesh {
@@ -366,27 +352,11 @@ pub fn draw_boss_and_telegraph_gizmos(
     pylon_q: Query<(&BossShieldPylon, &Position2D, &Health, &Shield)>,
 ) {
     let t = time.elapsed_secs();
-    let visible = camera_q.single().ok().map(|(tf, proj)| {
-        let center = tf.translation.truncate();
-        if let Projection::Orthographic(ortho) = proj
-            && ortho.area.width() > 1.0
-            && ortho.area.height() > 1.0
-        {
-            (
-                center + ortho.area.min - Vec2::splat(CULL_MARGIN_PX),
-                center + ortho.area.max + Vec2::splat(CULL_MARGIN_PX),
-            )
-        } else {
-            (
-                center - Vec2::new(1600.0, 1100.0),
-                center + Vec2::new(1600.0, 1100.0),
-            )
-        }
-    });
-    let in_view = |p: Vec2| {
-        visible
-            .is_none_or(|(min, max)| p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y)
-    };
+    let viewport = camera_q
+        .single()
+        .ok()
+        .map(|(tf, proj)| compute_visible_aabb_with_margin(tf, proj, CULL_MARGIN_PX));
+    let in_view = |p: Vec2| viewport.is_none_or(|v| v.contains(p));
 
     // 1. Swarmer Lunge Telegraph (bright orange line & charge halo)
     let orange_pulse = 0.65 + 0.35 * (t * 24.0).sin().abs();
@@ -471,7 +441,9 @@ pub fn draw_boss_and_telegraph_gizmos(
             }
         }
 
-        if let Some(beam) = beam_opt {
+        if let Some(beam) = beam_opt
+            && (vis || viewport.is_none_or(|v| v.contains_with_margin(pos.0, prof.beam_range)))
+        {
             let edge_a = beam.start_angle;
             let edge_b = calculate_sweeping_beam_angle(
                 beam.start_angle,

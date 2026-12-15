@@ -582,6 +582,7 @@ fn permanent_mastery_active_and_offscreen_parity() {
                             paused: false,
                             output_mode: ShipyardOutputMode::default(),
                             cycle_progress: 0.0,
+                            ore_remainder: 0.0,
                         },
                         domain::industry::SavedSectorStructure {
                             structure_id: 2,
@@ -596,6 +597,7 @@ fn permanent_mastery_active_and_offscreen_parity() {
                             paused: false,
                             output_mode: ShipyardOutputMode::default(),
                             cycle_progress: 0.0,
+                            ore_remainder: 0.0,
                         },
                     ],
                     last_sim_elapsed_secs: 0.0,
@@ -644,8 +646,8 @@ fn permanent_mastery_active_and_offscreen_parity() {
 }
 
 #[test]
-fn save_v5_mastery_round_trip_rejects_v4_and_reset_clears_mastery() {
-    assert_eq!(SAVE_FORMAT_VERSION, 5);
+fn save_mastery_round_trip_rejects_older_version_and_reset_clears_mastery() {
+    assert_eq!(SAVE_FORMAT_VERSION, 6);
 
     let mut app = build_headless_sim_app(0x5A1E_0004);
     {
@@ -660,14 +662,18 @@ fn save_v5_mastery_round_trip_rejects_v4_and_reset_clears_mastery() {
     assert_eq!(validated.defense_gate_clears, 3);
     assert_eq!(validated.highest_defense_wave, 12);
 
-    // Older v4 envelope must be rejected cleanly
-    let old_raw = encoded.replacen("\"version\": 5", "\"version\": 4", 1);
+    // Older v5 envelope must be rejected cleanly
+    let old_raw = encoded.replacen(
+        &format!("\"version\": {SAVE_FORMAT_VERSION}"),
+        &format!("\"version\": {}", SAVE_FORMAT_VERSION - 1),
+        1,
+    );
     assert_ne!(old_raw, encoded);
     assert_eq!(
         decode_and_validate_save(&old_raw),
         Err(SaveValidationError::UnsupportedVersion {
-            found: 4,
-            expected: 5,
+            found: SAVE_FORMAT_VERSION - 1,
+            expected: SAVE_FORMAT_VERSION,
         })
     );
 

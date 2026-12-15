@@ -146,17 +146,23 @@ pub(super) fn spawn_economy_tab(
                     Color::srgb(0.78, 0.88, 0.95),
                 );
 
+                let mining_pct = (domain::stronghold::STRONGHOLD_MINING_BONUS * 100.0).round() as u32;
+                let overclock_pct =
+                    (domain::stronghold::CONQUEROR_WEAPON_DAMAGE_BONUS * 100.0).round() as u32;
+                let per_stronghold_supply = domain::fleet::SUPPLY_CAP_PER_STRONGHOLD;
                 let bonus_line = if conquest_state.liberated_count() == 0 {
-                    "Conquest Bonuses: None yet — destroy sector Alien Strongholds to unlock +50 Supply Cap, Raid Suppression & Mining/Weapon Buffs.".to_string()
+                    format!(
+                        "Conquest Bonuses: None yet — destroy sector Alien Strongholds to unlock +{per_stronghold_supply} Supply Cap, Raid Suppression & Mining/Weapon Buffs."
+                    )
                 } else {
-                    let supply_bonus = conquest_state.liberated_count() * 50;
+                    let supply_bonus = conquest_state.liberated_count() * per_stronghold_supply;
                     let overclock = if conquest_state.has_conqueror_overclock() {
-                        "  •  +15% Flagship Primary DMG"
+                        format!("  •  +{overclock_pct}% Flagship Primary DMG")
                     } else {
-                        ""
+                        String::new()
                     };
                     format!(
-                        "Active Conquest Bonuses: +{supply_bonus} Supply Cap  •  +25% Mining Ore in Liberated Sectors  •  Raids Suppressed{overclock}"
+                        "Active Conquest Bonuses: +{supply_bonus} Supply Cap  •  +{mining_pct}% Mining Ore in Liberated Sectors  •  Raids Suppressed{overclock}"
                     )
                 };
                 spawn_label(card, &bonus_line, 11.0, Color::srgb(0.45, 0.96, 0.72));

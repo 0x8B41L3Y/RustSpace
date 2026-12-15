@@ -1,6 +1,7 @@
 //! Control mode pill, fleet stance strip, Defense Gate wave banner & turret build bar,
 //! and open-sector Outpost build bar update systems.
 
+use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use domain::combat::is_destroyed;
@@ -11,9 +12,9 @@ use domain::sector::SectorId;
 use domain::settings::DisplaySettings;
 use domain::stronghold::sector_is_conquerable;
 use sim::{
-    ActiveSector, Alien, AsteroidNode, Boss, BossShieldPylon, DefensePhase, DefenseWaveState,
-    FleetCommandState, FleetStance, FleetUnit, Health, MiningHub, OutpostFactory, Player,
-    PlayerProgression, Position2D, SectorRegistry, WarpCore,
+    ActiveSector, Alien, AsteroidNode, Boss, BossShieldPylon, DefensePhase, DefenseTurret,
+    DefenseWaveState, FleetCommandState, FleetStance, FleetUnit, Health, MiningHub, OutpostFactory,
+    Player, PlayerProgression, Position2D, SectorRegistry, WarpCore,
 };
 
 use crate::input::{ControlMode, FleetSelection};
@@ -24,7 +25,7 @@ use super::super::dev_bar::{DevSkipWave10Button, DevWarpStrongholdButton};
 use super::super::theme::{
     CYAN_BORDER, EMERALD_BORDER, PANEL_BG, UiButtonStyle, active_glow_shadow, panel_shadow,
 };
-use super::super::{UiAction, UiState};
+use super::super::{BlocksWorldInput, UiAction, UiState};
 use super::spawn_panels::spawn_marked_hud_btn;
 use super::*;
 
@@ -32,6 +33,8 @@ pub(super) fn spawn_fleet_stance_strip(commands: &mut Commands, settings: &Displ
     commands
         .spawn((
             FleetStanceStripRoot,
+            BlocksWorldInput,
+            Hovered::default(),
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(12.0),
@@ -234,11 +237,14 @@ pub(in super::super) fn update_fleet_stance_bar_system(
     }
 
     if let Ok(mut sweep_btn_node) = sweep_nodes_q.p0().single_mut() {
-        sweep_btn_node.display = if *control_mode == ControlMode::TacticalCommand {
+        let next = if *control_mode == ControlMode::TacticalCommand {
             Display::Flex
         } else {
             Display::None
         };
+        if sweep_btn_node.display != next {
+            sweep_btn_node.display = next;
+        }
     }
 
     let active_order = sector_registry
@@ -247,11 +253,14 @@ pub(in super::super) fn update_fleet_stance_bar_system(
         .map(|d| d.sweep_order)
         .filter(|o| o.enabled);
     if let Ok(mut badge_node) = sweep_nodes_q.p1().single_mut() {
-        badge_node.display = if active_order.is_some() {
+        let next = if active_order.is_some() {
             Display::Flex
         } else {
             Display::None
         };
+        if badge_node.display != next {
+            badge_node.display = next;
+        }
     }
     if let Some(order) = active_order
         && let Ok(mut badge_text) = text_q.p1().single_mut()
@@ -267,7 +276,7 @@ pub(in super::super) fn update_fleet_stance_bar_system(
 
     for (btn, mut style, mut shadow) in &mut btn_q {
         let is_active = btn.0 == fleet_state.default_stance;
-        if is_active {
+        let (next_style, next_shadow) = if is_active {
             let active_style = match btn.0 {
                 FleetStance::Escort => UiButtonStyle::active(),
                 FleetStance::Engage => UiButtonStyle::amber(),
@@ -278,11 +287,15 @@ pub(in super::super) fn update_fleet_stance_bar_system(
                 FleetStance::Engage => Color::srgba(1.0, 0.72, 0.20, 0.85),
                 FleetStance::Hold => EMERALD_BORDER,
             };
-            *style = active_style;
-            *shadow = active_glow_shadow(glow);
+            (active_style, active_glow_shadow(glow))
         } else {
-            *style = UiButtonStyle::subtle();
-            *shadow = BoxShadow::default();
+            (UiButtonStyle::subtle(), BoxShadow::default())
+        };
+        if *style != next_style {
+            *style = next_style;
+        }
+        if *shadow != next_shadow {
+            *shadow = next_shadow;
         }
     }
 }
@@ -366,13 +379,19 @@ pub(in super::super) fn update_defense_hud_system(
         Display::None
     };
 
-    if let Ok(mut node) = banner_q.single_mut() {
+    if let Ok(mut node) = banner_q.single_mut()
+        && node.display != display
+    {
         node.display = display;
     }
-    if let Ok(mut node) = build_bar_q.single_mut() {
+    if let Ok(mut node) = build_bar_q.single_mut()
+        && node.display != display
+    {
         node.display = display;
     }
-    if let Ok(mut node) = dev_skip_q.single_mut() {
+    if let Ok(mut node) = dev_skip_q.single_mut()
+        && node.display != display
+    {
         node.display = display;
     }
     if let Ok(mut node) = dev_warp_q.single_mut() {
@@ -473,11 +492,14 @@ pub(in super::super) fn update_defense_hud_system(
     }
 
     if let Ok(mut start_node) = start_btn_q.single_mut() {
-        start_node.display = if matches!(defense_state.phase, DefensePhase::Prep { .. }) {
+        let next = if matches!(defense_state.phase, DefensePhase::Prep { .. }) {
             Display::Flex
         } else {
             Display::None
         };
+        if start_node.display != next {
+            start_node.display = next;
+        }
     }
 
     for (btn, mut style, mut shadow) in &mut turret_btns_q {
@@ -485,15 +507,18 @@ pub(in super::super) fn update_defense_hud_system(
         let affordable =
             progression.credits >= stats.credit_cost && progression.scrap >= stats.scrap_cost;
         let armed = fleet_selection.pending_turret == Some(btn.0);
-        if armed {
-            *style = UiButtonStyle::emerald();
-            *shadow = active_glow_shadow(EMERALD_BORDER);
+        let (next_style, next_shadow) = if armed {
+            (UiButtonStyle::emerald(), active_glow_shadow(EMERALD_BORDER))
         } else if affordable {
-            *style = UiButtonStyle::primary();
-            *shadow = BoxShadow::default();
+            (UiButtonStyle::primary(), BoxShadow::default())
         } else {
-            *style = UiButtonStyle::disabled();
-            *shadow = BoxShadow::default();
+            (UiButtonStyle::disabled(), BoxShadow::default())
+        };
+        if *style != next_style {
+            *style = next_style;
+        }
+        if *shadow != next_shadow {
+            *shadow = next_shadow;
         }
     }
 }
@@ -501,8 +526,8 @@ pub(in super::super) fn update_defense_hud_system(
 const OUTPOST_BUILD_PROXIMITY_SQ: f32 = 600.0 * 600.0;
 
 /// Shows/hides the open-sector `[OUTPOST BUILD]` toggle and Mining Hub / Turret Build Bar
-/// using smart contextual visibility (Tactical Command, within 600px of an allied outpost or
-/// asteroid resource node, or while the build bar / placement is active).
+/// using smart contextual visibility (Tactical Command, within 600px of an allied outpost,
+/// open-sector turret, or asteroid resource node, or while the build bar / placement is active).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(in super::super) fn update_outpost_hud_system(
     active_sector: Res<ActiveSector>,
@@ -516,6 +541,10 @@ pub(in super::super) fn update_outpost_hud_system(
         (&Position2D, &Health),
         (With<OutpostFactory>, Without<Player>, Without<MiningHub>),
     >,
+    turrets_q: Query<
+        (&DefenseTurret, &Position2D, &Health),
+        (Without<Player>, Without<MiningHub>, Without<OutpostFactory>),
+    >,
     asteroids_q: Query<
         &Position2D,
         (
@@ -523,6 +552,7 @@ pub(in super::super) fn update_outpost_hud_system(
             Without<Player>,
             Without<MiningHub>,
             Without<OutpostFactory>,
+            Without<DefenseTurret>,
         ),
     >,
     mut toggle_q: Query<&mut Node, (With<OutpostBuildToggleWrap>, Without<OutpostBuildBar>)>,
@@ -558,6 +588,10 @@ pub(in super::super) fn update_outpost_hud_system(
             !is_destroyed(hp.current) && pos.0.distance_squared(p) <= OUTPOST_BUILD_PROXIMITY_SQ
         }) || factories_q.iter().any(|(pos, hp)| {
             !is_destroyed(hp.current) && pos.0.distance_squared(p) <= OUTPOST_BUILD_PROXIMITY_SQ
+        }) || turrets_q.iter().any(|(turret, pos, hp)| {
+            turret.structure_id > 0
+                && !is_destroyed(hp.current)
+                && pos.0.distance_squared(p) <= OUTPOST_BUILD_PROXIMITY_SQ
         }) || asteroids_q
             .iter()
             .any(|pos| pos.0.distance_squared(p) <= OUTPOST_BUILD_PROXIMITY_SQ)
@@ -572,7 +606,7 @@ pub(in super::super) fn update_outpost_hud_system(
 
     let show_toggle =
         in_tactical || near_outpost_or_asteroid || ui_state.show_outpost_bar || has_pending;
-    let show_bar = in_tactical || ui_state.show_outpost_bar || has_pending;
+    let show_bar = ui_state.show_outpost_bar || has_pending;
 
     if let Ok(mut toggle_node) = toggle_q.single_mut() {
         let next = if show_toggle {
@@ -606,19 +640,23 @@ pub(in super::super) fn update_outpost_hud_system(
             && progression.scrap >= stats.scrap_cost
             && progression.ore >= stats.ore_cost;
         let armed = fleet_selection.pending_outpost_structure == Some(btn.0);
-        if armed {
-            *style = UiButtonStyle::emerald();
-            *shadow = active_glow_shadow(EMERALD_BORDER);
+        let (next_style, next_shadow) = if armed {
+            (UiButtonStyle::emerald(), active_glow_shadow(EMERALD_BORDER))
         } else if affordable {
-            *style = match btn.0 {
+            let base = match btn.0 {
                 StructureKind::MiningHub => UiButtonStyle::amber(),
                 StructureKind::Factory(_) => UiButtonStyle::emerald(),
                 StructureKind::Turret(_) => UiButtonStyle::primary(),
             };
-            *shadow = BoxShadow::default();
+            (base, BoxShadow::default())
         } else {
-            *style = UiButtonStyle::disabled();
-            *shadow = BoxShadow::default();
+            (UiButtonStyle::disabled(), BoxShadow::default())
+        };
+        if *style != next_style {
+            *style = next_style;
+        }
+        if *shadow != next_shadow {
+            *shadow = next_shadow;
         }
     }
 }

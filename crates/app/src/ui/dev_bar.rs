@@ -8,7 +8,7 @@ use bevy::ui_widgets::Button as UiButton;
 use sim::DevCommandMessage;
 
 use super::theme::{AMBER_BORDER, PANEL_BG, UiButtonStyle, panel_shadow};
-use super::{UiAction, spawn_small_button};
+use super::{BlocksWorldInput, UiAction, spawn_small_button};
 
 #[derive(Component)]
 pub(super) struct DevBarPanel;
@@ -58,6 +58,7 @@ pub(super) fn spawn_dev_bar(commands: &mut Commands) {
                 ))
                 .with_children(|btn| {
                     btn.spawn((
+                        Pickable::IGNORE,
                         Text::new("[EMPIRE • M]"),
                         TextFont {
                             font_size: FontSize::Px(12.0),
@@ -85,6 +86,7 @@ pub(super) fn spawn_dev_bar(commands: &mut Commands) {
                 ))
                 .with_children(|btn| {
                     btn.spawn((
+                        Pickable::IGNORE,
                         Text::new("[⚙ SETTINGS]"),
                         TextFont {
                             font_size: FontSize::Px(12.0),
@@ -111,6 +113,7 @@ pub(super) fn spawn_dev_bar(commands: &mut Commands) {
                 ))
                 .with_children(|btn| {
                     btn.spawn((
+                        Pickable::IGNORE,
                         Text::new("[DEV ~]"),
                         TextFont {
                             font_size: FontSize::Px(12.0),
@@ -123,6 +126,8 @@ pub(super) fn spawn_dev_bar(commands: &mut Commands) {
 
             col.spawn((
                 DevBarPanel,
+                BlocksWorldInput,
+                Hovered::default(),
                 Node {
                     display: Display::None,
                     flex_direction: FlexDirection::Column,

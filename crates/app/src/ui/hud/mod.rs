@@ -32,7 +32,7 @@ pub(super) use telemetry::{
 };
 
 #[derive(Resource)]
-pub(super) struct HudAnimationState {
+pub(crate) struct HudAnimationState {
     pub hp_ratio: f32,
     pub shield_ratio: f32,
     pub reactor_ratio: f32,

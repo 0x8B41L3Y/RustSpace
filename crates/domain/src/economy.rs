@@ -2,8 +2,8 @@
 //! and credit formatting.
 
 use crate::config::{
-    MAX_UPGRADE_TIER, SELL_BACK_RATE, UPGRADE_BASE_CREDIT_COST, UPGRADE_BASE_SCRAP_COST,
-    UPGRADE_STAT_MULTIPLIER, item_catalog,
+    MAX_UPGRADE_TIER, UPGRADE_BASE_CREDIT_COST, UPGRADE_BASE_SCRAP_COST, UPGRADE_STAT_MULTIPLIER,
+    item_catalog,
 };
 use crate::models::{InventoryItem, ItemType, ShopItem};
 
@@ -49,42 +49,10 @@ pub fn can_purchase_item(player_credits: u32, item: &ShopItem, owned_item_ids: &
     can_afford(player_credits, item.price) && !owned_item_ids.contains(&item.id)
 }
 
-/// Returns `true` if `item_id` is owned and not currently equipped in any slot.
-#[must_use]
-pub fn can_sell_item(
-    item_id: &str,
-    owned_item_ids: &[String],
-    equipped_laser_ids: &[String],
-    equipped_generator_ids: &[String],
-) -> bool {
-    owned_item_ids.iter().any(|id| id == item_id)
-        && !equipped_laser_ids.iter().any(|id| id == item_id)
-        && !equipped_generator_ids.iter().any(|id| id == item_id)
-}
-
-/// Computes sell-back credits (floored) for an item.
-#[must_use]
-pub fn calculate_sell_price(item_price: u32, sell_back_rate: f32) -> u32 {
-    let rate = sell_back_rate.max(0.0);
-    ((item_price as f32) * rate).floor() as u32
-}
-
-/// Computes sell-back credits using the default [`SELL_BACK_RATE`] (50%).
-#[must_use]
-pub fn default_sell_price(item_price: u32) -> u32 {
-    calculate_sell_price(item_price, SELL_BACK_RATE)
-}
-
 /// Deducts `item_price` from `player_credits`, returning `None` if unaffordable.
 #[must_use]
 pub const fn process_purchase(player_credits: u32, item_price: u32) -> Option<u32> {
     player_credits.checked_sub(item_price)
-}
-
-/// Adds `sell_price` to `player_credits` using saturating addition.
-#[must_use]
-pub const fn process_sale(player_credits: u32, sell_price: u32) -> u32 {
-    player_credits.saturating_add(sell_price)
 }
 
 /// Computes the Credit and Scrap cost to upgrade `item` to `item.tier + 1` (`25 Scrap + 5,000 Credits`).
@@ -154,7 +122,7 @@ mod tests {
     }
 
     #[test]
-    fn buy_and_sell_rules_enforce_ownership_and_equipped_state() {
+    fn purchase_rules_enforce_affordability_and_ownership() {
         let laser = get_shop_items(ShopCategory::Lasers).remove(0);
         assert!(can_purchase_item(10_000, &laser, &[]));
         assert!(!can_purchase_item(9_999, &laser, &[]));
@@ -164,22 +132,8 @@ mod tests {
             std::slice::from_ref(&laser.id)
         ));
 
-        assert!(can_sell_item(
-            &laser.id,
-            std::slice::from_ref(&laser.id),
-            &[],
-            &[]
-        ));
-        assert!(!can_sell_item(
-            &laser.id,
-            std::slice::from_ref(&laser.id),
-            std::slice::from_ref(&laser.id),
-            &[]
-        ));
-        assert_eq!(default_sell_price(10_000), 5_000);
         assert_eq!(process_purchase(10_000, 10_000), Some(0));
         assert_eq!(process_purchase(9_999, 10_000), None);
-        assert_eq!(process_sale(1_000, 5_000), 6_000);
     }
 
     #[test]

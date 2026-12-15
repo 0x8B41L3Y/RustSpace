@@ -3,15 +3,15 @@
 
 use std::f32::consts::TAU;
 
-use bevy::asset::RenderAssetUsages;
-use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use domain::combat::is_destroyed;
 use domain::sector::SectorId;
 use domain::stronghold::{AlienTurretKind, STRONGHOLD_EXCLUSION_RADIUS, stronghold_profile};
 use sim::{AlienDefenseTurret, Health, Position2D, StrongholdCore, StrongholdShieldPylon};
 
+use crate::meshes::build_2d_mesh;
 use crate::vfx::HitFlash;
+use crate::visuals::VectorAssets;
 
 const CULL_MARGIN_PX: f32 = 340.0;
 
@@ -34,20 +34,6 @@ pub struct StrongholdVectorAssets {
     pub pylon_mat: Handle<ColorMaterial>,
     pub turret_plasma_mat: Handle<ColorMaterial>,
     pub turret_beam_mat: Handle<ColorMaterial>,
-}
-
-fn build_2d_mesh(vertices: &[[f32; 3]], indices: &[u32]) -> Mesh {
-    let normals = vec![[0.0, 0.0, 1.0]; vertices.len()];
-    let uvs = vec![[0.0, 0.0]; vertices.len()];
-    let mut mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
-    );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vertices.to_vec());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    mesh.insert_indices(Indices::U32(indices.to_vec()));
-    mesh
 }
 
 fn build_stronghold_core_hull_mesh() -> Mesh {
@@ -202,27 +188,72 @@ pub fn attach_stronghold_visuals(
     }
 }
 
-/// Animates Stronghold meshes and draws viewport-culled energy tethers, barrier rings,
-/// exclusion perimeter indicators, and hostile Beam Pylon laser flashes.
+/// Animates Stronghold meshes, ticks `HitFlash` material swaps, and draws viewport-culled
+/// energy tethers, barrier rings, exclusion perimeter indicators, and hostile Beam Pylon flashes.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn animate_stronghold_and_draw_gizmos(
     time: Res<Time>,
     assets: Res<StrongholdVectorAssets>,
+    vector_assets: Res<VectorAssets>,
     mut gizmos: Gizmos,
     camera_q: Query<(&Transform, &Projection), With<Camera2d>>,
-    mut cores_q: Query<(&StrongholdCore, &Position2D, &Health, &mut Transform), Without<Camera2d>>,
+    mut cores_q: Query<
+        (
+            &StrongholdCore,
+            &Position2D,
+            &Health,
+            &mut Transform,
+            &mut HitFlash,
+            &mut MeshMaterial2d<ColorMaterial>,
+        ),
+        (
+            Without<Camera2d>,
+            Without<StrongholdCoreInner>,
+            Without<StrongholdShieldPylon>,
+            Without<AlienDefenseTurret>,
+        ),
+    >,
     mut inner_q: Query<
         (&ChildOf, &mut Transform, &mut MeshMaterial2d<ColorMaterial>),
         (
             With<StrongholdCoreInner>,
             Without<StrongholdCore>,
+            Without<StrongholdShieldPylon>,
+            Without<AlienDefenseTurret>,
             Without<Camera2d>,
         ),
     >,
-    pylons_q: Query<(&StrongholdShieldPylon, &Position2D, &Health)>,
-    turrets_q: Query<(&AlienDefenseTurret, &Position2D, &Health)>,
+    mut pylons_q: Query<
+        (
+            &StrongholdShieldPylon,
+            &Position2D,
+            &Health,
+            &mut HitFlash,
+            &mut MeshMaterial2d<ColorMaterial>,
+        ),
+        (
+            Without<StrongholdCore>,
+            Without<StrongholdCoreInner>,
+            Without<AlienDefenseTurret>,
+        ),
+    >,
+    mut turrets_q: Query<
+        (
+            &AlienDefenseTurret,
+            &Position2D,
+            &Health,
+            &mut HitFlash,
+            &mut MeshMaterial2d<ColorMaterial>,
+        ),
+        (
+            Without<StrongholdCore>,
+            Without<StrongholdCoreInner>,
+            Without<StrongholdShieldPylon>,
+        ),
+    >,
 ) {
     let t = time.elapsed_secs();
+    let dt = time.delta_secs();
     let visible = camera_q.single().ok().and_then(|(tf, proj)| {
         if let Projection::Orthographic(ortho) = proj {
             let half = (ortho.area.size() * 0.5) + Vec2::splat(CULL_MARGIN_PX);
@@ -233,7 +264,22 @@ pub fn animate_stronghold_and_draw_gizmos(
         }
     });
 
-    for (core, pos, hp, mut tf) in &mut cores_q {
+    for (core, pos, hp, mut tf, mut flash, mut mat) in &mut cores_q {
+        if flash.0 > 0.0 {
+            flash.0 = (flash.0 - dt).max(0.0);
+        }
+        let target_mat = if flash.0 > 0.0 {
+            &vector_assets.hit_flash_mat
+        } else {
+            match core.sector {
+                SectorId::CrimsonRift => &assets.crimson_core_mat,
+                _ => &assets.amber_core_mat,
+            }
+        };
+        if mat.0 != *target_mat {
+            mat.0 = target_mat.clone();
+        }
+
         if is_destroyed(hp.current) {
             continue;
         }
@@ -296,7 +342,18 @@ pub fn animate_stronghold_and_draw_gizmos(
         }
     }
 
-    for (pylon, pos, hp) in &pylons_q {
+    for (pylon, pos, hp, mut flash, mut mat) in &mut pylons_q {
+        if flash.0 > 0.0 {
+            flash.0 = (flash.0 - dt).max(0.0);
+        }
+        let target_mat = if flash.0 > 0.0 {
+            &vector_assets.hit_flash_mat
+        } else {
+            &assets.pylon_mat
+        };
+        if mat.0 != *target_mat {
+            mat.0 = target_mat.clone();
+        }
         if is_destroyed(hp.current) {
             continue;
         }
@@ -311,7 +368,21 @@ pub fn animate_stronghold_and_draw_gizmos(
         );
     }
 
-    for (turret, pos, hp) in &turrets_q {
+    for (turret, pos, hp, mut flash, mut mat) in &mut turrets_q {
+        if flash.0 > 0.0 {
+            flash.0 = (flash.0 - dt).max(0.0);
+        }
+        let target_mat = if flash.0 > 0.0 {
+            &vector_assets.hit_flash_mat
+        } else {
+            match turret.kind {
+                AlienTurretKind::PlasmaBattery => &assets.turret_plasma_mat,
+                AlienTurretKind::BeamPylon => &assets.turret_beam_mat,
+            }
+        };
+        if mat.0 != *target_mat {
+            mat.0 = target_mat.clone();
+        }
         if is_destroyed(hp.current) || turret.beam_flash_timer <= 0.0 {
             continue;
         }

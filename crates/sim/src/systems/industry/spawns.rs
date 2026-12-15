@@ -129,7 +129,6 @@ pub(super) fn spawn_mining_hub(
             structure_id,
             tier: clamped_tier,
             tether_radius: MINING_HUB_TETHER_RADIUS,
-            harvest_progress: 0.0,
             bot_rebuild_timer: MINING_BOT_REBUILD_DELAY_SECS,
         },
         Combatant {
@@ -430,6 +429,7 @@ pub(crate) fn snapshot_active_sector_outposts<'a>(
                 paused: false,
                 output_mode: ShipyardOutputMode::default(),
                 cycle_progress: 0.0,
+                ore_remainder: 0.0,
             });
         }
     }
@@ -448,6 +448,7 @@ pub(crate) fn snapshot_active_sector_outposts<'a>(
                 paused: false,
                 output_mode: ShipyardOutputMode::default(),
                 cycle_progress: 0.0,
+                ore_remainder: 0.0,
             });
         }
     }
@@ -470,6 +471,7 @@ pub(crate) fn snapshot_active_sector_outposts<'a>(
                 } else {
                     0.0
                 },
+                ore_remainder: 0.0,
             });
         }
     }

@@ -59,8 +59,8 @@ pub use resources::{
     SpatialIndex, WorldConfig,
 };
 pub use systems::{
-    SaveSnapshotInput, SimSet, SimUpdateSet, collect_sector_outposts_for_save, extract_save_data,
-    extract_save_data_from_world,
+    SaveSnapshotInput, SimSet, SimUpdateSet, collect_offscreen_raids_for_save,
+    collect_sector_outposts_for_save, extract_save_data, extract_save_data_from_world,
 };
 
 /// Fixed simulation timestep rate (60 Hz).

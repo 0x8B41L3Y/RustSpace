@@ -714,33 +714,53 @@ pub fn spawn_npc_nameplates(
 pub fn sync_npc_nameplates(
     mut commands: Commands,
     fleet_selection: Res<FleetSelection>,
-    camera_q: Query<&Projection, With<Camera2d>>,
+    camera_q: Query<(&Transform, &Projection), With<Camera2d>>,
     alien_q: Query<(&Alien, &Position2D, &StatusEffects), Without<NpcNameplate>>,
     ambient_q: Query<&Position2D, (With<AmbientShip>, Without<NpcNameplate>)>,
     fleet_q: Query<(&FleetUnit, &Position2D), Without<NpcNameplate>>,
     hub_q: Query<&Position2D, (With<MiningHub>, Without<NpcNameplate>)>,
     factory_q: Query<&Position2D, (With<OutpostFactory>, Without<NpcNameplate>)>,
     asteroid_q: Query<&Position2D, (With<AsteroidNode>, Without<NpcNameplate>)>,
-    mut plates_q: Query<(
-        Entity,
-        &NpcNameplate,
-        &mut NameplateCache,
-        &mut Transform,
-        &mut Text2d,
-        &mut Visibility,
-    )>,
+    mut plates_q: Query<
+        (
+            Entity,
+            &NpcNameplate,
+            &mut NameplateCache,
+            &mut Transform,
+            &mut Text2d,
+            &mut Visibility,
+        ),
+        Without<Camera2d>,
+    >,
 ) {
-    let cam_scale = camera_q.single().map_or(1.0, |proj| match proj {
-        Projection::Orthographic(ortho) => ortho.scale,
-        _ => 1.0,
+    let (cam_scale, viewport) = camera_q.single().ok().map_or((1.0, None), |(tf, proj)| {
+        let scale = match proj {
+            Projection::Orthographic(ortho) => ortho.scale,
+            _ => 1.0,
+        };
+        (
+            scale,
+            Some(crate::gizmos::compute_visible_aabb_with_margin(
+                tf, proj, 140.0,
+            )),
+        )
     });
+    let in_view = |p: Vec2| viewport.is_none_or(|v| v.contains(p));
     let total_fleet = fleet_q.iter().count();
     let hide_mass_fleet_plates = total_fleet > 24 || cam_scale > 1.8;
 
     for (plate_entity, plate, mut cache, mut transform, mut text, mut vis) in &mut plates_q {
         if let Ok((alien, pos, status)) = alien_q.get(plate.target) {
-            if *vis != Visibility::Inherited {
-                *vis = Visibility::Inherited;
+            let desired_vis = if in_view(pos.0) {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            if *vis != desired_vis {
+                *vis = desired_vis;
+            }
+            if desired_vis == Visibility::Hidden {
+                continue;
             }
             transform.translation.x = pos.0.x;
             transform.translation.y = pos.0.y - plate.y_offset;
@@ -767,15 +787,22 @@ pub fn sync_npc_nameplates(
                 };
             }
         } else if let Ok(pos) = ambient_q.get(plate.target) {
-            if *vis != Visibility::Inherited {
-                *vis = Visibility::Inherited;
+            let desired_vis = if in_view(pos.0) {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            if *vis != desired_vis {
+                *vis = desired_vis;
             }
-            transform.translation.x = pos.0.x;
-            transform.translation.y = pos.0.y - plate.y_offset;
-            transform.rotation = Quat::IDENTITY;
+            if desired_vis != Visibility::Hidden {
+                transform.translation.x = pos.0.x;
+                transform.translation.y = pos.0.y - plate.y_offset;
+                transform.rotation = Quat::IDENTITY;
+            }
         } else if let Ok((unit, pos)) = fleet_q.get(plate.target) {
             let is_selected = fleet_selection.is_selected(unit.id);
-            let desired_vis = if hide_mass_fleet_plates && !is_selected {
+            let desired_vis = if !in_view(pos.0) || (hide_mass_fleet_plates && !is_selected) {
                 Visibility::Hidden
             } else {
                 Visibility::Inherited
@@ -789,26 +816,47 @@ pub fn sync_npc_nameplates(
                 transform.rotation = Quat::IDENTITY;
             }
         } else if let Ok(pos) = hub_q.get(plate.target) {
-            if *vis != Visibility::Inherited {
-                *vis = Visibility::Inherited;
+            let desired_vis = if in_view(pos.0) {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            if *vis != desired_vis {
+                *vis = desired_vis;
             }
-            transform.translation.x = pos.0.x;
-            transform.translation.y = pos.0.y - plate.y_offset;
-            transform.rotation = Quat::IDENTITY;
+            if desired_vis != Visibility::Hidden {
+                transform.translation.x = pos.0.x;
+                transform.translation.y = pos.0.y - plate.y_offset;
+                transform.rotation = Quat::IDENTITY;
+            }
         } else if let Ok(pos) = factory_q.get(plate.target) {
-            if *vis != Visibility::Inherited {
-                *vis = Visibility::Inherited;
+            let desired_vis = if in_view(pos.0) {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            if *vis != desired_vis {
+                *vis = desired_vis;
             }
-            transform.translation.x = pos.0.x;
-            transform.translation.y = pos.0.y - plate.y_offset;
-            transform.rotation = Quat::IDENTITY;
+            if desired_vis != Visibility::Hidden {
+                transform.translation.x = pos.0.x;
+                transform.translation.y = pos.0.y - plate.y_offset;
+                transform.rotation = Quat::IDENTITY;
+            }
         } else if let Ok(pos) = asteroid_q.get(plate.target) {
-            if *vis != Visibility::Inherited {
-                *vis = Visibility::Inherited;
+            let desired_vis = if in_view(pos.0) {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            if *vis != desired_vis {
+                *vis = desired_vis;
             }
-            transform.translation.x = pos.0.x;
-            transform.translation.y = pos.0.y - plate.y_offset;
-            transform.rotation = Quat::IDENTITY;
+            if desired_vis != Visibility::Hidden {
+                transform.translation.x = pos.0.x;
+                transform.translation.y = pos.0.y - plate.y_offset;
+                transform.rotation = Quat::IDENTITY;
+            }
         } else {
             commands.entity(plate_entity).despawn();
         }

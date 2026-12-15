@@ -196,7 +196,20 @@ pub fn process_conquest_commands_system(
     mut replay_msgs: MessageReader<LaunchReplaySiegeMessage>,
     mut dev_msgs: MessageReader<DevCommandMessage>,
     mut alert_msgs: MessageWriter<EmpireAlertMessage>,
-    cores_q: Query<(&StrongholdCore, &Health)>,
+    cores_q: Query<(Entity, &StrongholdCore, &Health)>,
+    pylons_q: Query<(Entity, &StrongholdShieldPylon), Without<StrongholdCore>>,
+    turrets_q: Query<
+        (Entity, &AlienDefenseTurret),
+        (Without<StrongholdCore>, Without<StrongholdShieldPylon>),
+    >,
+    garrison_q: Query<
+        (Entity, &StrongholdGarrisonMember),
+        (
+            Without<StrongholdCore>,
+            Without<StrongholdShieldPylon>,
+            Without<AlienDefenseTurret>,
+        ),
+    >,
     mut player_q: Query<(&mut Position2D, &mut Transform), With<Player>>,
     mut wing_q: Query<
         (&FleetUnit, &mut Position2D, &mut Transform),
@@ -209,7 +222,7 @@ pub fn process_conquest_commands_system(
         }
         let already_live_core = cores_q
             .iter()
-            .any(|(c, hp)| c.sector == msg.sector && !is_destroyed(hp.current));
+            .any(|(_, c, hp)| c.sector == msg.sector && !is_destroyed(hp.current));
         let already_live_boss = conquest_state
             .active_stronghold_boss
             .is_some_and(|b| b.sector == msg.sector);
@@ -220,6 +233,27 @@ pub fn process_conquest_commands_system(
         conquest_state.replay_siege_sector = Some(msg.sector);
         let sec_name = sector_definition(msg.sector).name;
         if active_sector.current == msg.sector {
+            // Defensively clear any leftover stronghold structures/garrison so turrets can never stack.
+            for (e, c, _) in &cores_q {
+                if c.sector == msg.sector {
+                    commands.entity(e).despawn();
+                }
+            }
+            for (e, p) in &pylons_q {
+                if p.sector == msg.sector {
+                    commands.entity(e).despawn();
+                }
+            }
+            for (e, t) in &turrets_q {
+                if t.sector == msg.sector {
+                    commands.entity(e).despawn();
+                }
+            }
+            for (e, g) in &garrison_q {
+                if g.sector == msg.sector {
+                    commands.entity(e).despawn();
+                }
+            }
             spawn_sector_stronghold(&mut commands, msg.sector, true);
             alert_msgs.write(EmpireAlertMessage {
                 severity: AlertSeverity::Warning,
@@ -458,6 +492,14 @@ pub fn stronghold_destruction_and_liberation_system(
         (Entity, &StrongholdCore, &Position2D, &Health),
         (Without<StrongholdShieldPylon>, Without<AlienDefenseTurret>),
     >,
+    garrison_q: Query<
+        (Entity, &StrongholdGarrisonMember),
+        (
+            Without<StrongholdShieldPylon>,
+            Without<AlienDefenseTurret>,
+            Without<StrongholdCore>,
+        ),
+    >,
 ) {
     let (mut alive_amber, mut alive_crimson) = (0u8, 0u8);
     for (_, pylon, _, hp) in &pylon_q {
@@ -553,6 +595,29 @@ pub fn stronghold_destruction_and_liberation_system(
 
         res.conquest_state.active_stronghold_boss = None;
         let sector = active_boss.sector;
+
+        // Despawn all surviving hostile perimeter turrets, pylons, cores, and garrison for this sector.
+        for (e, t, _) in &turret_q {
+            if t.sector == sector {
+                commands.entity(e).despawn();
+            }
+        }
+        for (e, p, _, _) in &pylon_q {
+            if p.sector == sector {
+                commands.entity(e).despawn();
+            }
+        }
+        for (e, c, _, _) in &core_q {
+            if c.sector == sector {
+                commands.entity(e).despawn();
+            }
+        }
+        for (e, g) in &garrison_q {
+            if g.sector == sector {
+                commands.entity(e).despawn();
+            }
+        }
+
         let is_replay = active_boss.is_replay;
         let is_first_liberation = if is_replay {
             res.conquest_state.replay_siege_sector = None;

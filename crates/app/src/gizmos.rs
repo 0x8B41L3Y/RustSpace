@@ -29,34 +29,58 @@ const CULL_MARGIN_PX: f32 = 120.0;
 const TACTICAL_GRID_CELL_PX: f32 = 256.0;
 
 #[derive(Clone, Copy)]
-struct ViewportAabb {
-    min: Vec2,
-    max: Vec2,
+pub(crate) struct ViewportAabb {
+    pub(crate) min: Vec2,
+    pub(crate) max: Vec2,
 }
 
 impl ViewportAabb {
     #[inline]
-    fn contains(self, pos: Vec2) -> bool {
+    #[must_use]
+    pub(crate) fn contains(self, pos: Vec2) -> bool {
         pos.x >= self.min.x && pos.x <= self.max.x && pos.y >= self.min.y && pos.y <= self.max.y
+    }
+
+    #[inline]
+    #[must_use]
+    pub(crate) fn contains_with_margin(self, pos: Vec2, extra_margin: f32) -> bool {
+        pos.x >= self.min.x - extra_margin
+            && pos.x <= self.max.x + extra_margin
+            && pos.y >= self.min.y - extra_margin
+            && pos.y <= self.max.y + extra_margin
     }
 }
 
-fn compute_visible_aabb(cam_transform: &Transform, projection: &Projection) -> ViewportAabb {
+pub(crate) fn compute_visible_aabb_with_margin(
+    cam_transform: &Transform,
+    projection: &Projection,
+    margin_px: f32,
+) -> ViewportAabb {
     let center = cam_transform.translation.truncate();
     if let Projection::Orthographic(ortho) = projection
         && ortho.area.width() > 1.0
         && ortho.area.height() > 1.0
     {
         return ViewportAabb {
-            min: center + ortho.area.min - Vec2::splat(CULL_MARGIN_PX),
-            max: center + ortho.area.max + Vec2::splat(CULL_MARGIN_PX),
+            min: center + ortho.area.min - Vec2::splat(margin_px),
+            max: center + ortho.area.max + Vec2::splat(margin_px),
         };
     }
     let fallback_half = Vec2::new(1400.0, 900.0);
     ViewportAabb {
-        min: center - fallback_half - Vec2::splat(CULL_MARGIN_PX),
-        max: center + fallback_half + Vec2::splat(CULL_MARGIN_PX),
+        min: center - fallback_half - Vec2::splat(margin_px),
+        max: center + fallback_half + Vec2::splat(margin_px),
     }
+}
+
+fn compute_visible_aabb(cam_transform: &Transform, projection: &Projection) -> ViewportAabb {
+    compute_visible_aabb_with_margin(cam_transform, projection, CULL_MARGIN_PX)
+}
+
+#[derive(Default)]
+pub struct BuildGhostScratch {
+    existing_hubs: Vec<Position>,
+    existing_other: Vec<Position>,
 }
 
 #[derive(SystemParam)]
@@ -68,13 +92,14 @@ pub struct GizmoWorldState<'w, 's> {
     player_input: Res<'w, PlayerInput>,
     progression: Res<'w, PlayerProgression>,
     stronghold_q: Query<'w, 's, (&'static Position2D, &'static Health), With<StrongholdCore>>,
+    ghost_scratch: Local<'s, BuildGhostScratch>,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn draw_world_gizmos(
     time: Res<Time>,
     mut gizmos: Gizmos,
-    state: GizmoWorldState,
+    mut state: GizmoWorldState,
     camera_q: Query<(&Transform, &Projection), With<Camera2d>>,
     player_q: Query<(&Position2D, &AimState, &Health, &Shield), With<Player>>,
     alien_q: Query<
@@ -551,15 +576,18 @@ pub fn draw_world_gizmos(
         && let Some(kind) = fleet_selection.pending_outpost_structure
     {
         let cursor = player_input.aim_world_pos;
-        let existing_hubs: Vec<Position> = hub_q
-            .iter()
-            .map(|(_, p, _, _)| from_bevy_vec2(p.0))
-            .collect();
-        let existing_other: Vec<Position> = turret_q
-            .iter()
-            .map(|(_, p, _, _)| from_bevy_vec2(p.0))
-            .chain(factory_q.iter().map(|(_, p, _, _)| from_bevy_vec2(p.0)))
-            .collect();
+        state.ghost_scratch.existing_hubs.clear();
+        state
+            .ghost_scratch
+            .existing_hubs
+            .extend(hub_q.iter().map(|(_, p, _, _)| from_bevy_vec2(p.0)));
+        state.ghost_scratch.existing_other.clear();
+        state.ghost_scratch.existing_other.extend(
+            turret_q
+                .iter()
+                .map(|(_, p, _, _)| from_bevy_vec2(p.0))
+                .chain(factory_q.iter().map(|(_, p, _, _)| from_bevy_vec2(p.0))),
+        );
         let asteroids = sector_asteroid_nodes(active_sector.current);
         let active_stronghold_pos = state
             .stronghold_q
@@ -576,8 +604,8 @@ pub fn draw_world_gizmos(
                 active_sector.current,
                 kind,
                 from_bevy_vec2(cursor),
-                &existing_hubs,
-                &existing_other,
+                &state.ghost_scratch.existing_hubs,
+                &state.ghost_scratch.existing_other,
                 &asteroids,
                 active_stronghold_pos,
             )
@@ -663,10 +691,11 @@ pub fn draw_world_gizmos(
             Color::srgba(0.35, 1.8, 2.2, 0.22),
         );
 
-        let existing: Vec<Position> = turret_q
-            .iter()
-            .map(|(_, p, _, _)| from_bevy_vec2(p.0))
-            .collect();
+        state.ghost_scratch.existing_other.clear();
+        state
+            .ghost_scratch
+            .existing_other
+            .extend(turret_q.iter().map(|(_, p, _, _)| from_bevy_vec2(p.0)));
         let cursor = player_input.aim_world_pos;
         let stats = turret_stats(kind);
         let affordable =
@@ -675,7 +704,7 @@ pub fn draw_world_gizmos(
             && can_place_turret(
                 from_bevy_vec2(cursor),
                 core_pos,
-                &existing,
+                &state.ghost_scratch.existing_other,
                 config.world_bounds(),
             )
             .is_ok();

@@ -37,8 +37,8 @@ use domain::save::SavedFleetUnit;
 use domain::sector::SectorId;
 use domain::spatial::SpatialGrid;
 use domain::stronghold::{
-    CONQUEROR_WEAPON_DAMAGE_BONUS, flagship_conquest_damage_mult, sector_can_experience_raids,
-    sector_is_conquerable, sector_mining_bonus_mult,
+    flagship_conquest_damage_mult, sector_can_experience_raids, sector_is_conquerable,
+    sector_mining_bonus_mult,
 };
 
 use crate::components::FleetStance;
@@ -1096,20 +1096,24 @@ impl ConquestState {
     }
 
     pub fn flagship_damage_mult(&self) -> f32 {
-        let bonus_active = flagship_conquest_damage_mult(&self.liberated_sectors);
-        if bonus_active > 1.0 {
-            1.0 + CONQUEROR_WEAPON_DAMAGE_BONUS
-        } else {
-            1.0
-        }
+        flagship_conquest_damage_mult(&self.liberated_sectors)
     }
 
     pub fn can_experience_raids(&self, sector: SectorId) -> bool {
         sector_can_experience_raids(sector, &self.liberated_sectors)
     }
 
-    pub fn clear_transient_siege_boss(&mut self) {
-        self.active_stronghold_boss = None;
-        self.replay_siege_sector = None;
+    /// Clears transient siege boss / replay state scoped strictly to `departed_sector`,
+    /// never wiping a Replay Siege armed for a different sector.
+    pub fn clear_transient_siege_for_sector(&mut self, departed_sector: SectorId) {
+        if self
+            .active_stronghold_boss
+            .is_some_and(|b| b.sector == departed_sector)
+        {
+            self.active_stronghold_boss = None;
+        }
+        if self.replay_siege_sector == Some(departed_sector) {
+            self.replay_siege_sector = None;
+        }
     }
 }

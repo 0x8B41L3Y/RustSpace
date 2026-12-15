@@ -29,7 +29,7 @@ pub use commands::{OutpostCommandMessages, process_outpost_commands_system};
 pub use overview::refresh_empire_overview_system;
 pub use production::{mining_hub_and_bots_system, outpost_factory_production_system};
 pub(super) use raids::promote_offscreen_raid_to_live;
-pub use raids::sector_base_raid_system;
+pub use raids::{collect_offscreen_raids_for_save, sector_base_raid_system};
 pub use spawns::collect_sector_outposts_for_save;
 pub(super) use spawns::{
     restore_sector_outposts, snapshot_active_sector_outposts, spawn_outpost_turret,

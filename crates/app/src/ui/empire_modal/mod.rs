@@ -106,18 +106,22 @@ pub(in super::super) fn spawn_empire_modal(
                 );
 
                 if conquest_state.has_conqueror_overclock() {
+                    let overclock_pct =
+                        (domain::stronghold::CONQUEROR_WEAPON_DAMAGE_BONUS * 100.0).round() as u32;
                     spawn_label(
                         strip,
-                        "OVERCLOCK: +15% PRIMARY DMG",
+                        &format!("OVERCLOCK: +{overclock_pct}% PRIMARY DMG"),
                         11.5,
                         Color::srgb(1.0, 0.62, 0.35),
                     );
                 }
 
                 if defense_state.has_mastery() {
+                    let mastery_pct =
+                        (domain::defense::GALAXY_GATE_MASTERY_BONUS * 100.0).round() as u32;
                     spawn_label(
                         strip,
-                        "MASTERY: +15% TURRET/FLEET",
+                        &format!("MASTERY: +{mastery_pct}% TURRET/FLEET"),
                         11.5,
                         Color::srgb(1.0, 0.86, 0.34),
                     );

@@ -8,9 +8,9 @@ use domain::empire::AlertSeverity;
 use domain::fleet::{MAX_SECTOR_FLEET_UNITS, SavedGarrisonUnit, fleet_unit_stats};
 use domain::industry::{
     FactoryKind, ForgeRecipe, MINING_HUB_TETHER_RADIUS, ShipyardOutputMode, ShipyardRecipe,
-    StructureKind, best_asteroid_grade_near, calculate_offscreen_ore_yield_with_bonus,
-    factory_has_power, factory_stats, sector_asteroid_nodes, sector_supports_outposts,
-    step_factory_cycle, structure_max_pools_with_mastery,
+    StructureKind, best_asteroid_grade_near, factory_has_power, factory_stats,
+    sector_asteroid_nodes, sector_supports_outposts, step_factory_cycle,
+    step_offscreen_ore_yield_with_bonus, structure_max_pools_with_mastery,
 };
 use domain::repair::{
     FLEET_HULL_REPAIR_RATE_PER_SEC, SHIP_SHIELD_REGEN_RATE_PER_SEC,
@@ -208,7 +208,7 @@ pub fn background_sector_production_system(
             .map(|s| s.structure_id)
             .collect();
 
-        for st in &data.structures {
+        for st in &mut data.structures {
             if st.hp <= 0.0 {
                 continue;
             }
@@ -216,12 +216,14 @@ pub fn background_sector_production_system(
                 StructureKind::MiningHub => {
                     let best_grade =
                         best_asteroid_grade_near(st.position, MINING_HUB_TETHER_RADIUS, &asteroids);
-                    let ore = calculate_offscreen_ore_yield_with_bonus(
+                    let (ore, next_remainder) = step_offscreen_ore_yield_with_bonus(
                         elapsed,
                         st.tier,
                         best_grade,
                         res.conquest_state.mining_bonus_mult(sector_id),
+                        st.ore_remainder,
                     );
+                    st.ore_remainder = next_remainder;
                     if ore > 0 {
                         res.progression.ore = res.progression.ore.saturating_add(ore);
                         msgs.ore_msgs.write(OreDepositedMessage {

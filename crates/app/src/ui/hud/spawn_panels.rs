@@ -13,9 +13,9 @@ use domain::industry::{
 };
 use domain::settings::DisplaySettings;
 
-use super::super::UiAction;
 use super::super::theme::{EMERALD_BORDER, PANEL_BG, UiButtonStyle, panel_shadow};
 use super::super::widgets::{spawn_label, spawn_styled_button_with};
+use super::super::{BlocksWorldInput, UiAction};
 use super::*;
 
 pub(super) fn spawn_build_bars(commands: &mut Commands) {
@@ -36,6 +36,8 @@ pub(super) fn spawn_build_bars(commands: &mut Commands) {
         .with_children(|center| {
             center
                 .spawn((
+                    BlocksWorldInput,
+                    Hovered::default(),
                     Node {
                         flex_direction: FlexDirection::Row,
                         align_items: AlignItems::Center,
@@ -114,9 +116,9 @@ pub(super) fn spawn_build_bars(commands: &mut Commands) {
             Pickable::IGNORE,
             Node {
                 position_type: PositionType::Absolute,
-                bottom: Val::Px(82.0),
-                left: Val::Px(0.0),
-                right: Val::Px(0.0),
+                bottom: Val::Px(74.0),
+                left: Val::Px(148.0),
+                right: Val::Px(148.0),
                 justify_content: JustifyContent::Center,
                 display: Display::None,
                 ..default()
@@ -125,10 +127,15 @@ pub(super) fn spawn_build_bars(commands: &mut Commands) {
         .with_children(|center| {
             center
                 .spawn((
+                    BlocksWorldInput,
+                    Hovered::default(),
                     Node {
                         flex_direction: FlexDirection::Row,
+                        flex_wrap: FlexWrap::Wrap,
+                        justify_content: JustifyContent::Center,
                         align_items: AlignItems::Center,
                         column_gap: Val::Px(6.0),
+                        row_gap: Val::Px(4.0),
                         padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
                         border: UiRect::all(Val::Px(1.5)),
                         border_radius: BorderRadius::all(Val::Px(6.0)),
@@ -192,11 +199,15 @@ pub(super) fn spawn_hub_inspector_card(commands: &mut Commands, settings: &Displ
     commands
         .spawn((
             HubInspectorCard,
+            BlocksWorldInput,
+            Hovered::default(),
             Node {
                 position_type: PositionType::Absolute,
                 right: Val::Px(12.0),
                 bottom: Val::Px(settings.hud.minimap_size.inspector_bottom_offset()),
                 width: Val::Px(264.0),
+                max_height: Val::Vh(46.0),
+                overflow: Overflow::scroll_y(),
                 padding: UiRect::all(Val::Px(10.0)),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(6.0),
@@ -364,11 +375,15 @@ pub(super) fn spawn_factory_inspector_card(commands: &mut Commands, settings: &D
     commands
         .spawn((
             FactoryInspectorCard,
+            BlocksWorldInput,
+            Hovered::default(),
             Node {
                 position_type: PositionType::Absolute,
                 right: Val::Px(12.0),
                 bottom: Val::Px(settings.hud.minimap_size.inspector_bottom_offset()),
                 width: Val::Px(286.0),
+                max_height: Val::Vh(46.0),
+                overflow: Overflow::scroll_y(),
                 padding: UiRect::all(Val::Px(10.0)),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(6.0),

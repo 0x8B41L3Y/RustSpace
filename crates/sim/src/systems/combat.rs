@@ -2,7 +2,7 @@
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use domain::boss::clamp_boss_phase1_hp;
+use domain::boss::clamp_boss_phase_hp;
 use domain::combat::{
     calculate_reward_healing, calculate_shield_drain, distribute_damage, is_destroyed,
 };
@@ -259,7 +259,7 @@ pub(super) fn apply_combat_hit(
             let prev_hp = health.current;
             let dmg = distribute_damage(damage, shield.current, health.current, shield_ratio);
             let final_hp = if let Some(b) = boss {
-                clamp_boss_phase1_hp(dmg.remaining_hp, health.max, b.phase, b.lockdown_completed)
+                clamp_boss_phase_hp(dmg.remaining_hp, health.max, b.phase, b.lockdown_completed)
             } else {
                 dmg.remaining_hp
             };
@@ -378,14 +378,14 @@ pub(super) fn apply_combat_hit(
                 mut tdmg_timer,
                 tboss,
                 tpylon,
-                _,
+                (tsh_core, tsh_pylon, tsh_turret),
             )) = combatants_q.get_mut(thorns_target)
         {
             let thorns_dmg = damage * player_thorns_ratio;
             let prev_hp = thp.current;
             let tdmg = distribute_damage(thorns_dmg, tsh.current, thp.current, SHIELD_DAMAGE_RATIO);
             let final_hp = if let Some(b) = tboss {
-                clamp_boss_phase1_hp(tdmg.remaining_hp, thp.max, b.phase, b.lockdown_completed)
+                clamp_boss_phase_hp(tdmg.remaining_hp, thp.max, b.phase, b.lockdown_completed)
             } else {
                 tdmg.remaining_hp
             };
@@ -409,6 +409,9 @@ pub(super) fn apply_combat_hit(
                 .map(|a| a.id)
                 .or_else(|| tboss.map(|b| b.id))
                 .or_else(|| tpylon.map(|_| te.to_bits()))
+                .or_else(|| tsh_core.map(|_| te.to_bits()))
+                .or_else(|| tsh_pylon.map(|_| te.to_bits()))
+                .or_else(|| tsh_turret.map(|_| te.to_bits()))
             {
                 msgs.alien_hit.write(AlienHitMessage {
                     alien_entity: te,
@@ -469,7 +472,7 @@ pub(super) fn apply_combat_hit(
                     mut jdmg_timer,
                     jboss,
                     jpylon,
-                    _,
+                    (jsh_core, jsh_pylon, jsh_turret),
                 )) = combatants_q.get_mut(jump_entity)
                 && !is_destroyed(jhp.current)
             {
@@ -477,7 +480,7 @@ pub(super) fn apply_combat_hit(
                 let dmg =
                     distribute_damage(chain_damage, jsh.current, jhp.current, SHIELD_DAMAGE_RATIO);
                 let final_hp = if let Some(b) = jboss {
-                    clamp_boss_phase1_hp(dmg.remaining_hp, jhp.max, b.phase, b.lockdown_completed)
+                    clamp_boss_phase_hp(dmg.remaining_hp, jhp.max, b.phase, b.lockdown_completed)
                 } else {
                     dmg.remaining_hp
                 };
@@ -501,6 +504,9 @@ pub(super) fn apply_combat_hit(
                     .map(|a| a.id)
                     .or_else(|| jboss.map(|b| b.id))
                     .or_else(|| jpylon.map(|_| je.to_bits()))
+                    .or_else(|| jsh_core.map(|_| je.to_bits()))
+                    .or_else(|| jsh_pylon.map(|_| je.to_bits()))
+                    .or_else(|| jsh_turret.map(|_| je.to_bits()))
                 {
                     msgs.alien_hit.write(AlienHitMessage {
                         alien_entity: je,
@@ -731,7 +737,7 @@ pub fn player_death_and_respawn_system(
         res.alien_respawns.timers.clear();
         res.box_respawns.timers.clear();
         res.defense_state.reset_run_state();
-        res.conquest_state.clear_transient_siege_boss();
+        res.conquest_state.clear_transient_siege_for_sector(from);
 
         res.active_sector.current = SectorId::FrontierBay;
         let has_mastery = res.defense_state.has_mastery();

@@ -6,7 +6,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{MAX_UPGRADE_TIER, item_catalog, reactor_core_catalog};
+use crate::config::{BASE_SAFE_ZONE, MAX_UPGRADE_TIER, item_catalog, reactor_core_catalog};
 use crate::defense::has_defense_gate_mastery;
 use crate::equipment::{
     calculate_effective_max_shield, calculate_equipment_bonuses, trim_loadout_for_hull,
@@ -31,7 +31,7 @@ use crate::sector::{SectorId, sector_definition};
 use crate::stronghold::{sector_can_experience_raids, sector_is_conquerable};
 
 /// Current save file schema version.
-pub const SAVE_FORMAT_VERSION: u32 = 5;
+pub const SAVE_FORMAT_VERSION: u32 = 6;
 
 /// Maximum accepted raw JSON size (1 MiB) to guard against oversized/corrupt inputs.
 pub const MAX_SAVE_JSON_BYTES: usize = 1024 * 1024;
@@ -302,6 +302,7 @@ pub fn validate_and_normalize_save_data(
             check_non_negative_finite(structure.hp, "sector_outposts.hp")?;
             check_non_negative_finite(structure.shield, "sector_outposts.shield")?;
             check_non_negative_finite(structure.cycle_progress, "sector_outposts.cycle_progress")?;
+            check_non_negative_finite(structure.ore_remainder, "sector_outposts.ore_remainder")?;
         }
         for unit in &sector_state.garrison_units {
             check_non_negative_finite(unit.hp, "sector_outposts.garrison_units.hp")?;
@@ -457,7 +458,12 @@ pub fn validate_and_normalize_save_data(
         }
     }
 
-    // 7. Normalize: clamp player_pos to sector bounds, deduplicate reactors/hulls, trim loadout
+    // 7. Normalize: redirect imported DefenseGate saves cleanly to FrontierBay Base Safe Zone,
+    // clamp player_pos to sector bounds, deduplicate reactors/hulls, trim loadout
+    if data.sector == SectorId::DefenseGate {
+        data.sector = SectorId::FrontierBay;
+        data.player_pos = BASE_SAFE_ZONE.center();
+    }
     let sector_def = sector_definition(data.sector);
     data.player_pos = clamp_to_world_bounds(data.player_pos, sector_def.world_bounds);
 
@@ -613,6 +619,7 @@ pub fn validate_and_normalize_save_data(
             st.hp = st.hp.min(max_hp);
             st.shield = st.shield.min(max_shield);
             st.cycle_progress = st.cycle_progress.clamp(0.0, 0.999_999);
+            st.ore_remainder = st.ore_remainder.clamp(0.0, 0.999_999);
             seen_structure_ids.push(st.structure_id);
             valid_structures.push(st);
         }
@@ -815,6 +822,7 @@ mod tests {
                     paused: false,
                     output_mode: crate::industry::ShipyardOutputMode::default(),
                     cycle_progress: 0.35,
+                    ore_remainder: 0.42,
                 }],
                 last_sim_elapsed_secs: 42.5,
                 garrison_units: vec![SavedGarrisonUnit {
@@ -1164,6 +1172,7 @@ mod tests {
                 paused: false,
                 output_mode: crate::industry::ShipyardOutputMode::default(),
                 cycle_progress: 0.0,
+                ore_remainder: 0.0,
             });
 
         let decoded_mastery =
@@ -1325,6 +1334,7 @@ mod tests {
                 paused: false,
                 output_mode: crate::industry::ShipyardOutputMode::default(),
                 cycle_progress: 0.0,
+                ore_remainder: 0.0,
             })
             .collect();
 
@@ -1352,5 +1362,20 @@ mod tests {
             decoded.sector_outposts[0].structures.len(),
             MAX_STRUCTURES_PER_SECTOR
         );
+    }
+
+    #[test]
+    fn imported_defense_gate_save_normalizes_to_frontier_bay_safe_zone_and_preserves_ore_remainder()
+    {
+        let mut data = sample_save_data();
+        data.sector = SectorId::DefenseGate;
+        data.player_pos = Position::new(1_600.0, 1_200.0);
+        data.sector_outposts[0].structures[0].ore_remainder = 0.75;
+
+        let encoded = encode_save(&data, 500).unwrap();
+        let decoded = decode_and_validate_save(&encoded).expect("DefenseGate save must normalize");
+        assert_eq!(decoded.sector, SectorId::FrontierBay);
+        assert_eq!(decoded.player_pos, BASE_SAFE_ZONE.center());
+        assert!((decoded.sector_outposts[0].structures[0].ore_remainder - 0.75).abs() < 1e-5);
     }
 }

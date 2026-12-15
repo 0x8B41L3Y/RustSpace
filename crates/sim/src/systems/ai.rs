@@ -13,7 +13,7 @@ use domain::ai::{
     calculate_strafe_velocity, determine_alien_behavior, is_sniper_telegraph_locked,
     should_alien_shoot,
 };
-use domain::boss::clamp_boss_phase1_hp;
+use domain::boss::clamp_boss_phase_hp;
 use domain::combat::{distribute_damage, is_destroyed};
 use domain::config::{SHIELD_DAMAGE_RATIO, alien_stats};
 use domain::defense::WARP_CORE_POSITION;
@@ -33,9 +33,10 @@ use domain::status_effects::{
 use domain::stronghold::sector_ambient_respawn_delay_mult;
 
 use crate::components::{
-    Alien, AlienWander, Boss, BossShieldPylon, CombatDamageTimer, Combatant, FireCooldown, Health,
-    JuggernautBarrage, LaserProjectile, Position2D, RaiderTarget, SectorScoped, Shield,
-    ShieldTether, SniperTelegraph, SquadMember, StatusEffects, SwarmerLunge,
+    Alien, AlienDefenseTurret, AlienWander, Boss, BossShieldPylon, CombatDamageTimer, Combatant,
+    FireCooldown, Health, JuggernautBarrage, LaserProjectile, Position2D, RaiderTarget,
+    SectorScoped, Shield, ShieldTether, SniperTelegraph, SquadMember, StatusEffects,
+    StrongholdCore, StrongholdShieldPylon, SwarmerLunge,
 };
 use crate::messages::{AlienHitMessage, TelegraphCueKind, TelegraphCueMessage};
 use crate::resources::{
@@ -54,6 +55,7 @@ const SWARMER_SNAP_BOLT_DAMAGE_MULT: f32 = 0.65;
 const FRONTIER_BAY_DAMAGE_SCALE: f32 = 0.75;
 const SQUAD_AGGRO_DAMAGE_MEMORY_SECS: f32 = 2.0;
 
+#[allow(clippy::type_complexity)]
 type StatusEffectsQuery<'w, 's> = Query<
     'w,
     's,
@@ -67,12 +69,17 @@ type StatusEffectsQuery<'w, 's> = Query<
         Option<&'static Alien>,
         Option<&'static Boss>,
         Option<&'static BossShieldPylon>,
+        (
+            Option<&'static StrongholdCore>,
+            Option<&'static StrongholdShieldPylon>,
+            Option<&'static AlienDefenseTurret>,
+        ),
     ),
 >;
 
-/// Ticks status effects (`Chill`, `Corrode`) across aliens, bosses, and shield pylons,
-/// pruning expired effects and applying 1.0s Acid DoT ticks (respecting Boss Phase 2 invulnerability
-/// and Phase 1 burst clamping).
+/// Ticks status effects (`Chill`, `Corrode`) across aliens, bosses, shield pylons, and stronghold
+/// structures, pruning expired effects and applying 1.0s Acid DoT ticks (respecting Boss/Core
+/// invulnerability and Boss phase burst clamping).
 pub fn tick_status_effects_system(
     time: Res<Time<Fixed>>,
     mut alien_hit_messages: MessageWriter<AlienHitMessage>,
@@ -81,15 +88,26 @@ pub fn tick_status_effects_system(
     let dt = time.delta_secs();
     let dt_ms = dt * 1000.0;
 
-    for (entity, pos, mut health, mut shield, mut status, mut dmg_timer, alien, boss, pylon) in
-        &mut entities_q
+    for (
+        entity,
+        pos,
+        mut health,
+        mut shield,
+        mut status,
+        mut dmg_timer,
+        alien,
+        boss,
+        pylon,
+        (sh_core, sh_pylon, sh_turret),
+    ) in &mut entities_q
     {
         if status.active.is_empty() || is_destroyed(health.current) {
             status.corrosion_tick_timer = 0.0;
             continue;
         }
 
-        let invulnerable = boss.is_some_and(Boss::is_invulnerable);
+        let invulnerable = boss.is_some_and(Boss::is_invulnerable)
+            || sh_core.is_some_and(StrongholdCore::is_invulnerable);
         let has_corrode = status
             .active
             .iter()
@@ -104,7 +122,7 @@ pub fn tick_status_effects_system(
                     let dmg =
                         distribute_damage(dot, shield.current, health.current, SHIELD_DAMAGE_RATIO);
                     let final_hp = if let Some(b) = boss {
-                        clamp_boss_phase1_hp(
+                        clamp_boss_phase_hp(
                             dmg.remaining_hp,
                             health.max,
                             b.phase,
@@ -126,7 +144,10 @@ pub fn tick_status_effects_system(
                     let hit_id = alien
                         .map(|a| a.id)
                         .or_else(|| boss.map(|b| b.id))
-                        .or_else(|| pylon.map(|_| entity.to_bits()));
+                        .or_else(|| pylon.map(|_| entity.to_bits()))
+                        .or_else(|| sh_core.map(|_| entity.to_bits()))
+                        .or_else(|| sh_pylon.map(|_| entity.to_bits()))
+                        .or_else(|| sh_turret.map(|_| entity.to_bits()));
 
                     if let Some(alien_id) = hit_id {
                         alien_hit_messages.write(AlienHitMessage {
@@ -928,6 +949,7 @@ pub fn alien_respawn_system(
             .saturating_sub(live_non_mite)
             .min(ready_count);
         if remaining_slots == 0 {
+            respawns.timers.retain(|timer| *timer > 0.0);
             return;
         }
 

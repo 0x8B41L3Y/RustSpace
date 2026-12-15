@@ -19,19 +19,23 @@ use domain::progression::ship_hull_def;
 use sim::{
     Alien, AlienDestroyedMessage, AlienHitMessage, Boss, BossDefeatedMessage,
     BossLockdownBrokenMessage, BossPhaseChangedMessage, BossPylonDestroyedMessage, BossShieldPylon,
-    ChainLightningMessage, DefenseTurret, DefenseWaveClearedMessage, EmpBurstMessage,
+    ChainLightningMessage, DefenseWaveClearedMessage, EmpBurstMessage,
     FactoryCycleCompletedMessage, FleetOrderIssuedMessage, FleetUnitDestroyedMessage, HomingRocket,
-    LootCollectedMessage, MineDetonatedMessage, MortarExplodedMessage, OreDepositedMessage, Player,
-    PlayerDashMessage, PlayerDestroyedMessage, PlayerHitMessage, PlayerLoadout, Position2D,
-    RailgunFiredMessage, RocketExplodedMessage, SectorChangedMessage, ShieldDrainMessage,
-    StrongholdBarrierBrokenMessage, StrongholdCoreDestroyedMessage,
-    StrongholdPylonDestroyedMessage, ThornsArcMessage,
+    LootCollectedMessage, MineDetonatedMessage, MortarExplodedMessage, OreDepositedMessage,
+    OutpostStructurePlacedMessage, Player, PlayerDashMessage, PlayerDestroyedMessage,
+    PlayerHitMessage, PlayerLoadout, Position2D, RailgunFiredMessage, RocketExplodedMessage,
+    SectorChangedMessage, ShieldDrainMessage, StrongholdBarrierBrokenMessage,
+    StrongholdCoreDestroyedMessage, StrongholdPylonDestroyedMessage, ThornsArcMessage,
 };
 
 use crate::AppSet;
 use crate::camera::CameraShake;
 use crate::settings::AppSettings;
 use crate::visuals::VectorAssets;
+
+const MAX_ACTIVE_PARTICLES: usize = 240;
+const MAX_ACTIVE_DEBRIS_SHARDS: usize = 180;
+const MAX_ACTIVE_FLOATING_TEXT: usize = 64;
 
 const FIXED_TRAIL_INTERVAL_SECS: f32 = 1.0 / 60.0;
 
@@ -240,6 +244,7 @@ struct VfxMessageReaders<'w, 's> {
     mine: MessageReader<'w, 's, MineDetonatedMessage>,
     fleet_destroyed: MessageReader<'w, 's, FleetUnitDestroyedMessage>,
     fleet_order: MessageReader<'w, 's, FleetOrderIssuedMessage>,
+    structure_placed: MessageReader<'w, 's, OutpostStructurePlacedMessage>,
     wave_cleared: MessageReader<'w, 's, DefenseWaveClearedMessage>,
 }
 
@@ -259,10 +264,15 @@ fn spawn_combat_vfx_from_messages(
     alien_q: Query<(&Alien, &Position2D)>,
     boss_q: Query<(&Boss, &Position2D), Without<Alien>>,
     pylon_q: PylonPosQuery,
-    new_turrets_q: Query<&Position2D, Added<DefenseTurret>>,
+    particles_q: Query<(), With<ParticleVfx>>,
+    debris_q: Query<(), With<DebrisShardVfx>>,
+    texts_q: Query<(), With<FloatingTextVfx>>,
     mut msgs: VfxMessageReaders,
 ) {
     let player_info = player_q.single().ok().map(|(e, p)| (e, p.0));
+    let mut particle_budget = MAX_ACTIVE_PARTICLES.saturating_sub(particles_q.iter().len());
+    let mut debris_budget = MAX_ACTIVE_DEBRIS_SHARDS.saturating_sub(debris_q.iter().len());
+    let mut text_budget = MAX_ACTIVE_FLOATING_TEXT.saturating_sub(texts_q.iter().len());
 
     // --- 1. Alien Hits: HitFlash + Floating Damage Numbers + Shield-Ripple Arc ---
     for msg in msgs.hit.read() {
@@ -299,8 +309,9 @@ fn spawn_combat_vfx_from_messages(
             });
         }
 
-        if settings.show_damage_numbers && msg.damage >= 1.0 {
+        if settings.show_damage_numbers && msg.damage >= 1.0 && text_budget > 0 {
             spawn_damage_number(&mut commands, &mut rng, msg);
+            text_budget -= 1;
         }
     }
 
@@ -341,15 +352,19 @@ fn spawn_combat_vfx_from_messages(
         } else {
             14
         };
-        spawn_debris_burst(
-            &mut commands,
-            &vfx_assets,
-            vector_assets.alien_base_mat(msg.alien_type),
-            &mut rng,
-            msg.position,
-            shard_count,
-            if is_heavy { 1.35 } else { 1.0 },
-        );
+        let spawn_count = shard_count.min(debris_budget);
+        if spawn_count > 0 {
+            spawn_debris_burst(
+                &mut commands,
+                &vfx_assets,
+                vector_assets.alien_base_mat(msg.alien_type),
+                &mut rng,
+                msg.position,
+                spawn_count,
+                if is_heavy { 1.35 } else { 1.0 },
+            );
+            debris_budget -= spawn_count;
+        }
     }
 
     // --- 2b. Fleet Unit Destroyed: Cyan Hull-Shatter Debris Burst + Shockwave Ring ---
@@ -361,15 +376,19 @@ fn spawn_combat_vfx_from_messages(
             duration: 0.26,
             color: Color::srgb(0.35, 2.5, 3.2),
         });
-        spawn_debris_burst(
-            &mut commands,
-            &vfx_assets,
-            vector_assets.debris_player_mat.clone(),
-            &mut rng,
-            msg.position,
-            14,
-            1.0,
-        );
+        let spawn_count = 14usize.min(debris_budget);
+        if spawn_count > 0 {
+            spawn_debris_burst(
+                &mut commands,
+                &vfx_assets,
+                vector_assets.debris_player_mat.clone(),
+                &mut rng,
+                msg.position,
+                spawn_count,
+                1.0,
+            );
+            debris_budget -= spawn_count;
+        }
     }
 
     // --- 2c. RTS Fleet Order Issued: Pulsing Tactical Waypoint Ring ---
@@ -388,10 +407,10 @@ fn spawn_combat_vfx_from_messages(
         });
     }
 
-    // --- 2d. Defense Turret Placement & Wave Cleared Bloom Rings ---
-    for pos in &new_turrets_q {
+    // --- 2d. Explicit Structure/Turret Placement & Wave Cleared Bloom Rings ---
+    for msg in msgs.structure_placed.read() {
         commands.spawn(ExpandingRingVfx {
-            origin: pos.0,
+            origin: msg.position,
             max_radius: 68.0,
             elapsed: 0.0,
             duration: 0.34,
@@ -462,15 +481,19 @@ fn spawn_combat_vfx_from_messages(
             duration: 0.34,
             color: Color::srgb(3.6, 1.2, 0.35),
         });
-        spawn_debris_burst(
-            &mut commands,
-            &vfx_assets,
-            vector_assets.debris_player_mat.clone(),
-            &mut rng,
-            msg.position,
-            22,
-            1.3,
-        );
+        let spawn_count = 22usize.min(debris_budget);
+        if spawn_count > 0 {
+            spawn_debris_burst(
+                &mut commands,
+                &vfx_assets,
+                vector_assets.debris_player_mat.clone(),
+                &mut rng,
+                msg.position,
+                spawn_count,
+                1.3,
+            );
+            debris_budget -= spawn_count;
+        }
         if settings.screen_shake {
             shake.intensity = shake.intensity.max(11.0);
         }
@@ -478,13 +501,20 @@ fn spawn_combat_vfx_from_messages(
 
     // --- 5. Loot Collected: Floating Pickup Pop-up above Player ---
     for msg in msgs.loot.read() {
+        if text_budget == 0 {
+            break;
+        }
         let anchor = player_info.map_or(msg.pos, |(_, p)| p);
         spawn_loot_popup(&mut commands, &mut rng, anchor, msg);
+        text_budget -= 1;
     }
 
     // --- 6. Dash, Rockets, EMP, Railgun, Mortar, Arc, SAB, Thorns, Sector, Mines ---
     for msg in msgs.dash.read() {
         for i in 0..5 {
+            if particle_budget == 0 {
+                break;
+            }
             let t = i as f32 / 4.0;
             let p = msg.start.lerp(msg.end, t);
             commands.spawn((
@@ -497,6 +527,7 @@ fn spawn_combat_vfx_from_messages(
                     base_color: Color::srgb(0.3, 2.4, 3.2),
                 },
             ));
+            particle_budget -= 1;
         }
     }
 
@@ -814,6 +845,7 @@ fn spawn_boss_vfx_system(
 fn spawn_ore_deposit_vfx_system(
     mut commands: Commands,
     settings: Res<AppSettings>,
+    texts_q: Query<(), With<FloatingTextVfx>>,
     mut ore_msgs: MessageReader<OreDepositedMessage>,
     mut factory_msgs: MessageReader<FactoryCycleCompletedMessage>,
 ) {
@@ -822,10 +854,12 @@ fn spawn_ore_deposit_vfx_system(
         factory_msgs.clear();
         return;
     }
+    let mut text_budget = MAX_ACTIVE_FLOATING_TEXT.saturating_sub(texts_q.iter().len());
     for msg in ore_msgs.read() {
-        if msg.from_offscreen || msg.amount == 0 {
+        if msg.from_offscreen || msg.amount == 0 || text_budget == 0 {
             continue;
         }
+        text_budget -= 1;
         let start_pos = msg.hub_pos + Vec2::new(0.0, 52.0);
         let color = Color::srgb(0.98, 0.84, 0.34);
         commands.spawn((
@@ -847,9 +881,10 @@ fn spawn_ore_deposit_vfx_system(
         ));
     }
     for msg in factory_msgs.read() {
-        if msg.from_offscreen || msg.summary.is_empty() {
+        if msg.from_offscreen || msg.summary.is_empty() || text_budget == 0 {
             continue;
         }
+        text_budget -= 1;
         let start_pos = msg.pos + Vec2::new(0.0, 44.0);
         let color = match msg.kind {
             domain::industry::FactoryKind::ScrapSmelter => Color::srgb(1.0, 0.72, 0.34),
@@ -1040,6 +1075,7 @@ fn spawn_rocket_ember_trails(
     time: Res<Time>,
     mut trail_timer: Local<f32>,
     rockets: Query<(&Position2D, &HomingRocket)>,
+    particles_q: Query<(), With<ParticleVfx>>,
 ) {
     if rockets.is_empty() {
         *trail_timer = 0.0;
@@ -1051,7 +1087,12 @@ fn spawn_rocket_ember_trails(
     }
     *trail_timer = (*trail_timer - FIXED_TRAIL_INTERVAL_SECS).min(FIXED_TRAIL_INTERVAL_SECS);
 
+    let mut particle_budget = MAX_ACTIVE_PARTICLES.saturating_sub(particles_q.iter().len());
     for (pos, rocket) in &rockets {
+        if particle_budget == 0 {
+            break;
+        }
+        particle_budget -= 1;
         let back = Vec2::new(-rocket.angle.cos(), -rocket.angle.sin());
         commands.spawn((
             Sprite::from_color(Color::srgb(3.0, 1.1, 0.2), Vec2::splat(3.5)),

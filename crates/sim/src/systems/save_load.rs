@@ -17,8 +17,8 @@ use domain::save::{SaveData, SavedFleetUnit};
 use domain::sector::{SectorId, sector_definition};
 
 use crate::components::{
-    AbilityCooldowns, Combatant, DashState, DefenseTurret, FireCooldown, FleetUnit, Health,
-    LastHitTime, MiningHub, OutpostFactory, Player, Position2D, SectorScoped, Shield,
+    AbilityCooldowns, Alien, Combatant, DashState, DefenseTurret, FireCooldown, FleetUnit, Health,
+    LastHitTime, MiningHub, OutpostFactory, Player, Position2D, RaiderTarget, SectorScoped, Shield,
 };
 use crate::messages::{
     LoadSaveDataMessage, ResetProgressMessage, SectorChangedMessage, ShipHullChangedMessage,
@@ -32,7 +32,10 @@ use crate::resources::{
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::fleet::{FleetSpawnParams, default_order_for_stance, spawn_fleet_unit};
-use super::industry::collect_sector_outposts_for_save;
+use super::industry::{
+    collect_offscreen_raids_for_save, collect_sector_outposts_for_save,
+    promote_offscreen_raid_to_live,
+};
 use super::sectors::{despawn_sector_scoped, populate_sector_entities};
 
 /// Grouped snapshot inputs for [`extract_save_data`].
@@ -170,6 +173,10 @@ pub fn extract_save_data_from_world(world: &mut World) -> Option<SaveData> {
             .map(|(f, p, hp, sh)| (*f, *p, *hp, *sh))
             .collect()
     };
+    let live_raiders: Vec<(Alien, RaiderTarget, Health)> = {
+        let mut q = world.query::<(&Alien, &RaiderTarget, &Health)>();
+        q.iter(world).map(|(a, r, hp)| (*a, *r, *hp)).collect()
+    };
     let active_sector = world.resource::<ActiveSector>();
     let progression = world.resource::<PlayerProgression>();
     let loadout = world.resource::<PlayerLoadout>();
@@ -193,7 +200,13 @@ pub fn extract_save_data_from_world(world: &mut World) -> Option<SaveData> {
         live_fleet.iter().map(|(u, hp, sh)| (u, hp, sh)),
     );
     let raid_states = raid_state.to_saved_raid_states();
-    let offscreen_raids = raid_state.to_saved_offscreen_raids();
+    let offscreen_raids = collect_offscreen_raids_for_save(
+        active_sector.current,
+        raid_state,
+        conquest_state,
+        live_hubs.iter().map(|(h, p, hp, _)| (h, p, hp)),
+        live_raiders.iter().map(|(a, r, hp)| (a, r, hp)),
+    );
     let transit_squads = transit_registry.squads.clone();
     Some(extract_save_data(SaveSnapshotInput {
         active_sector,
@@ -416,8 +429,10 @@ pub fn save_load_system(
         max_mw,
     );
     loadout.recalculate_stats();
-    player_input.selected_ammo = data.selected_ammo;
-    player_input.autopilot_target = None;
+    *player_input = PlayerInput {
+        selected_ammo: data.selected_ammo,
+        ..Default::default()
+    };
 
     // 3. Restore ammo capacities and clamped reserves
     ammo.sync_capacities(&loadout.system_upgrades);
@@ -485,10 +500,22 @@ pub fn save_load_system(
         &sector_res.conquest_state,
     );
 
-    // 5. Place player at clamped position with clamped HP/Shield
+    // 5. Place player at clamped position with clamped HP/Shield, and promote any persisted
+    // raid in the loaded sector into live raiders.
     let sector_def = sector_definition(data.sector);
     let clamped_pos = clamp_to_world_bounds(data.player_pos, sector_def.world_bounds);
     let arrival_pos = to_bevy_vec2(clamped_pos);
+    let bounds = sector_res.config.world_bounds();
+    promote_offscreen_raid_to_live(
+        &mut commands,
+        data.sector,
+        arrival_pos,
+        bounds,
+        &mut sector_res.raid_state,
+        &sector_res.sector_registry,
+        &mut sector_res.next_alien_id,
+        &mut sector_res.rng,
+    );
     let new_max_hp = loadout.effective_max_hp();
     let new_max_shield = loadout.effective_max_shield();
 
@@ -508,7 +535,7 @@ pub fn save_load_system(
         transform.translation.x = arrival_pos.x;
         transform.translation.y = arrival_pos.y;
         hp.max = new_max_hp;
-        hp.current = data.player_hp.clamp(0.0, new_max_hp);
+        hp.current = data.player_hp.clamp(1.0, new_max_hp);
         shield.max = new_max_shield;
         shield.current = data.player_shield.clamp(0.0, new_max_shield);
         combatant.hit_radius = loadout.hit_radius();

@@ -13,7 +13,7 @@ use sim::{
 };
 
 use super::super::theme::{PANEL_BG, panel_shadow};
-use super::{DefenseWaveBanner, RaidAlertBanner, set_text_if_changed};
+use super::set_text_if_changed;
 
 #[derive(Component)]
 pub(in super::super) struct BossHudBarRoot;
@@ -39,7 +39,6 @@ pub(in super::super) struct BossHudHpText;
 #[derive(Default, PartialEq, Eq)]
 pub(in super::super) struct BossHudCache {
     visible: bool,
-    top_px: u32,
     hp_pct: u32,
     sh_pct: u32,
     hp_int: u32,
@@ -49,156 +48,161 @@ pub(in super::super) struct BossHudCache {
     phase_key: u8,
     live_pylons: usize,
     boss_name: &'static str,
+    invulnerable: bool,
+    overdrive: bool,
 }
 
-pub(in super::super) fn spawn_boss_hud_bar(commands: &mut Commands) {
-    commands
+impl BossHudCache {
+    #[inline]
+    #[must_use]
+    pub(crate) fn shield_text_dirty(
+        &self,
+        sh_int: u32,
+        sh_max_int: u32,
+        sh_pct: u32,
+        invulnerable: bool,
+    ) -> bool {
+        self.sh_int != sh_int
+            || self.sh_max_int != sh_max_int
+            || self.sh_pct != sh_pct
+            || self.invulnerable != invulnerable
+    }
+}
+
+pub(in super::super) fn spawn_boss_hud_bar(parent: &mut ChildSpawnerCommands) {
+    parent
         .spawn((
             BossHudBarRoot,
             Pickable::IGNORE,
             Node {
-                position_type: PositionType::Absolute,
                 display: Display::None,
-                top: Val::Px(52.0),
-                left: Val::Px(0.0),
-                right: Val::Px(0.0),
-                justify_content: JustifyContent::Center,
+                width: Val::Px(480.0),
+                padding: UiRect::axes(Val::Px(14.0), Val::Px(8.0)),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(4.0),
+                border: UiRect::all(Val::Px(1.5)),
+                border_radius: BorderRadius::all(Val::Px(8.0)),
                 ..default()
             },
+            BackgroundColor(PANEL_BG),
+            BorderColor::all(Color::srgba(1.0, 0.35, 0.30, 0.90)),
+            panel_shadow(),
         ))
-        .with_children(|center| {
-            center
+        .with_children(|panel| {
+            panel
                 .spawn((
                     Pickable::IGNORE,
                     Node {
-                        width: Val::Px(480.0),
-                        padding: UiRect::axes(Val::Px(14.0), Val::Px(8.0)),
-                        flex_direction: FlexDirection::Column,
-                        row_gap: Val::Px(4.0),
-                        border: UiRect::all(Val::Px(1.5)),
-                        border_radius: BorderRadius::all(Val::Px(8.0)),
+                        width: Val::Percent(100.0),
+                        flex_direction: FlexDirection::Row,
+                        justify_content: JustifyContent::SpaceBetween,
+                        align_items: AlignItems::Center,
                         ..default()
                     },
-                    BackgroundColor(PANEL_BG),
-                    BorderColor::all(Color::srgba(1.0, 0.35, 0.30, 0.90)),
-                    panel_shadow(),
                 ))
-                .with_children(|panel| {
-                    panel
-                        .spawn((
-                            Pickable::IGNORE,
-                            Node {
-                                width: Val::Percent(100.0),
-                                flex_direction: FlexDirection::Row,
-                                justify_content: JustifyContent::SpaceBetween,
-                                align_items: AlignItems::Center,
-                                ..default()
-                            },
-                        ))
-                        .with_children(|header| {
-                            header.spawn((
-                                BossHudNameText,
-                                Pickable::IGNORE,
-                                Text::new("AMBER OVERSEER"),
-                                TextFont {
-                                    font_size: FontSize::Px(13.0),
-                                    ..default()
-                                },
-                                TextColor(Color::srgb(1.0, 0.78, 0.32)),
-                            ));
-                            header.spawn((
-                                BossHudPhaseText,
-                                Pickable::IGNORE,
-                                Text::new("PHASE 1"),
-                                TextFont {
-                                    font_size: FontSize::Px(11.0),
-                                    ..default()
-                                },
-                                TextColor(Color::srgb(1.0, 0.55, 0.45)),
-                            ));
-                        });
+                .with_children(|header| {
+                    header.spawn((
+                        BossHudNameText,
+                        Pickable::IGNORE,
+                        Text::new("AMBER OVERSEER"),
+                        TextFont {
+                            font_size: FontSize::Px(13.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(1.0, 0.78, 0.32)),
+                    ));
+                    header.spawn((
+                        BossHudPhaseText,
+                        Pickable::IGNORE,
+                        Text::new("PHASE 1"),
+                        TextFont {
+                            font_size: FontSize::Px(11.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(1.0, 0.55, 0.45)),
+                    ));
+                });
 
-                    // Shield bar
-                    panel
-                        .spawn((
-                            Pickable::IGNORE,
-                            Node {
-                                width: Val::Percent(100.0),
-                                height: Val::Px(11.0),
-                                border_radius: BorderRadius::all(Val::Px(3.0)),
-                                overflow: Overflow::clip(),
-                                justify_content: JustifyContent::Center,
-                                align_items: AlignItems::Center,
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgba(0.06, 0.08, 0.14, 0.92)),
-                        ))
-                        .with_children(|bar| {
-                            bar.spawn((
-                                BossHudShieldFill,
-                                Pickable::IGNORE,
-                                Node {
-                                    position_type: PositionType::Absolute,
-                                    left: Val::Px(0.0),
-                                    top: Val::Px(0.0),
-                                    bottom: Val::Px(0.0),
-                                    width: Val::Percent(100.0),
-                                    ..default()
-                                },
-                                BackgroundColor(Color::srgb(0.20, 0.75, 1.0)),
-                            ));
-                            bar.spawn((
-                                BossHudShieldText,
-                                Pickable::IGNORE,
-                                Text::new("SHD 50,000 / 50,000"),
-                                TextFont {
-                                    font_size: FontSize::Px(9.0),
-                                    ..default()
-                                },
-                                TextColor(Color::srgb(0.92, 0.98, 1.0)),
-                            ));
-                        });
+            // Shield bar
+            panel
+                .spawn((
+                    Pickable::IGNORE,
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Px(11.0),
+                        border_radius: BorderRadius::all(Val::Px(3.0)),
+                        overflow: Overflow::clip(),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.06, 0.08, 0.14, 0.92)),
+                ))
+                .with_children(|bar| {
+                    bar.spawn((
+                        BossHudShieldFill,
+                        Pickable::IGNORE,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(0.0),
+                            top: Val::Px(0.0),
+                            bottom: Val::Px(0.0),
+                            width: Val::Percent(100.0),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgb(0.20, 0.75, 1.0)),
+                    ));
+                    bar.spawn((
+                        BossHudShieldText,
+                        Pickable::IGNORE,
+                        Text::new("SHD 50,000 / 50,000"),
+                        TextFont {
+                            font_size: FontSize::Px(9.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(0.92, 0.98, 1.0)),
+                    ));
+                });
 
-                    // HP bar
-                    panel
-                        .spawn((
-                            Pickable::IGNORE,
-                            Node {
-                                width: Val::Percent(100.0),
-                                height: Val::Px(14.0),
-                                border_radius: BorderRadius::all(Val::Px(3.0)),
-                                overflow: Overflow::clip(),
-                                justify_content: JustifyContent::Center,
-                                align_items: AlignItems::Center,
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgba(0.10, 0.04, 0.05, 0.94)),
-                        ))
-                        .with_children(|bar| {
-                            bar.spawn((
-                                BossHudHpFill,
-                                Pickable::IGNORE,
-                                Node {
-                                    position_type: PositionType::Absolute,
-                                    left: Val::Px(0.0),
-                                    top: Val::Px(0.0),
-                                    bottom: Val::Px(0.0),
-                                    width: Val::Percent(100.0),
-                                    ..default()
-                                },
-                                BackgroundColor(Color::srgb(0.92, 0.22, 0.26)),
-                            ));
-                            bar.spawn((
-                                BossHudHpText,
-                                Pickable::IGNORE,
-                                Text::new("HP 90,000 / 90,000"),
-                                TextFont {
-                                    font_size: FontSize::Px(10.0),
-                                    ..default()
-                                },
-                                TextColor(Color::srgb(1.0, 0.96, 0.96)),
-                            ));
-                        });
+            // HP bar
+            panel
+                .spawn((
+                    Pickable::IGNORE,
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Px(14.0),
+                        border_radius: BorderRadius::all(Val::Px(3.0)),
+                        overflow: Overflow::clip(),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.10, 0.04, 0.05, 0.94)),
+                ))
+                .with_children(|bar| {
+                    bar.spawn((
+                        BossHudHpFill,
+                        Pickable::IGNORE,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(0.0),
+                            top: Val::Px(0.0),
+                            bottom: Val::Px(0.0),
+                            width: Val::Percent(100.0),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgb(0.92, 0.22, 0.26)),
+                    ));
+                    bar.spawn((
+                        BossHudHpText,
+                        Pickable::IGNORE,
+                        Text::new("HP 90,000 / 90,000"),
+                        TextFont {
+                            font_size: FontSize::Px(10.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(1.0, 0.96, 0.96)),
+                    ));
                 });
         });
 }
@@ -212,15 +216,6 @@ pub(in super::super) fn update_boss_hud_bar_system(
     player_q: Query<&Position2D, With<Player>>,
     sh_core_q: Query<(&StrongholdCore, &Position2D, &Health, &Shield)>,
     sh_pylon_q: Query<(&StrongholdShieldPylon, &Health)>,
-    banner_q: Query<
-        &Node,
-        (
-            Or<(With<DefenseWaveBanner>, With<RaidAlertBanner>)>,
-            Without<BossHudBarRoot>,
-            Without<BossHudShieldFill>,
-            Without<BossHudHpFill>,
-        ),
-    >,
     mut root_q: Query<
         &mut Node,
         (
@@ -333,16 +328,9 @@ pub(in super::super) fn update_boss_hud_bar_system(
         )
     };
 
-    let any_top_banner = banner_q.iter().any(|n| n.display != Display::None);
-    let target_top_px = if any_top_banner { 92 } else { 52 };
-
     if !cache.visible {
         root_node.display = Display::Flex;
         cache.visible = true;
-    }
-    if cache.top_px != target_top_px {
-        root_node.top = Val::Px(target_top_px as f32);
-        cache.top_px = target_top_px;
     }
 
     let hp_ratio = if hp_max > 0.0 {
@@ -363,24 +351,33 @@ pub(in super::super) fn update_boss_hud_bar_system(
     let sh_max_int = sh_max.round().max(0.0) as u32;
 
     if let Ok((mut fill_node, mut fill_color)) = fills_q.p0().single_mut() {
-        fill_node.width = Val::Percent(sh_ratio * 100.0);
+        let next_width = Val::Percent(sh_pct as f32);
+        if fill_node.width != next_width {
+            fill_node.width = next_width;
+        }
         if invulnerable {
             let pulse = 0.5 + 0.5 * (time.elapsed_secs() * 7.0).sin();
             fill_color.0 = Color::srgb(0.85 + 0.15 * pulse, 0.72 + 0.18 * pulse, 0.25);
-        } else {
+        } else if cache.invulnerable || fill_color.0 != Color::srgb(0.20, 0.75, 1.0) {
             fill_color.0 = Color::srgb(0.20, 0.75, 1.0);
         }
     }
 
     if let Ok((mut fill_node, mut fill_color)) = fills_q.p1().single_mut() {
-        fill_node.width = Val::Percent(hp_ratio * 100.0);
-        fill_color.0 = if invulnerable {
+        let next_width = Val::Percent(hp_pct as f32);
+        if fill_node.width != next_width {
+            fill_node.width = next_width;
+        }
+        let next_color = if invulnerable {
             Color::srgb(0.65, 0.58, 0.28)
         } else if overdrive {
             Color::srgb(1.0, 0.22, 0.42)
         } else {
             Color::srgb(0.92, 0.22, 0.26)
         };
+        if fill_color.0 != next_color {
+            fill_color.0 = next_color;
+        }
     }
 
     if cache.boss_name != display_name
@@ -423,7 +420,7 @@ pub(in super::super) fn update_boss_hud_bar_system(
         cache.live_pylons = live_pylons;
     }
 
-    if cache.sh_int != sh_int || cache.sh_max_int != sh_max_int || cache.sh_pct != sh_pct {
+    if cache.shield_text_dirty(sh_int, sh_max_int, sh_pct, invulnerable) {
         if let Ok(mut t) = texts_q.p2().single_mut() {
             let label = if invulnerable {
                 format!("SHIELD LOCKED • {sh_int} / {sh_max_int}")
@@ -435,7 +432,9 @@ pub(in super::super) fn update_boss_hud_bar_system(
         cache.sh_int = sh_int;
         cache.sh_max_int = sh_max_int;
         cache.sh_pct = sh_pct;
+        cache.invulnerable = invulnerable;
     }
+    cache.overdrive = overdrive;
 
     if cache.hp_int != hp_int || cache.hp_max_int != hp_max_int || cache.hp_pct != hp_pct {
         if let Ok(mut t) = texts_q.p3().single_mut() {
@@ -445,5 +444,24 @@ pub(in super::super) fn update_boss_hud_bar_system(
         cache.hp_int = hp_int;
         cache.hp_max_int = hp_max_int;
         cache.hp_pct = hp_pct;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boss_hud_cache_marks_shield_dirty_when_invulnerable_flips_at_zero_shield() {
+        let cache = BossHudCache {
+            visible: true,
+            sh_int: 0,
+            sh_max_int: 50_000,
+            sh_pct: 0,
+            invulnerable: false,
+            ..Default::default()
+        };
+        assert!(!cache.shield_text_dirty(0, 50_000, 0, false));
+        assert!(cache.shield_text_dirty(0, 50_000, 0, true));
     }
 }

@@ -18,6 +18,7 @@ use domain::defense::{
     turret_sell_refund, turret_shield_mult, turret_stats, warden_boss_scale_for_wave,
     wave_clear_reward,
 };
+use domain::industry::StructureKind;
 use domain::models::{Faction, Position};
 use domain::movement::clamp_to_world_bounds;
 use domain::sector::SectorId;
@@ -29,8 +30,8 @@ use crate::components::{
 use crate::messages::{
     ContinueDefenseEndlessMessage, DefenseCoreDestroyedMessage, DefenseGateVictoryMessage,
     DefenseWaveClearedMessage, DefenseWaveStartedMessage, DevCommandMessage,
-    ExtractDefenseGateMessage, PlaceTurretMessage, SectorChangedMessage, SellTurretMessage,
-    StartDefenseWaveEarlyMessage,
+    ExtractDefenseGateMessage, OutpostStructurePlacedMessage, PlaceTurretMessage,
+    SectorChangedMessage, SellTurretMessage, StartDefenseWaveEarlyMessage,
 };
 use crate::resources::{
     ActiveSector, AmmoStock, ConquestState, DefensePhase, DefenseWaveState, FleetCommandState,
@@ -175,7 +176,7 @@ fn evacuate_defense_gate_to_frontier_bay<'a>(
     alien_respawns.timers.clear();
     box_respawns.timers.clear();
     defense_state.reset_run_state();
-    conquest_state.clear_transient_siege_boss();
+    conquest_state.clear_transient_siege_for_sector(SectorId::DefenseGate);
 
     active_sector.current = SectorId::FrontierBay;
     populate_sector_entities(
@@ -233,7 +234,7 @@ pub struct DefenseCommandResources<'w> {
     progression: ResMut<'w, PlayerProgression>,
     defense_state: ResMut<'w, DefenseWaveState>,
     conquest_state: ResMut<'w, ConquestState>,
-    sector_registry: Res<'w, SectorRegistry>,
+    sector_registry: ResMut<'w, SectorRegistry>,
     fleet_state: ResMut<'w, FleetCommandState>,
 }
 
@@ -247,6 +248,7 @@ pub struct DefenseCommandMessages<'w, 's> {
     dev_cmds: MessageReader<'w, 's, DevCommandMessage>,
     wave_started_msgs: MessageWriter<'w, DefenseWaveStartedMessage>,
     sector_changed_msgs: MessageWriter<'w, SectorChangedMessage>,
+    structure_placed_msgs: MessageWriter<'w, OutpostStructurePlacedMessage>,
 }
 
 /// Processes [`PlaceTurretMessage`], [`SellTurretMessage`], [`StartDefenseWaveEarlyMessage`],
@@ -356,6 +358,11 @@ pub fn process_defense_commands_system(
             None,
             has_mastery,
         );
+        msgs.structure_placed_msgs
+            .write(OutpostStructurePlacedMessage {
+                kind: domain::industry::StructureKind::Turret(msg.kind),
+                position: msg.position,
+            });
     }
 
     // 3. Dev Bar: Skip straight to Wave 10 Prep (Warden Boss quick-test)
@@ -444,7 +451,7 @@ pub struct DefenseDirectorResources<'w> {
     ammo: ResMut<'w, AmmoStock>,
     defense_state: ResMut<'w, DefenseWaveState>,
     conquest_state: ResMut<'w, ConquestState>,
-    sector_registry: Res<'w, SectorRegistry>,
+    sector_registry: ResMut<'w, SectorRegistry>,
     fleet_state: ResMut<'w, FleetCommandState>,
 }
 
@@ -660,6 +667,18 @@ pub fn defense_wave_director_system(
                                 let delta = (new_max - sh.max).max(0.0);
                                 sh.max = new_max;
                                 sh.current = (sh.current + delta).min(sh.max);
+                            }
+                            for data in res.sector_registry.sectors.values_mut() {
+                                for st in &mut data.structures {
+                                    if let StructureKind::Turret(tk) = st.kind
+                                        && st.hp > 0.0
+                                    {
+                                        let base_max = turret_stats(tk).shield;
+                                        let new_max = base_max * mult;
+                                        let delta = (new_max - base_max).max(0.0);
+                                        st.shield = (st.shield + delta).min(new_max);
+                                    }
+                                }
                             }
                         }
 

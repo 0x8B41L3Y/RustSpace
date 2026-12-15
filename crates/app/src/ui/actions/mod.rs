@@ -12,27 +12,27 @@ use bevy::prelude::*;
 use domain::combat::is_destroyed;
 use domain::config::weapon_emitter_def;
 use domain::defense::turret_stats;
-use domain::equipment::{can_switch_shield_modulator, next_unlocked_weapon_emitter};
+use domain::equipment::next_unlocked_weapon_emitter;
 use domain::fleet::{dismiss_credit_refund, fleet_unit_stats};
 use domain::industry::structure_stats;
 use sim::{
     ActiveSector, AmmoStock, AssignFleetToGarrisonMessage, AssignUnitsToSweepMessage,
-    CancelSectorSweepMessage, ContinueDefenseEndlessMessage, CycleWeaponEmitterMessage,
-    DeployFromReserveMessage, DevCommandMessage, DismissFleetUnitMessage,
-    DispatchCrossSectorTransitMessage, EmpireOverviewCache, EmpireReserveState,
-    ExtractDefenseGateMessage, FleetOrderCommand, FleetStance, FleetUnit, Health,
-    IssueFleetOrderMessage, LastHitTime, LaunchReplaySiegeMessage, LaunchSectorSweepMessage,
-    MiningHub, OutpostFactory, PlayerInput, PlayerLoadout, PlayerProgression,
-    PurchaseAmmoPackMessage, PurchaseAutoRocketCpuMessage, PurchaseItemMessage,
-    PurchaseReactorMessage, PurchaseShieldModulatorMessage, PurchaseShipHullMessage,
-    PurchaseSystemUpgradeMessage, PurchaseWeaponEmitterMessage, RecallGarrisonToWingMessage,
-    RecallToReserveMessage, RecruitFleetUnitMessage, RepairOutpostAllMessage,
-    RepairStructureMessage, SelectShieldModulatorMessage, SelectShipHullMessage,
-    SelectWeaponEmitterMessage, SellOutpostStructureMessage, SetFactoryPausedMessage,
-    SetFactoryRecipeMessage, SetFleetStanceMessage, SetGlobalShipyardPauseMessage,
-    SetShipyardOutputModeMessage, StartDefenseWaveEarlyMessage, ToggleAutoRocketCpuMessage,
-    ToggleEquipMessage, ToggleSectorAutoReinforceMessage, UpgradeItemMessage,
-    UpgradeMiningHubMessage, WorldConfig, from_bevy_vec2,
+    CancelSectorSweepMessage, ConquestState, ContinueDefenseEndlessMessage,
+    CycleWeaponEmitterMessage, DeployFromReserveMessage, DevCommandMessage,
+    DismissFleetUnitMessage, DispatchCrossSectorTransitMessage, EmpireOverviewCache,
+    EmpireReserveState, ExtractDefenseGateMessage, FleetOrderCommand, FleetStance,
+    FleetTransitRegistry, FleetUnit, Health, IssueFleetOrderMessage, LastHitTime,
+    LaunchReplaySiegeMessage, LaunchSectorSweepMessage, MiningHub, OutpostFactory, PlayerInput,
+    PlayerLoadout, PlayerProgression, PurchaseAmmoPackMessage, PurchaseAutoRocketCpuMessage,
+    PurchaseItemMessage, PurchaseReactorMessage, PurchaseShieldModulatorMessage,
+    PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, PurchaseWeaponEmitterMessage,
+    RecallGarrisonToWingMessage, RecallToReserveMessage, RecruitFleetUnitMessage,
+    RepairOutpostAllMessage, RepairStructureMessage, SectorRegistry, SelectShieldModulatorMessage,
+    SelectShipHullMessage, SelectWeaponEmitterMessage, SellOutpostStructureMessage,
+    SetFactoryPausedMessage, SetFactoryRecipeMessage, SetFleetStanceMessage,
+    SetGlobalShipyardPauseMessage, SetShipyardOutputModeMessage, StartDefenseWaveEarlyMessage,
+    ToggleAutoRocketCpuMessage, ToggleEquipMessage, ToggleSectorAutoReinforceMessage,
+    UpgradeItemMessage, UpgradeMiningHubMessage, WorldConfig,
 };
 
 use crate::audio::UiSoundEvent;
@@ -42,9 +42,13 @@ use crate::save_io::{SaveRuntimeState, SaveUiCommand, list_save_files};
 use crate::settings::AppSettings;
 
 use super::alerts::HudAlertFeed;
+use super::minimap::MinimapPanState;
 use super::theme::{FLASH_AMBER, FLASH_CYAN, FLASH_GREEN, FLASH_RED, UiClickFlash};
 use super::toast::{ToastKind, UiToastMessage};
-use super::{ActiveModal, EmpireTab, UiAction, UiState, flagship_wing_used_cmd};
+use super::{
+    ActiveModal, EmpireTab, UiAction, UiState, compute_live_empire_supply, flagship_wing_used_cmd,
+    player_can_swap_loadout,
+};
 
 type ClickResult = Option<(Color, Option<UiSoundEvent>)>;
 
@@ -111,6 +115,7 @@ pub(super) struct UiActionResources<'w> {
     control_mode: ResMut<'w, ControlMode>,
     fleet_selection: ResMut<'w, FleetSelection>,
     live_cam: ResMut<'w, LiveCameraState>,
+    minimap_pan: ResMut<'w, MinimapPanState>,
     settings: ResMut<'w, AppSettings>,
     save_state: ResMut<'w, SaveRuntimeState>,
     player_input: ResMut<'w, PlayerInput>,
@@ -149,6 +154,9 @@ pub(super) struct UiClickQueries<'w, 's> {
     factories: FactoryClickQuery<'w, 's>,
     actions: Query<'w, 's, &'static UiAction>,
     empire_cache: Res<'w, EmpireOverviewCache>,
+    sector_registry: Res<'w, SectorRegistry>,
+    transit_registry: Res<'w, FleetTransitRegistry>,
+    conquest_state: Res<'w, ConquestState>,
 }
 
 pub(super) fn handle_ui_button_clicks(
@@ -195,11 +203,8 @@ pub(super) fn handle_ui_button_clicks(
         | UiAction::ToggleAutoRocketCpu
         | UiAction::ToggleEquip(_)
         | UiAction::UpgradeItem(_) => {
-            let can_switch_modulator = queries.player.single().ok().is_some_and(|(p, last_hit)| {
-                let in_safe = res.config.is_in_safe_zone(from_bevy_vec2(p.0));
-                let secs = (res.sim_time.elapsed_secs_f64() - last_hit.0) as f32;
-                can_switch_shield_modulator(in_safe, secs)
-            });
+            let can_switch_modulator =
+                player_can_swap_loadout(queries.player.single().ok(), &res.config, &res.sim_time);
             shop_hangar::handle_shop_and_hangar(action, &res, &mut msgs, can_switch_modulator)
         }
 
@@ -296,6 +301,8 @@ fn handle_navigation_and_misc(
             toggle_control_mode(
                 &mut res.control_mode,
                 &mut res.live_cam,
+                &mut res.minimap_pan,
+                &mut res.ui_state,
                 player_pos,
                 &mut msgs.ui_sound,
                 &mut msgs.toasts,
@@ -470,17 +477,31 @@ fn handle_fleet_and_defense(
             let stats = fleet_unit_stats(*kind);
             let used_cmd = flagship_wing_used_cmd(queries.fleet.iter());
             let max_cmd = res.loadout.command_capacity();
-            let eco = &queries.empire_cache.economy;
-            let total_supply = eco
-                .total_fleet_ships
-                .saturating_add(res.reserve_state.pool.total());
-            if total_supply >= eco.global_supply_cap {
+            let live_fleet_count = queries
+                .fleet
+                .iter()
+                .filter(|(_, hp)| !is_destroyed(hp.current))
+                .count();
+            let live_hub_count = queries
+                .hubs
+                .iter()
+                .filter(|(_, hp)| !is_destroyed(hp.current))
+                .count();
+            let (total_supply, global_supply_cap) = compute_live_empire_supply(
+                res.active_sector.current,
+                live_fleet_count,
+                live_hub_count,
+                &queries.sector_registry,
+                &queries.transit_registry,
+                &res.reserve_state,
+                &queries.conquest_state,
+            );
+            if total_supply >= global_supply_cap {
                 toast(
                     &mut msgs.toasts,
                     ToastKind::Error,
                     format!(
-                        "Global Supply Cap Reached ({total_supply}/{}) — Build Mining Hubs",
-                        eco.global_supply_cap
+                        "Global Supply Cap Reached ({total_supply}/{global_supply_cap}) — Build Mining Hubs",
                     ),
                 );
                 (FLASH_RED, Some(UiSoundEvent::Error))
@@ -650,6 +671,8 @@ fn ensure_tactical_mode(
         toggle_control_mode(
             &mut res.control_mode,
             &mut res.live_cam,
+            &mut res.minimap_pan,
+            &mut res.ui_state,
             player_pos,
             &mut msgs.ui_sound,
             &mut msgs.toasts,

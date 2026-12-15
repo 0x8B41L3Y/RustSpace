@@ -11,7 +11,7 @@ use crate::components::{
     AlienDefenseTurret, DashState, Health, LaserProjectile, Position2D, SectorScoped,
 };
 use crate::from_bevy_vec2;
-use crate::resources::{SpatialIndex, WorldConfig};
+use crate::resources::{PlayerLoadout, SpatialIndex, WorldConfig};
 
 use super::super::combat::{CombatHitMessages, CombatantHitQuery, apply_combat_hit};
 
@@ -32,6 +32,7 @@ pub fn alien_defense_turret_system(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     config: Res<WorldConfig>,
+    loadout: Res<PlayerLoadout>,
     spatial_index: Res<SpatialIndex>,
     mut scratch: Local<AlienTurretScratch>,
     mut param_set: ParamSet<(
@@ -43,6 +44,8 @@ pub fn alien_defense_turret_system(
     let dt = time.delta_secs();
     let now_secs = time.elapsed_secs_f64();
     let active_safe_zone = config.active_safe_zone();
+    let player_shield_ratio = loadout.shield_damage_ratio();
+    let thorns_ratio = loadout.thorns_damage_ratio();
 
     scratch.turrets.clear();
     scratch.updates.clear();
@@ -154,8 +157,8 @@ pub fn alien_defense_turret_system(
                 LaserAmmoType::Plasma,
                 now_secs,
                 &config,
-                0.5,
-                0.0,
+                player_shield_ratio,
+                thorns_ratio,
                 &spatial_index,
                 &mut combatants_q,
                 &mut hit_msgs,

@@ -30,6 +30,89 @@ pub struct PulsingSingularity {
     phase: f32,
 }
 
+/// Pre-allocated GPU meshes and materials for all 4 sector backdrops, allocated once at `Startup`
+/// so sector warps never leak assets via `meshes.add` / `materials.add` in `Update`.
+#[derive(Resource)]
+pub struct BackdropAssets {
+    // Frontier Bay
+    frontier_nebula_mesh: Handle<Mesh>,
+    frontier_nebula_mats: [Handle<ColorMaterial>; 2],
+    // Amber Belt
+    amber_asteroid_mesh: Handle<Mesh>,
+    amber_dust_ring_mesh: Handle<Mesh>,
+    amber_rock_mats: [Handle<ColorMaterial>; 2],
+    amber_dust_mat: Handle<ColorMaterial>,
+    // Crimson Rift
+    crimson_outer_ring: Handle<Mesh>,
+    crimson_mid_ring: Handle<Mesh>,
+    crimson_core_mesh: Handle<Mesh>,
+    crimson_rift_shard: Handle<Mesh>,
+    crimson_outer_mat: Handle<ColorMaterial>,
+    crimson_mid_mat: Handle<ColorMaterial>,
+    crimson_core_mat: Handle<ColorMaterial>,
+    crimson_shard_mat: Handle<ColorMaterial>,
+    // Defense Gate
+    defense_outer_ring: Handle<Mesh>,
+    defense_inner_ring: Handle<Mesh>,
+    defense_hex_glyph: Handle<Mesh>,
+    defense_gold_mat: Handle<ColorMaterial>,
+    defense_indigo_mat: Handle<ColorMaterial>,
+}
+
+impl BackdropAssets {
+    fn new(meshes: &mut Assets<Mesh>, materials: &mut Assets<ColorMaterial>) -> Self {
+        Self {
+            frontier_nebula_mesh: meshes.add(RegularPolygon::new(420.0, 6)),
+            frontier_nebula_mats: [
+                materials.add(ColorMaterial::from_color(Color::srgba(
+                    0.08, 0.32, 0.58, 0.07,
+                ))),
+                materials.add(ColorMaterial::from_color(Color::srgba(
+                    0.05, 0.45, 0.55, 0.06,
+                ))),
+            ],
+            amber_asteroid_mesh: meshes.add(build_asteroid_silhouette_mesh(95.0)),
+            amber_dust_ring_mesh: meshes.add(Annulus::new(220.0, 260.0)),
+            amber_rock_mats: [
+                materials.add(ColorMaterial::from_color(Color::srgba(
+                    0.48, 0.30, 0.14, 0.14,
+                ))),
+                materials.add(ColorMaterial::from_color(Color::srgba(
+                    0.36, 0.24, 0.12, 0.18,
+                ))),
+            ],
+            amber_dust_mat: materials.add(ColorMaterial::from_color(Color::srgba(
+                0.78, 0.48, 0.16, 0.06,
+            ))),
+            crimson_outer_ring: meshes.add(Annulus::new(520.0, 620.0)),
+            crimson_mid_ring: meshes.add(Annulus::new(300.0, 360.0)),
+            crimson_core_mesh: meshes.add(Circle::new(220.0)),
+            crimson_rift_shard: meshes.add(RegularPolygon::new(260.0, 5)),
+            crimson_outer_mat: materials.add(ColorMaterial::from_color(Color::srgba(
+                1.4, 0.14, 0.55, 0.12,
+            ))),
+            crimson_mid_mat: materials.add(ColorMaterial::from_color(Color::srgba(
+                1.8, 0.12, 0.35, 0.16,
+            ))),
+            crimson_core_mat: materials.add(ColorMaterial::from_color(Color::srgba(
+                0.28, 0.02, 0.12, 0.35,
+            ))),
+            crimson_shard_mat: materials.add(ColorMaterial::from_color(Color::srgba(
+                0.75, 0.08, 0.38, 0.07,
+            ))),
+            defense_outer_ring: meshes.add(Annulus::new(920.0, 955.0)),
+            defense_inner_ring: meshes.add(Annulus::new(420.0, 445.0)),
+            defense_hex_glyph: meshes.add(RegularPolygon::new(180.0, 6)),
+            defense_gold_mat: materials.add(ColorMaterial::from_color(Color::srgba(
+                0.85, 0.62, 0.16, 0.09,
+            ))),
+            defense_indigo_mat: materials.add(ColorMaterial::from_color(Color::srgba(
+                0.38, 0.20, 0.78, 0.08,
+            ))),
+        }
+    }
+}
+
 pub fn spawn_parallax_starfield(mut commands: Commands) {
     let mut seed: u64 = 0xDEAD_BEEF_CAFE_0020;
     let mut next_f32 = || {
@@ -101,14 +184,15 @@ pub fn spawn_initial_sector_backdrop(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
 ) {
+    let assets = BackdropAssets::new(&mut meshes, &mut materials);
     build_sector_backdrop(
         &mut commands,
         active_sector.current,
         &config,
         &mut clear_color,
-        &mut meshes,
-        &mut materials,
+        &assets,
     );
+    commands.insert_resource(assets);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -116,8 +200,7 @@ pub fn rebuild_backdrop_on_sector_change(
     mut commands: Commands,
     config: Res<WorldConfig>,
     mut clear_color: ResMut<ClearColor>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<ColorMaterial>>,
+    assets: Res<BackdropAssets>,
     mut sector_msgs: MessageReader<SectorChangedMessage>,
     existing_q: Query<Entity, With<SectorBackdropEntity>>,
 ) {
@@ -134,8 +217,7 @@ pub fn rebuild_backdrop_on_sector_change(
         last_msg.to,
         &config,
         &mut clear_color,
-        &mut meshes,
-        &mut materials,
+        &assets,
     );
 }
 
@@ -144,8 +226,7 @@ fn build_sector_backdrop(
     sector: SectorId,
     config: &WorldConfig,
     clear_color: &mut ClearColor,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<ColorMaterial>,
+    assets: &BackdropAssets,
 ) {
     let mut seed: u64 = match sector {
         SectorId::FrontierBay => 0xF001_BA77_0001,
@@ -165,16 +246,6 @@ fn build_sector_backdrop(
     match sector {
         SectorId::FrontierBay => {
             clear_color.0 = Color::srgb(0.014, 0.024, 0.055);
-            let nebula_mesh = meshes.add(RegularPolygon::new(420.0, 6));
-            let nebula_mats = [
-                materials.add(ColorMaterial::from_color(Color::srgba(
-                    0.08, 0.32, 0.58, 0.07,
-                ))),
-                materials.add(ColorMaterial::from_color(Color::srgba(
-                    0.05, 0.45, 0.55, 0.06,
-                ))),
-            ];
-
             for i in 0..14 {
                 let x = next_f32() * config.width;
                 let y = next_f32() * config.height;
@@ -182,8 +253,10 @@ fn build_sector_backdrop(
                 let rot = next_f32() * std::f32::consts::TAU;
                 commands.spawn((
                     SectorBackdropEntity,
-                    Mesh2d(nebula_mesh.clone()),
-                    MeshMaterial2d(nebula_mats[i % nebula_mats.len()].clone()),
+                    Mesh2d(assets.frontier_nebula_mesh.clone()),
+                    MeshMaterial2d(
+                        assets.frontier_nebula_mats[i % assets.frontier_nebula_mats.len()].clone(),
+                    ),
                     Transform::from_xyz(x, y, -16.0)
                         .with_rotation(Quat::from_rotation_z(rot))
                         .with_scale(Vec3::splat(scale)),
@@ -192,21 +265,6 @@ fn build_sector_backdrop(
         }
         SectorId::AmberBelt => {
             clear_color.0 = Color::srgb(0.046, 0.032, 0.020);
-            let asteroid_mesh = meshes.add(build_asteroid_silhouette_mesh(95.0));
-            let dust_ring_mesh = meshes.add(Annulus::new(220.0, 260.0));
-
-            let rock_mats = [
-                materials.add(ColorMaterial::from_color(Color::srgba(
-                    0.48, 0.30, 0.14, 0.14,
-                ))),
-                materials.add(ColorMaterial::from_color(Color::srgba(
-                    0.36, 0.24, 0.12, 0.18,
-                ))),
-            ];
-            let dust_mat = materials.add(ColorMaterial::from_color(Color::srgba(
-                0.78, 0.48, 0.16, 0.06,
-            )));
-
             for i in 0..28 {
                 let x = next_f32() * config.width;
                 let y = next_f32() * config.height;
@@ -220,8 +278,10 @@ fn build_sector_backdrop(
                         velocity: Vec2::new(vx, vy),
                         rot_speed,
                     },
-                    Mesh2d(asteroid_mesh.clone()),
-                    MeshMaterial2d(rock_mats[i % rock_mats.len()].clone()),
+                    Mesh2d(assets.amber_asteroid_mesh.clone()),
+                    MeshMaterial2d(
+                        assets.amber_rock_mats[i % assets.amber_rock_mats.len()].clone(),
+                    ),
                     Transform::from_xyz(x, y, -15.0)
                         .with_rotation(Quat::from_rotation_z(next_f32() * std::f32::consts::TAU))
                         .with_scale(Vec3::splat(scale)),
@@ -234,29 +294,15 @@ fn build_sector_backdrop(
                 let scale = 0.9 + next_f32() * 1.6;
                 commands.spawn((
                     SectorBackdropEntity,
-                    Mesh2d(dust_ring_mesh.clone()),
-                    MeshMaterial2d(dust_mat.clone()),
+                    Mesh2d(assets.amber_dust_ring_mesh.clone()),
+                    MeshMaterial2d(assets.amber_dust_mat.clone()),
                     Transform::from_xyz(x, y, -17.0).with_scale(Vec3::splat(scale)),
                 ));
             }
         }
         SectorId::CrimsonRift => {
             clear_color.0 = Color::srgb(0.048, 0.014, 0.036);
-
             let center = Vec2::new(config.width * 0.5, config.height * 0.5);
-            let outer_ring = meshes.add(Annulus::new(520.0, 620.0));
-            let mid_ring = meshes.add(Annulus::new(300.0, 360.0));
-            let core_mesh = meshes.add(Circle::new(220.0));
-
-            let outer_mat = materials.add(ColorMaterial::from_color(Color::srgba(
-                1.4, 0.14, 0.55, 0.12,
-            )));
-            let mid_mat = materials.add(ColorMaterial::from_color(Color::srgba(
-                1.8, 0.12, 0.35, 0.16,
-            )));
-            let core_mat = materials.add(ColorMaterial::from_color(Color::srgba(
-                0.28, 0.02, 0.12, 0.35,
-            )));
 
             commands.spawn((
                 SectorBackdropEntity,
@@ -264,8 +310,8 @@ fn build_sector_backdrop(
                     base_scale: 1.0,
                     phase: 0.0,
                 },
-                Mesh2d(outer_ring),
-                MeshMaterial2d(outer_mat),
+                Mesh2d(assets.crimson_outer_ring.clone()),
+                MeshMaterial2d(assets.crimson_outer_mat.clone()),
                 Transform::from_xyz(center.x, center.y, -17.0),
             ));
             commands.spawn((
@@ -274,8 +320,8 @@ fn build_sector_backdrop(
                     base_scale: 1.0,
                     phase: 1.4,
                 },
-                Mesh2d(mid_ring),
-                MeshMaterial2d(mid_mat),
+                Mesh2d(assets.crimson_mid_ring.clone()),
+                MeshMaterial2d(assets.crimson_mid_mat.clone()),
                 Transform::from_xyz(center.x, center.y, -16.0),
             ));
             commands.spawn((
@@ -284,23 +330,19 @@ fn build_sector_backdrop(
                     base_scale: 1.0,
                     phase: 2.6,
                 },
-                Mesh2d(core_mesh),
-                MeshMaterial2d(core_mat),
+                Mesh2d(assets.crimson_core_mesh.clone()),
+                MeshMaterial2d(assets.crimson_core_mat.clone()),
                 Transform::from_xyz(center.x, center.y, -15.0),
             ));
 
-            let rift_shard = meshes.add(RegularPolygon::new(260.0, 5));
-            let shard_mat = materials.add(ColorMaterial::from_color(Color::srgba(
-                0.75, 0.08, 0.38, 0.07,
-            )));
             for _ in 0..12 {
                 let x = next_f32() * config.width;
                 let y = next_f32() * config.height;
                 let scale = 0.6 + next_f32() * 1.3;
                 commands.spawn((
                     SectorBackdropEntity,
-                    Mesh2d(rift_shard.clone()),
-                    MeshMaterial2d(shard_mat.clone()),
+                    Mesh2d(assets.crimson_rift_shard.clone()),
+                    MeshMaterial2d(assets.crimson_shard_mat.clone()),
                     Transform::from_xyz(x, y, -18.0)
                         .with_rotation(Quat::from_rotation_z(next_f32() * std::f32::consts::TAU))
                         .with_scale(Vec3::splat(scale)),
@@ -309,38 +351,29 @@ fn build_sector_backdrop(
         }
         SectorId::DefenseGate => {
             clear_color.0 = Color::srgb(0.022, 0.016, 0.055);
-            let outer_ring = meshes.add(Annulus::new(920.0, 955.0));
-            let inner_ring = meshes.add(Annulus::new(420.0, 445.0));
-            let hex_glyph = meshes.add(RegularPolygon::new(180.0, 6));
-            let gold_mat = materials.add(ColorMaterial::from_color(Color::srgba(
-                0.85, 0.62, 0.16, 0.09,
-            )));
-            let indigo_mat = materials.add(ColorMaterial::from_color(Color::srgba(
-                0.38, 0.20, 0.78, 0.08,
-            )));
             let cx = config.width * 0.5;
             let cy = config.height * 0.5;
             commands.spawn((
                 SectorBackdropEntity,
-                Mesh2d(outer_ring),
-                MeshMaterial2d(gold_mat.clone()),
+                Mesh2d(assets.defense_outer_ring.clone()),
+                MeshMaterial2d(assets.defense_gold_mat.clone()),
                 Transform::from_xyz(cx, cy, -16.0),
             ));
             commands.spawn((
                 SectorBackdropEntity,
-                Mesh2d(inner_ring),
-                MeshMaterial2d(indigo_mat.clone()),
+                Mesh2d(assets.defense_inner_ring.clone()),
+                MeshMaterial2d(assets.defense_indigo_mat.clone()),
                 Transform::from_xyz(cx, cy, -16.5),
             ));
             for i in 0..6 {
                 let a = (i as f32) * std::f32::consts::FRAC_PI_3;
                 commands.spawn((
                     SectorBackdropEntity,
-                    Mesh2d(hex_glyph.clone()),
+                    Mesh2d(assets.defense_hex_glyph.clone()),
                     MeshMaterial2d(if i % 2 == 0 {
-                        gold_mat.clone()
+                        assets.defense_gold_mat.clone()
                     } else {
-                        indigo_mat.clone()
+                        assets.defense_indigo_mat.clone()
                     }),
                     Transform::from_xyz(cx + a.cos() * 720.0, cy + a.sin() * 720.0, -17.0)
                         .with_rotation(Quat::from_rotation_z(a)),

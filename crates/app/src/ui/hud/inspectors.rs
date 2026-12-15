@@ -63,18 +63,21 @@ pub(in super::super) fn update_factory_inspector_and_raid_banner_system(
         Query<&mut UiButtonStyle, With<FactoryInspectorRepairButton>>,
     )>,
 ) {
-    if raid_msgs.read().next().is_some() {
+    if raid_msgs.read().count() > 0 {
         res.anim.raid_banner_timer = 6.0;
     }
     if res.anim.raid_banner_timer > 0.0 {
         res.anim.raid_banner_timer = (res.anim.raid_banner_timer - res.time.delta_secs()).max(0.0);
     }
     if let Ok(mut bnode) = nodes_q.p5().single_mut() {
-        bnode.display = if res.anim.raid_banner_timer > 0.0 {
+        let next = if res.anim.raid_banner_timer > 0.0 {
             Display::Flex
         } else {
             Display::None
         };
+        if bnode.display != next {
+            bnode.display = next;
+        }
     }
 
     let selected_factory = if *res.control_mode == ControlMode::TacticalCommand {
@@ -88,14 +91,18 @@ pub(in super::super) fn update_factory_inspector_and_raid_banner_system(
     };
 
     let Some((factory, hp, sh)) = selected_factory else {
-        if let Ok(mut card_node) = nodes_q.p0().single_mut() {
+        if let Ok(mut card_node) = nodes_q.p0().single_mut()
+            && card_node.display != Display::None
+        {
             card_node.display = Display::None;
         }
         return;
     };
 
     if let Ok(mut card_node) = nodes_q.p0().single_mut() {
-        card_node.display = Display::Flex;
+        if card_node.display != Display::Flex {
+            card_node.display = Display::Flex;
+        }
         let target_bottom = Val::Px(res.settings.hud.minimap_size.inspector_bottom_offset());
         if card_node.bottom != target_bottom {
             card_node.bottom = target_bottom;
@@ -142,11 +149,14 @@ pub(in super::super) fn update_factory_inspector_and_raid_banner_system(
     };
 
     if let Ok(mut pill_node) = nodes_q.p4().single_mut() {
-        pill_node.display = if status_pill_label.is_some() {
+        let next = if status_pill_label.is_some() {
             Display::Flex
         } else {
             Display::None
         };
+        if pill_node.display != next {
+            pill_node.display = next;
+        }
     }
     if let Some(label) = status_pill_label
         && let Ok(mut ptext) = text_q.p2().single_mut()
@@ -155,25 +165,34 @@ pub(in super::super) fn update_factory_inspector_and_raid_banner_system(
     }
 
     if let Ok(mut frow) = nodes_q.p1().single_mut() {
-        frow.display = if factory.kind == FactoryKind::MunitionsForge {
+        let next = if factory.kind == FactoryKind::MunitionsForge {
             Display::Flex
         } else {
             Display::None
         };
+        if frow.display != next {
+            frow.display = next;
+        }
     }
     if let Ok(mut srow) = nodes_q.p2().single_mut() {
-        srow.display = if factory.kind == FactoryKind::FleetShipyard {
+        let next = if factory.kind == FactoryKind::FleetShipyard {
             Display::Flex
         } else {
             Display::None
         };
+        if srow.display != next {
+            srow.display = next;
+        }
     }
     if let Ok(mut crow) = nodes_q.p3().single_mut() {
-        crow.display = if factory.kind == FactoryKind::FleetShipyard {
+        let next = if factory.kind == FactoryKind::FleetShipyard {
             Display::Flex
         } else {
             Display::None
         };
+        if crow.display != next {
+            crow.display = next;
+        }
     }
 
     if factory.kind == FactoryKind::FleetShipyard {
@@ -190,39 +209,54 @@ pub(in super::super) fn update_factory_inspector_and_raid_banner_system(
             set_text_if_changed(&mut t, &out_label);
         }
         if let Ok(mut style) = btns_q.p2().single_mut() {
-            *style = if factory.paused {
+            let next = if factory.paused {
                 UiButtonStyle::amber()
             } else {
                 UiButtonStyle::subtle()
             };
+            if *style != next {
+                *style = next;
+            }
         }
         if let Ok(mut style) = btns_q.p3().single_mut() {
-            *style = UiButtonStyle::primary();
+            let next = UiButtonStyle::primary();
+            if *style != next {
+                *style = next;
+            }
         }
     }
 
     for (btn, mut style) in &mut btns_q.p0() {
-        *style = if btn.0 == factory.forge_recipe {
+        let next = if btn.0 == factory.forge_recipe {
             UiButtonStyle::active()
         } else {
             UiButtonStyle::subtle()
         };
+        if *style != next {
+            *style = next;
+        }
     }
     for (btn, mut style) in &mut btns_q.p1() {
-        *style = if btn.0 == factory.shipyard_recipe {
+        let next = if btn.0 == factory.shipyard_recipe {
             UiButtonStyle::emerald()
         } else {
             UiButtonStyle::subtle()
         };
+        if *style != next {
+            *style = next;
+        }
     }
 
     let damaged = hp.current < hp.max - 1.0;
     if let Ok(mut rnode) = nodes_q.p6().single_mut() {
-        rnode.display = if damaged {
+        let next = if damaged {
             Display::Flex
         } else {
             Display::None
         };
+        if rnode.display != next {
+            rnode.display = next;
+        }
     }
     if damaged {
         let (r_credits, r_scrap) = calculate_structure_repair_cost(
@@ -241,11 +275,14 @@ pub(in super::super) fn update_factory_inspector_and_raid_banner_system(
             set_text_if_changed(&mut rtext, &label);
         }
         if let Ok(mut rstyle) = btns_q.p4().single_mut() {
-            *rstyle = if affordable {
+            let next = if affordable {
                 UiButtonStyle::emerald()
             } else {
                 UiButtonStyle::disabled()
             };
+            if *rstyle != next {
+                *rstyle = next;
+            }
         }
     }
 }
@@ -304,11 +341,15 @@ pub(in super::super) fn update_hub_inspector_system(
     };
 
     let Some((hub, hp, sh)) = selected_hub else {
-        card_node.display = Display::None;
+        if card_node.display != Display::None {
+            card_node.display = Display::None;
+        }
         return;
     };
 
-    card_node.display = Display::Flex;
+    if card_node.display != Display::Flex {
+        card_node.display = Display::Flex;
+    }
     let target_bottom = Val::Px(settings.hud.minimap_size.inspector_bottom_offset());
     if card_node.bottom != target_bottom {
         card_node.bottom = target_bottom;
@@ -379,31 +420,43 @@ pub(in super::super) fn update_hub_inspector_system(
         set_text_if_changed(&mut utext, &upg_label);
     }
     if let Ok(mut style) = btn_q.p0().single_mut() {
-        *style = if can_upgrade {
+        let next = if can_upgrade {
             UiButtonStyle::amber()
         } else {
             UiButtonStyle::disabled()
         };
+        if *style != next {
+            *style = next;
+        }
     }
     if let Ok((mut style, mut node)) = btn_q.p1().single_mut() {
         let has_selected = !fleet_selection.selected_unit_ids.is_empty();
-        node.display = if has_selected {
+        let next_disp = if has_selected {
             Display::Flex
         } else {
             Display::None
         };
-        *style = if has_selected {
+        if node.display != next_disp {
+            node.display = next_disp;
+        }
+        let next_style = if has_selected {
             UiButtonStyle::primary()
         } else {
             UiButtonStyle::disabled()
         };
+        if *style != next_style {
+            *style = next_style;
+        }
     }
     if let Ok(mut style) = btn_q.p2().single_mut() {
-        *style = if gar_total > 0 {
+        let next = if gar_total > 0 {
             UiButtonStyle::subtle()
         } else {
             UiButtonStyle::disabled()
         };
+        if *style != next {
+            *style = next;
+        }
     }
 
     let damaged = hp.current < hp.max - 1.0;
@@ -418,17 +471,23 @@ pub(in super::super) fn update_hub_inspector_system(
         (0, 0)
     };
     if let Ok((mut rstyle, mut rnode)) = btn_q.p3().single_mut() {
-        rnode.display = if damaged {
+        let next_disp = if damaged {
             Display::Flex
         } else {
             Display::None
         };
+        if rnode.display != next_disp {
+            rnode.display = next_disp;
+        }
         let affordable = progression.credits >= r_credits && progression.scrap >= r_scrap;
-        *rstyle = if affordable {
+        let next_style = if affordable {
             UiButtonStyle::emerald()
         } else {
             UiButtonStyle::disabled()
         };
+        if *rstyle != next_style {
+            *rstyle = next_style;
+        }
     }
     if damaged {
         let label = format!(

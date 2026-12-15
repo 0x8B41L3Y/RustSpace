@@ -134,19 +134,25 @@ pub(super) fn spawn_operations_tab(
                     });
 
                     if let Some(prof) = stronghold_profile(sector) {
+                        let mining_pct =
+                            (domain::stronghold::STRONGHOLD_MINING_BONUS * 100.0).round() as u32;
+                        let overclock_pct =
+                            (domain::stronghold::CONQUEROR_WEAPON_DAMAGE_BONUS * 100.0).round()
+                                as u32;
+                        let supply_bonus = domain::fleet::SUPPLY_CAP_PER_STRONGHOLD;
                         let extra = if sector == SectorId::CrimsonRift {
-                            " • +15% Flagship DMG"
+                            format!(" • +{overclock_pct}% Flagship DMG")
                         } else {
-                            ""
+                            String::new()
                         };
                         let stronghold_line = if is_liberated {
                             format!(
-                                "{} Cleared — Active: +50 Supply Cap • Raids Suppressed • +25% Sector Ore{extra}",
+                                "{} Cleared — Active: +{supply_bonus} Supply Cap • Raids Suppressed • +{mining_pct}% Sector Ore{extra}",
                                 prof.name
                             )
                         } else {
                             format!(
-                                "Stronghold: {} — Liberation grants +50 Supply Cap • Raid Immunity • +25% Ore{extra}",
+                                "Stronghold: {} — Liberation grants +{supply_bonus} Supply Cap • Raid Immunity • +{mining_pct}% Ore{extra}",
                                 prof.name
                             )
                         };

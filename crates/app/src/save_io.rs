@@ -11,19 +11,22 @@ use domain::combat::is_destroyed;
 use domain::fleet::FleetAssignment;
 use domain::save::{SaveData, SavedFleetUnit, decode_and_validate_save, encode_save};
 use sim::{
-    ActiveSector, AmmoStock, ConquestState, DefenseTurret, DefenseWaveState, EmpireReserveState,
-    FleetCommandState, FleetTransitRegistry, FleetUnit, Health, LoadSaveDataMessage, MiningHub,
-    OutpostFactory, Player, PlayerInput, PlayerLoadout, PlayerProgression, Position2D,
-    ResetProgressMessage, SaveSnapshotInput, SectorChangedMessage, SectorRaidState, SectorRegistry,
-    Shield, ShipHullChangedMessage, SimClockTimers, SimPaused, SimUpdateSet,
+    ActiveSector, Alien, AmmoStock, ConquestState, DefenseTurret, DefenseWaveState,
+    EmpireReserveState, FleetCommandState, FleetTransitRegistry, FleetUnit, Health,
+    LoadSaveDataMessage, MiningHub, OutpostFactory, Player, PlayerInput, PlayerLoadout,
+    PlayerProgression, Position2D, RaiderTarget, ResetProgressMessage, SaveSnapshotInput,
+    SectorChangedMessage, SectorRaidState, SectorRegistry, Shield, ShipHullChangedMessage,
+    SimClockTimers, SimPaused, SimUpdateSet, collect_offscreen_raids_for_save,
     collect_sector_outposts_for_save, extract_save_data,
 };
 
 use crate::AppSet;
 use crate::audio::UiSoundEvent;
-use crate::input::FleetSelection;
+use crate::camera::LiveCameraState;
+use crate::input::{ControlMode, FleetSelection};
+use crate::settings::AppSettings;
 use crate::ui::toast::{ToastKind, UiToastMessage};
-use crate::ui::{ActiveModal, HudAlertFeed, UiState};
+use crate::ui::{ActiveModal, HudAlertFeed, HudAnimationState, MinimapPanState, UiState};
 
 pub const SAVES_DIR: &str = "saves";
 pub const AUTOSAVE_PATH: &str = "saves/autosave.json";
@@ -263,6 +266,19 @@ type FactorySaveQuery<'w, 's> = Query<
     ),
 >;
 
+type RaiderSaveQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static Alien, &'static RaiderTarget, &'static Health),
+    (
+        Without<Player>,
+        Without<FleetUnit>,
+        Without<MiningHub>,
+        Without<DefenseTurret>,
+        Without<OutpostFactory>,
+    ),
+>;
+
 #[derive(SystemParam)]
 struct SaveSnapshotQueries<'w, 's> {
     active_sector: Res<'w, ActiveSector>,
@@ -283,6 +299,7 @@ struct SaveSnapshotQueries<'w, 's> {
     hubs_q: HubSaveQuery<'w, 's>,
     turrets_q: TurretSaveQuery<'w, 's>,
     factories_q: FactorySaveQuery<'w, 's>,
+    raiders_q: RaiderSaveQuery<'w, 's>,
 }
 
 impl SaveSnapshotQueries<'_, '_> {
@@ -318,7 +335,13 @@ impl SaveSnapshotQueries<'_, '_> {
             self.fleet_q.iter(),
         );
         let raid_states = self.raid_state.to_saved_raid_states();
-        let offscreen_raids = self.raid_state.to_saved_offscreen_raids();
+        let offscreen_raids = collect_offscreen_raids_for_save(
+            self.active_sector.current,
+            &self.raid_state,
+            &self.conquest_state,
+            self.hubs_q.iter().map(|(h, p, hp, _)| (h, p, hp)),
+            self.raiders_q.iter(),
+        );
         let transit_squads = self.transit_registry.squads.clone();
         Some(extract_save_data(SaveSnapshotInput {
             active_sector: &self.active_sector,
@@ -344,13 +367,35 @@ impl SaveSnapshotQueries<'_, '_> {
     }
 }
 
+#[derive(SystemParam)]
+struct ClientResetState<'w> {
+    ui_state: ResMut<'w, UiState>,
+    alert_feed: ResMut<'w, HudAlertFeed>,
+    fleet_selection: ResMut<'w, FleetSelection>,
+    control_mode: ResMut<'w, ControlMode>,
+    minimap_pan: ResMut<'w, MinimapPanState>,
+    hud_anim: ResMut<'w, HudAnimationState>,
+    live_cam: ResMut<'w, LiveCameraState>,
+    settings: Res<'w, AppSettings>,
+}
+
+impl ClientResetState<'_> {
+    fn clear_transient_client_state(&mut self) {
+        self.alert_feed.clear();
+        *self.fleet_selection = FleetSelection::default();
+        self.ui_state.clear_transient_state();
+        *self.control_mode = ControlMode::Pilot;
+        self.minimap_pan.cancel();
+        *self.hud_anim = HudAnimationState::default();
+        *self.live_cam = LiveCameraState::from_pilot_zoom(self.settings.camera_zoom);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_save_ui_commands_system(
     mut commands_reader: MessageReader<SaveUiCommand>,
     mut save_state: ResMut<SaveRuntimeState>,
-    mut ui_state: ResMut<UiState>,
-    mut alert_feed: ResMut<HudAlertFeed>,
-    mut fleet_selection: ResMut<FleetSelection>,
+    mut client_state: ClientResetState,
     snap_q: SaveSnapshotQueries,
     mut load_msgs: MessageWriter<LoadSaveDataMessage>,
     mut reset_msgs: MessageWriter<ResetProgressMessage>,
@@ -372,7 +417,7 @@ fn handle_save_ui_commands_system(
                         Ok(()) => {
                             save_state.autosave_timer = 0.0;
                             save_state.cached_save_files = list_save_files();
-                            ui_state.modal_dirty = true;
+                            client_state.ui_state.modal_dirty = true;
                             toasts.write(UiToastMessage {
                                 kind: ToastKind::Success,
                                 text: "Game Saved".to_string(),
@@ -394,7 +439,7 @@ fn handle_save_ui_commands_system(
                     match export_save_snapshot(data) {
                         Ok(path) => {
                             save_state.cached_save_files = list_save_files();
-                            ui_state.modal_dirty = true;
+                            client_state.ui_state.modal_dirty = true;
                             toasts.write(UiToastMessage {
                                 kind: ToastKind::Success,
                                 text: format!("Exported: {path}"),
@@ -417,9 +462,7 @@ fn handle_save_ui_commands_system(
                     Ok(data) => {
                         save_state.suppress_next_autosave = true;
                         save_state.reset_confirm_armed = false;
-                        alert_feed.clear();
-                        *fleet_selection = FleetSelection::default();
-                        ui_state.clear_transient_state();
+                        client_state.clear_transient_client_state();
                         load_msgs.write(LoadSaveDataMessage { data });
                         toasts.write(UiToastMessage {
                             kind: ToastKind::Info,
@@ -438,15 +481,13 @@ fn handle_save_ui_commands_system(
             }
             SaveUiCommand::RefreshList => {
                 save_state.cached_save_files = list_save_files();
-                ui_state.modal_dirty = true;
+                client_state.ui_state.modal_dirty = true;
             }
             SaveUiCommand::ConfirmResetProgress => {
                 save_state.reset_confirm_armed = false;
                 save_state.autosave_after_reset = true;
                 save_state.suppress_next_autosave = false;
-                alert_feed.clear();
-                *fleet_selection = FleetSelection::default();
-                ui_state.clear_transient_state();
+                client_state.clear_transient_client_state();
                 reset_msgs.write(ResetProgressMessage);
                 toasts.write(UiToastMessage {
                     kind: ToastKind::Warning,

@@ -1,16 +1,7 @@
 //! Equipment slot validation, Reactor MW power grid checks, and stat aggregation.
 
-use crate::config::{SHIELD_MODULATOR_COMBAT_LOCK_SECS, laser_ammo_stats, shield_modulator_def};
-use crate::models::{
-    CalculatedStats, InventoryItem, ItemType, LaserAmmoType, ShieldModulatorId, WeaponEmitterId,
-};
-
-/// Result of updating max shield with equipment bonuses.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct UpdatedShield {
-    pub max_shield: f32,
-    pub current_shield: f32,
-}
+use crate::config::{SHIELD_MODULATOR_COMBAT_LOCK_SECS, shield_modulator_def};
+use crate::models::{CalculatedStats, InventoryItem, ItemType, ShieldModulatorId, WeaponEmitterId};
 
 /// Checks if `item` can be equipped given slot limits, uniqueness, and Reactor MW capacity.
 #[must_use]
@@ -139,42 +130,6 @@ pub fn next_unlocked_weapon_emitter(
         return ordered[0];
     };
     ordered[(pos + 1) % ordered.len()]
-}
-
-/// Returns the damage multiplier for `ammo_type`.
-#[must_use]
-pub const fn get_ammo_multiplier(ammo_type: LaserAmmoType) -> f32 {
-    laser_ammo_stats(ammo_type).damage_multiplier
-}
-
-/// Calculates total weapon damage `(base_damage + damage_bonus) * ammo_multiplier`.
-#[must_use]
-pub fn calculate_effective_damage(
-    base_damage: f32,
-    damage_bonus: f32,
-    ammo_multiplier: f32,
-) -> f32 {
-    (base_damage + damage_bonus) * ammo_multiplier
-}
-
-/// Calculates effective movement speed `base_speed * speed_multiplier`.
-#[must_use]
-pub fn calculate_effective_speed(base_speed: f32, speed_multiplier: f32) -> f32 {
-    base_speed * speed_multiplier
-}
-
-/// Computes updated max shield and clamps current shield to the new maximum.
-#[must_use]
-pub fn update_shield_with_bonus(
-    base_max_shield: f32,
-    shield_bonus: f32,
-    current_shield: f32,
-) -> UpdatedShield {
-    let max_shield = base_max_shield + shield_bonus;
-    UpdatedShield {
-        max_shield,
-        current_shield: current_shield.min(max_shield),
-    }
 }
 
 /// Safely unequips trailing items (never deleting them from `inventory`) when switching to a

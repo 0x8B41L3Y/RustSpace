@@ -17,7 +17,7 @@ use super::super::theme::{
     CARD_BG, CYAN_BORDER, DIM_BORDER, PANEL_BG, UiButtonStyle, UiTileBaseColors, panel_shadow,
 };
 use super::super::widgets::{spawn_label, spawn_styled_button_with};
-use super::super::{UiAction, dev_bar, hex_to_ui_color, minimap};
+use super::super::{BlocksWorldInput, UiAction, dev_bar, hex_to_ui_color, minimap};
 use super::bars::spawn_fleet_stance_strip;
 use super::spawn_panels::{
     spawn_build_bars, spawn_factory_inspector_card, spawn_hub_inspector_card,
@@ -31,7 +31,6 @@ pub(in super::super) fn spawn_main_hud(
 ) {
     spawn_telemetry_panel(&mut commands, &settings.0);
     spawn_top_banners(&mut commands, &settings.0);
-    spawn_boss_hud_bar(&mut commands);
     spawn_build_bars(&mut commands);
     dev_bar::spawn_dev_bar(&mut commands);
     spawn_fleet_stance_strip(&mut commands, &settings.0);
@@ -53,6 +52,8 @@ fn spawn_telemetry_panel(commands: &mut Commands, settings: &DisplaySettings) {
         })
         .with_children(|col| {
             col.spawn((
+                BlocksWorldInput,
+                Hovered::default(),
                 Node {
                     width: Val::Px(286.0),
                     padding: UiRect::all(Val::Px(10.0)),
@@ -248,6 +249,8 @@ fn spawn_telemetry_panel(commands: &mut Commands, settings: &DisplaySettings) {
 
             col.spawn((
                 ControlsPanel,
+                BlocksWorldInput,
+                Hovered::default(),
                 Node {
                     display: Display::None,
                     padding: UiRect::all(Val::Px(8.0)),
@@ -280,106 +283,80 @@ fn spawn_top_banners(commands: &mut Commands, settings: &DisplaySettings) {
                 top: Val::Px(12.0),
                 left: Val::Px(0.0),
                 right: Val::Px(0.0),
-                justify_content: JustifyContent::Center,
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: Val::Px(6.0),
                 ..default()
             },
         ))
-        .with_children(|center| {
-            center
-                .spawn((
-                    ControlModePillButton,
-                    UiButton,
-                    Hovered::default(),
-                    UiAction::ToggleControlMode,
-                    mode_style,
-                    UiTransform::IDENTITY,
-                    Node {
-                        display: if settings.hud.show_mode_pill {
-                            Display::Flex
-                        } else {
-                            Display::None
-                        },
-                        padding: UiRect::axes(Val::Px(14.0), Val::Px(6.0)),
-                        border: UiRect::all(Val::Px(1.5)),
-                        border_radius: BorderRadius::all(Val::Px(6.0)),
+        .with_children(|col| {
+            col.spawn((
+                ControlModePillButton,
+                UiButton,
+                Hovered::default(),
+                UiAction::ToggleControlMode,
+                mode_style,
+                UiTransform::IDENTITY,
+                Node {
+                    display: if settings.hud.show_mode_pill {
+                        Display::Flex
+                    } else {
+                        Display::None
+                    },
+                    padding: UiRect::axes(Val::Px(14.0), Val::Px(6.0)),
+                    border: UiRect::all(Val::Px(1.5)),
+                    border_radius: BorderRadius::all(Val::Px(6.0)),
+                    ..default()
+                },
+                BackgroundColor(mode_style.normal_bg),
+                BorderColor::all(CYAN_BORDER),
+                panel_shadow(),
+            ))
+            .with_children(|btn| {
+                btn.spawn((
+                    ControlModePillText,
+                    Pickable::IGNORE,
+                    Text::new("[PILOT • TAB]"),
+                    TextFont {
+                        font_size: FontSize::Px(12.0),
                         ..default()
                     },
-                    BackgroundColor(mode_style.normal_bg),
-                    BorderColor::all(CYAN_BORDER),
-                    panel_shadow(),
-                ))
-                .with_children(|btn| {
-                    btn.spawn((
-                        ControlModePillText,
-                        Pickable::IGNORE,
-                        Text::new("[PILOT • TAB]"),
-                        TextFont {
-                            font_size: FontSize::Px(12.0),
-                            ..default()
-                        },
-                        TextColor(Color::srgb(0.45, 0.96, 1.0)),
-                    ));
-                });
-        });
+                    TextColor(Color::srgb(0.45, 0.96, 1.0)),
+                ));
+            });
 
-    commands
-        .spawn((
-            DefenseWaveBanner,
-            Pickable::IGNORE,
-            Node {
-                position_type: PositionType::Absolute,
-                display: Display::None,
-                top: Val::Px(50.0),
-                left: Val::Px(0.0),
-                right: Val::Px(0.0),
-                justify_content: JustifyContent::Center,
-                ..default()
-            },
-        ))
-        .with_children(|center| {
-            center
-                .spawn((
-                    Node {
-                        padding: UiRect::axes(Val::Px(16.0), Val::Px(6.0)),
-                        border: UiRect::all(Val::Px(1.5)),
-                        border_radius: BorderRadius::all(Val::Px(6.0)),
-                        ..default()
-                    },
-                    BackgroundColor(PANEL_BG),
-                    BorderColor::all(Color::srgba(1.0, 0.78, 0.25, 0.90)),
-                    panel_shadow(),
-                ))
-                .with_children(|pill| {
-                    pill.spawn((
-                        DefenseWaveBannerText,
-                        Text::new("PREP PHASE: 20s — PLACE TURRETS  •  CORE: 100%"),
-                        TextFont {
-                            font_size: FontSize::Px(12.5),
-                            ..default()
-                        },
-                        TextColor(Color::srgb(1.0, 0.88, 0.42)),
-                    ));
-                });
-        });
-
-    commands
-        .spawn((
-            RaidAlertBanner,
-            Pickable::IGNORE,
-            Node {
-                position_type: PositionType::Absolute,
-                top: Val::Px(52.0),
-                left: Val::Px(0.0),
-                right: Val::Px(0.0),
-                justify_content: JustifyContent::Center,
-                display: Display::None,
-                ..default()
-            },
-        ))
-        .with_children(|wrap| {
-            wrap.spawn((
+            col.spawn((
+                DefenseWaveBanner,
                 Pickable::IGNORE,
                 Node {
+                    display: Display::None,
+                    padding: UiRect::axes(Val::Px(16.0), Val::Px(6.0)),
+                    border: UiRect::all(Val::Px(1.5)),
+                    border_radius: BorderRadius::all(Val::Px(6.0)),
+                    ..default()
+                },
+                BackgroundColor(PANEL_BG),
+                BorderColor::all(Color::srgba(1.0, 0.78, 0.25, 0.90)),
+                panel_shadow(),
+            ))
+            .with_children(|pill| {
+                pill.spawn((
+                    DefenseWaveBannerText,
+                    Pickable::IGNORE,
+                    Text::new("PREP PHASE: 20s — PLACE TURRETS  •  CORE: 100%"),
+                    TextFont {
+                        font_size: FontSize::Px(12.5),
+                        ..default()
+                    },
+                    TextColor(Color::srgb(1.0, 0.88, 0.42)),
+                ));
+            });
+
+            col.spawn((
+                RaidAlertBanner,
+                Pickable::IGNORE,
+                Node {
+                    display: Display::None,
                     padding: UiRect::axes(Val::Px(16.0), Val::Px(6.0)),
                     border: UiRect::all(Val::Px(1.5)),
                     border_radius: BorderRadius::all(Val::Px(6.0)),
@@ -400,6 +377,8 @@ fn spawn_top_banners(commands: &mut Commands, settings: &DisplaySettings) {
                     TextColor(Color::srgb(1.0, 0.85, 0.35)),
                 ));
             });
+
+            spawn_boss_hud_bar(col);
         });
 }
 
@@ -416,6 +395,8 @@ fn spawn_bottom_action_bar(commands: &mut Commands) {
         .with_children(|center| {
             center
                 .spawn((
+                    BlocksWorldInput,
+                    Hovered::default(),
                     Node {
                         flex_direction: FlexDirection::Row,
                         column_gap: Val::Px(6.0),
@@ -518,7 +499,7 @@ fn spawn_bottom_action_bar(commands: &mut Commands) {
             Pickable::IGNORE,
             Node {
                 position_type: PositionType::Absolute,
-                bottom: Val::Px(82.0),
+                bottom: Val::Px(152.0),
                 left: Val::Px(0.0),
                 right: Val::Px(0.0),
                 justify_content: JustifyContent::Center,
@@ -696,6 +677,8 @@ fn spawn_cooldown_tile<Tile: Component, Txt: Component, Bar: Component>(
     parent
         .spawn((
             tile_marker,
+            BlocksWorldInput,
+            Hovered::default(),
             UiTileBaseColors {
                 base_bg: CARD_BG,
                 base_border: DIM_BORDER,

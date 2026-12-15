@@ -1,8 +1,6 @@
 //! Periodic 0.5s Empire Overview snapshot refresh (`snapshot_live_sector` + `snapshot_saved_sector`),
 //! economy telemetry calculation, and Ore bottleneck alerts.
 
-use std::collections::HashMap;
-
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use domain::combat::is_destroyed;
@@ -10,7 +8,7 @@ use domain::defense::{TurretKind, turret_stats};
 use domain::empire::{
     AlertSeverity, EconomyFactoryInput, EconomyHubInput, OutpostSnapshot, SectorSweepSnapshot,
     calculate_defender_power, calculate_economy_telemetry, calculate_outpost_defense_rating,
-    factory_belongs_to_hub, turret_belongs_to_hub,
+    count_outpost_defenders, factory_belongs_to_hub, turret_belongs_to_hub,
 };
 use domain::fleet::{FleetAssignment, FleetUnitKind};
 use domain::industry::{
@@ -131,6 +129,7 @@ pub fn refresh_empire_overview_system(
         active,
         res.reserve_state.shipyards_globally_paused,
         has_mastery,
+        res.conquest_state.is_liberated(active),
         res.conquest_state.mining_bonus_mult(active),
         &q,
         &mut acc,
@@ -146,6 +145,7 @@ pub fn refresh_empire_overview_system(
             &res.raid_state,
             res.reserve_state.shipyards_globally_paused,
             has_mastery,
+            res.conquest_state.is_liberated(sec),
             res.conquest_state.mining_bonus_mult(sec),
             &mut acc,
         );
@@ -198,6 +198,7 @@ fn snapshot_live_sector(
     active: SectorId,
     shipyards_globally_paused: bool,
     has_mastery: bool,
+    is_liberated: bool,
     ore_bonus_mult: f32,
     q: &OverviewQueries,
     acc: &mut OverviewAccumulator,
@@ -260,19 +261,21 @@ fn snapshot_live_sector(
 
     acc.total_turrets += live_turrets.len();
 
-    let mut active_garrison_by_hub: HashMap<u64, (u32, u32, u32)> = HashMap::new();
+    let mut live_garrison: Vec<(u64, FleetUnitKind)> = Vec::new();
+    let mut live_sweepers: Vec<FleetUnitKind> = Vec::new();
     for (unit, hp) in &q.fleet {
         if is_destroyed(hp.current) {
             continue;
         }
         acc.total_fleet_ships += 1;
-        if let FleetAssignment::Garrison { hub_id, .. } = unit.assignment {
-            let entry = active_garrison_by_hub.entry(hub_id).or_insert((0, 0, 0));
-            match unit.kind {
-                FleetUnitKind::VanguardInterceptor => entry.0 += 1,
-                FleetUnitKind::AegisSupportDrone => entry.1 += 1,
-                FleetUnitKind::SiegeFrigate => entry.2 += 1,
+        match unit.assignment {
+            FleetAssignment::Garrison { hub_id, .. } => {
+                live_garrison.push((hub_id, unit.kind));
             }
+            FleetAssignment::SectorSweep { .. } => {
+                live_sweepers.push(unit.kind);
+            }
+            FleetAssignment::FlagshipWing => {}
         }
     }
 
@@ -315,10 +318,11 @@ fn snapshot_live_sector(
             }
         }
 
-        let (vanguards, aegis_drones, frigates) = active_garrison_by_hub
-            .get(&hub_id)
-            .copied()
-            .unwrap_or((0, 0, 0));
+        let (vanguards, aegis_drones, frigates) = count_outpost_defenders(
+            hub_id,
+            live_garrison.iter().copied(),
+            live_sweepers.iter().copied(),
+        );
         let active_raiders = live_raiders
             .iter()
             .filter(|rpos| rpos.distance(hub_pos) <= 120.0)
@@ -326,8 +330,13 @@ fn snapshot_live_sector(
         let under_attack = active_raiders > 0;
         let def_power =
             calculate_defender_power(vanguards, aegis_drones, frigates, turret_count, has_mastery);
-        let defense_rating =
-            calculate_outpost_defense_rating(active, def_power, hp / max_hp, under_attack);
+        let defense_rating = calculate_outpost_defense_rating(
+            active,
+            def_power,
+            hp / max_hp,
+            under_attack,
+            is_liberated,
+        );
 
         acc.outposts.push(OutpostSnapshot {
             sector: active,
@@ -365,12 +374,14 @@ fn snapshot_live_sector(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn snapshot_saved_sector(
     sec: SectorId,
     data: &PersistentSectorData,
     raid_state: &SectorRaidState,
     shipyards_globally_paused: bool,
     has_mastery: bool,
+    is_liberated: bool,
     ore_bonus_mult: f32,
     acc: &mut OverviewAccumulator,
 ) {
@@ -397,17 +408,9 @@ fn snapshot_saved_sector(
         .collect();
     acc.total_turrets += sec_turrets.len();
 
-    let mut sec_garrison_by_hub: HashMap<u64, (u32, u32, u32)> = HashMap::new();
     for u in &data.garrison_units {
-        if u.hp <= 0.0 {
-            continue;
-        }
-        acc.total_fleet_ships += 1;
-        let entry = sec_garrison_by_hub.entry(u.hub_id).or_insert((0, 0, 0));
-        match u.kind {
-            FleetUnitKind::VanguardInterceptor => entry.0 += 1,
-            FleetUnitKind::AegisSupportDrone => entry.1 += 1,
-            FleetUnitKind::SiegeFrigate => entry.2 += 1,
+        if u.hp > 0.0 {
+            acc.total_fleet_ships += 1;
         }
     }
     for u in &data.sweep_units {
@@ -468,10 +471,17 @@ fn snapshot_saved_sector(
                     }
                 }
 
-                let (vanguards, aegis_drones, frigates) = sec_garrison_by_hub
-                    .get(&st.structure_id)
-                    .copied()
-                    .unwrap_or((0, 0, 0));
+                let (vanguards, aegis_drones, frigates) = count_outpost_defenders(
+                    st.structure_id,
+                    data.garrison_units
+                        .iter()
+                        .filter(|u| u.hp > 0.0)
+                        .map(|u| (u.hub_id, u.kind)),
+                    data.sweep_units
+                        .iter()
+                        .filter(|u| u.hp > 0.0)
+                        .map(|u| u.kind),
+                );
 
                 let active_raid = raid_state
                     .offscreen_raids
@@ -487,8 +497,13 @@ fn snapshot_saved_sector(
                     turret_count,
                     has_mastery,
                 );
-                let defense_rating =
-                    calculate_outpost_defense_rating(sec, def_power, st.hp / max_hp, under_attack);
+                let defense_rating = calculate_outpost_defense_rating(
+                    sec,
+                    def_power,
+                    st.hp / max_hp,
+                    under_attack,
+                    is_liberated,
+                );
 
                 acc.outposts.push(OutpostSnapshot {
                     sector: sec,

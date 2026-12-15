@@ -73,6 +73,8 @@ pub(super) fn spawn_defense_victory_modal(
             );
 
             spawn_card(root, Val::Percent(100.0), 12.0, 5.0, AMBER_BORDER, |card| {
+                let mastery_pct =
+                    (domain::defense::GALAXY_GATE_MASTERY_BONUS * 100.0).round() as u32;
                 if summary.first_time_mastery {
                     spawn_label(
                         card,
@@ -82,7 +84,9 @@ pub(super) fn spawn_defense_victory_modal(
                     );
                     spawn_label(
                         card,
-                        "+15% Defense Turret Damage & Shield (Defense Gate & Outposts)\n+15% Allied Fleet Unit Damage (Active & Off-Screen Combat)",
+                        &format!(
+                            "+{mastery_pct}% Defense Turret Damage & Shield (Defense Gate & Outposts)\n+{mastery_pct}% Allied Fleet Unit Damage (Active & Off-Screen Combat)"
+                        ),
                         11.5,
                         Color::srgb(0.88, 0.96, 1.0),
                     );
@@ -95,7 +99,9 @@ pub(super) fn spawn_defense_victory_modal(
                     );
                     spawn_label(
                         card,
-                        "+15% Turret DMG/Shield & +15% Allied Fleet DMG permanently active.",
+                        &format!(
+                            "+{mastery_pct}% Turret DMG/Shield & +{mastery_pct}% Allied Fleet DMG permanently active."
+                        ),
                         11.5,
                         Color::srgb(0.82, 0.92, 0.98),
                     );
