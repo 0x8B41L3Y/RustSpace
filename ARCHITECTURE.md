@@ -67,7 +67,11 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
 - `settings.rs`: `DisplaySettingsPlugin` (UI scale, bloom, VSync/FPS pacer, settings persistence, FPS overlay).
 - `save_io.rs`: `SavePersistencePlugin` (startup autoload, atomic autosave, timestamped export, validated import, reset cleanup).
 - `meshes.rs` / `visuals.rs` / `boss_visuals.rs` / `stronghold_visuals.rs` / `backdrop.rs`: Shared `build_2d_mesh` + procedural meshes, `VectorAssets`, `BossVectorAssets`, `StrongholdVectorAssets`, & pre-allocated `BackdropAssets` palettes, Boss/Pylon/Stronghold hit-flash & `ViewportAabb`-culled gizmos, `ViewportAabb`-culled `NpcNameplate` (`Text2d`), parallax starfield & sector backdrops.
-- `gizmos.rs` / `vfx.rs` / `audio.rs`: `ViewportAabb`-culled gizmos with `BuildGhostScratch`, capped `CombatVfxPlugin` (`OutpostStructurePlacedMessage` rings), `ProceduralAudioPlugin` (44.1 kHz PCM WAV synth with full `drain_any` message draining).
+- `gizmos.rs` / `vfx.rs`: `ViewportAabb`-culled gizmos with `BuildGhostScratch`, capped `CombatVfxPlugin` (`OutpostStructurePlacedMessage` rings).
+- `audio/`:
+  - `mod.rs`: `ProceduralAudioPlugin` (44.1 kHz PCM WAV synth startup init with full `drain_any` message draining), `AudioCategory`, `SoundId`, `UiSoundEvent`, `SynthAudioAssets`, and `AudioCooldowns`.
+  - `systems.rs`: Polyphony-throttled combat/world, boss/telegraph, raid-alert, and UI audio routing systems.
+  - `synth/mod.rs` + `weapons.rs` / `explosions.rs` / `abilities.rs` / `feedback.rs` / `boss.rs`: Pure procedural PCM synthesis, RIFF/WAVE encoding, DSP helpers, and WAV validity tests.
 - `ui/mod.rs` / `theme.rs` / `widgets.rs` / `modals.rs`: `GameUiPlugin`, `UiState`, `UiAction`, `BlocksWorldInput` + `UiBlockQuery` / `ui_blocks_world_input`, `player_can_swap_loadout`, `compute_live_empire_supply`, shared builders, dirty-flag modal lifecycle (quantized transit signature) & guarded hotkeys.
 - `ui/hud/`:
   - `mod.rs`: `HudAnimationState`, `set_text_if_changed`.
