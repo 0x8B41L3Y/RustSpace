@@ -12,10 +12,21 @@ This repository is a clean, high-performance **Rust + Bevy 0.20.1** space game.
   `distrobox enter rust-dev -- <command>`
 - The root verification script (`./scripts/verify.sh`) handles container wrapping automatically.
 
-## 2. Strict Bevy 0.20.1 API Discipline
-- Target **`bevy = "0.20.1"`** strictly.
-- **PROHIBITED:** Do NOT guess legacy Bevy 0.12–0.16 APIs (such as deprecated `*Bundle` structs like `Camera2dBundle` or `SpriteBundle`—use required-component constructors like `Camera2d`, `Sprite`, `Transform`, etc.).
-- Whenever unsure about a Bevy 0.20.1 signature, inspect the local Cargo registry source in `~/.cargo/registry/src/` or run `cargo check` immediately.
+## 2. Agent Execution & Bevy 0.20.1 Guardrails
+- **Read Before Writing:** Always read [`ARCHITECTURE.md`](./ARCHITECTURE.md) and at least one neighboring module in the target crate before creating files or systems.
+- **Bevy 0.20.1 APIs Only:** Target **`bevy = "0.20.1"`** strictly.
+  - Buffered messages: `app.add_message::<T>()` + `#[derive(Message)]` + `MessageWriter::write` / `MessageReader::read` (NOT legacy `app.add_event::<T>()`, `EventReader`, or `EventWriter`).
+  - 2D entities: `Mesh2d` + `MeshMaterial2d` (NOT `MaterialMesh2dBundle` or other legacy `*Bundle` structs).
+  - UI: `UiButton` + `Hovered`.
+  - Fixed timestep: use `Time<Fixed>` in `FixedUpdate`.
+  - 60 Hz scratch buffers: reuse `Local<...>` scratch structs/collections in `FixedUpdate` systems instead of allocating per-tick `Vec` or `HashMap` buffers.
+  - **PROHIBITED:** Do NOT guess legacy Bevy 0.12–0.16 APIs. When unsure of a signature, inspect `~/.cargo/registry/src/` or run `cargo check` immediately.
+- **Scope & Anti-Spiral Rule:** Stay strictly within the requested crate/module scope (no drive-by refactors of unrelated files). If `./scripts/verify.sh` fails on the same root error 3 times, stop and report the exact error instead of piling on workarounds.
+- **Zero Shortcuts / Anti-Cheating:**
+  - Never delete or weaken existing unit/integration tests.
+  - Never add `#[allow(dead_code)]` or `#[allow(clippy::...)]` to silence warnings instead of fixing the root cause.
+  - Never leave legacy save migrations behind (pre-launch policy: bump `SAVE_FORMAT_VERSION` cleanly).
+- **Docs Sync:** Update `ARCHITECTURE.md` whenever modules, resources, schedule sets, or `SAVE_FORMAT_VERSION` change.
 
 ## 3. 3-Crate Architecture Golden Rules
 1. **`crates/domain` (pure Rust library):**
@@ -33,13 +44,14 @@ This repository is a clean, high-performance **Rust + Bevy 0.20.1** space game.
    - Keep gameplay logic out of `crates/app`.
 
 ## 4. Codebase Hygiene, File-Size & Duplication Guardrails
-- **File-Size Cap:** Keep new or edited `.rs` files under ~650–700 lines; split proactively by domain responsibility rather than appending to monoliths.
+- **File-Size Cap:** Keep every `.rs` file under ~650–700 lines; split proactively into `module/mod.rs` + cohesive submodules by domain responsibility rather than appending to monoliths.
 - **Active vs. Off-Screen Parity:** Never duplicate simulation rules across active-sector and off-screen loops—extract pure logic into `crates/domain` and invoke it from both paths.
 - **UI Widget & Pointer Hygiene:** Always use `crates/app/src/ui/widgets.rs` builders for new modals, cards, and buttons, and always attach `Pickable::IGNORE` to non-interactive child `Text` inside clickable buttons so pointer clicks are never swallowed.
 - **Hot-Path Allocation & Dirtying Bans:** Never add per-entity `materials.add`/`meshes.add` in `Update`, never write unconditional `format!` strings to HUD `Text` every frame (use `set_text_if_changed` + quantized caches), and never mutate persistent resources (e.g., `SectorRegistry`) every 60 Hz tick just to decrement a timer (use `SimClockTimers`).
 
 ## 5. Spec-Driven Execution Rule
 - When given a feature spec without explicit file paths, inspect `ARCHITECTURE.md` and the relevant modules first, plan the cleanest placement within existing crate/module boundaries, and add headless `crates/sim` tests covering every stated acceptance scenario (including off-screen simulation and save/load/reset paths where applicable).
+- New `crates/sim` integration tests MUST reuse `crates/sim/tests/common/mod.rs` (`build_headless_sim_app`, `step_ticks`, `warp_to_sector`) so schedule randomization and ambiguity detection are always enabled.
 
 ## 6. Save-Schema Synchronization Rule (Pre-Launch Policy)
 - Whenever ANY task adds, renames, or modifies persistent player state (e.g., progression counters, inventory/equipment, weapon emitters, shield modulators, ship hulls, system upgrades, sectors, or ammo types), you MUST audit and update:
