@@ -72,7 +72,12 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
   - `visuals/attach_ships.rs` / `visuals/attach_world.rs`: `Added<...>` visual attachment systems for player/fleet/aliens/ambient ships (ships) and projectiles, rockets, mines, warp core, gates, loot, asteroids, hubs, bots, factories, and turrets (world).
   - `visuals/nameplates.rs`: `NpcNameplate`, `NameplateCache`, `HasNameplate`, and `ViewportAabb`-culled `Text2d` nameplate spawn/sync systems.
   - `visuals/animate.rs`: Ship/alien orientation, status/hit-flash `MeshMaterial2d` swaps, gate/loot/mine/weaver animations, and fixed-rate player thruster exhaust.
-- `gizmos.rs` / `vfx.rs`: `ViewportAabb`-culled gizmos with `BuildGhostScratch`, capped `CombatVfxPlugin` (`OutpostStructurePlacedMessage` rings).
+- `gizmos.rs` / `vfx/`: `ViewportAabb`-culled gizmos with `BuildGhostScratch`; capped `CombatVfxPlugin` (`OutpostStructurePlacedMessage` rings).
+  - `vfx/mod.rs`: `CombatVfxPlugin`, shared VFX components/constants, `VfxAssets`/`VfxRng`, `alien_class_hdr_color`, procedural shard meshes, and `pub` re-exports.
+  - `vfx/spawners.rs`: Message-driven combat VFX (hits/shield ripples, hull-shatter debris, dash/rocket embers, beams, sector/mine/wave rings).
+  - `vfx/boss_vfx.rs`: Boss phase/pylon/lockdown/defeat and Stronghold barrier/core VFX.
+  - `vfx/floating_text.rs`: Floating damage/loot/ore/production text spawning plus drift/fade animation.
+  - `vfx/animate.rs`: Per-frame expanding-ring, beam, particle, debris, and shield-ripple animation/despawn.
 - `audio/`:
   - `mod.rs`: `ProceduralAudioPlugin` (44.1 kHz PCM WAV synth startup init with full `drain_any` message draining), `AudioCategory`, `SoundId`, `UiSoundEvent`, `SynthAudioAssets`, and `AudioCooldowns`.
   - `systems.rs`: Polyphony-throttled combat/world, boss/telegraph, raid-alert, and UI audio routing systems.

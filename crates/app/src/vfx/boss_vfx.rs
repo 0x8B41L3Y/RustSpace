@@ -1,0 +1,223 @@
+//! Boss, stronghold, and major-event VFX spawners.
+
+use bevy::prelude::*;
+use bevy::text::FontSize;
+use domain::boss::{BossPhase, boss_profile};
+use sim::{
+    BossDefeatedMessage, BossLockdownBrokenMessage, BossPhaseChangedMessage,
+    BossPylonDestroyedMessage, StrongholdBarrierBrokenMessage, StrongholdCoreDestroyedMessage,
+    StrongholdPylonDestroyedMessage,
+};
+
+use crate::camera::CameraShake;
+use crate::settings::AppSettings;
+use crate::visuals::VectorAssets;
+
+use super::spawners::spawn_debris_burst;
+use super::{ExpandingRingVfx, FloatingTextVfx, VfxAssets, VfxRng};
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_boss_vfx_system(
+    mut commands: Commands,
+    settings: Res<AppSettings>,
+    vfx_assets: Res<VfxAssets>,
+    vector_assets: Res<VectorAssets>,
+    mut shake: ResMut<CameraShake>,
+    mut rng: ResMut<VfxRng>,
+    mut phase_msgs: MessageReader<BossPhaseChangedMessage>,
+    mut pylon_msgs: MessageReader<BossPylonDestroyedMessage>,
+    mut lockdown_msgs: MessageReader<BossLockdownBrokenMessage>,
+    mut defeated_msgs: MessageReader<BossDefeatedMessage>,
+    mut sh_pylon_msgs: MessageReader<StrongholdPylonDestroyedMessage>,
+    mut sh_barrier_msgs: MessageReader<StrongholdBarrierBrokenMessage>,
+    mut sh_core_msgs: MessageReader<StrongholdCoreDestroyedMessage>,
+) {
+    for msg in phase_msgs.read() {
+        let color = match msg.phase {
+            BossPhase::Phase1Pressure => Color::srgb(3.0, 1.8, 0.35),
+            BossPhase::Phase2ShieldLockdown => Color::srgb(0.45, 2.8, 3.6),
+            BossPhase::Phase3Overdrive => Color::srgb(3.6, 0.35, 0.95),
+        };
+        commands.spawn(ExpandingRingVfx {
+            origin: msg.pos,
+            max_radius: 220.0,
+            elapsed: 0.0,
+            duration: 0.55,
+            color,
+        });
+        let label = match msg.phase {
+            BossPhase::Phase1Pressure => "BOSS ENGAGED",
+            BossPhase::Phase2ShieldLockdown => "SHIELD LOCKDOWN!",
+            BossPhase::Phase3Overdrive => "OVERDRIVE!",
+        };
+        let start_pos = msg.pos + Vec2::new(0.0, 74.0);
+        let text_color = Color::srgb(1.0, 0.86, 0.38);
+        commands.spawn((
+            FloatingTextVfx {
+                start_pos,
+                drift_x: 0.0,
+                rise_distance: 54.0,
+                elapsed: 0.0,
+                duration: 1.25,
+                base_color: text_color,
+            },
+            Text2d::new(label),
+            TextFont {
+                font_size: FontSize::Px(17.0),
+                ..default()
+            },
+            TextColor(text_color),
+            Transform::from_xyz(start_pos.x, start_pos.y, 19.5),
+        ));
+    }
+
+    for msg in pylon_msgs.read() {
+        commands.spawn(ExpandingRingVfx {
+            origin: msg.pos,
+            max_radius: 95.0,
+            elapsed: 0.0,
+            duration: 0.34,
+            color: Color::srgb(0.45, 2.9, 3.6),
+        });
+        spawn_debris_burst(
+            &mut commands,
+            &vfx_assets,
+            vector_assets.debris_player_mat.clone(),
+            &mut rng,
+            msg.pos,
+            14,
+            1.15,
+        );
+    }
+
+    for msg in lockdown_msgs.read() {
+        commands.spawn(ExpandingRingVfx {
+            origin: msg.pos,
+            max_radius: 260.0,
+            elapsed: 0.0,
+            duration: 0.58,
+            color: Color::srgb(3.4, 2.5, 0.55),
+        });
+        if settings.screen_shake {
+            shake.intensity = shake.intensity.max(9.0);
+        }
+        let start_pos = msg.pos + Vec2::new(0.0, 82.0);
+        let text_color = Color::srgb(0.45, 0.96, 1.0);
+        commands.spawn((
+            FloatingTextVfx {
+                start_pos,
+                drift_x: 0.0,
+                rise_distance: 58.0,
+                elapsed: 0.0,
+                duration: 1.35,
+                base_color: text_color,
+            },
+            Text2d::new("BARRIER SHATTERED!"),
+            TextFont {
+                font_size: FontSize::Px(18.0),
+                ..default()
+            },
+            TextColor(text_color),
+            Transform::from_xyz(start_pos.x, start_pos.y, 19.5),
+        ));
+    }
+
+    for msg in defeated_msgs.read() {
+        let prof = boss_profile(msg.profile);
+        let primary = Color::srgb(
+            prof.primary_color_rgb[0],
+            prof.primary_color_rgb[1],
+            prof.primary_color_rgb[2],
+        );
+        for (radius, dur, color) in [
+            (280.0, 0.72, primary),
+            (190.0, 0.50, Color::srgb(3.6, 2.4, 0.65)),
+            (120.0, 0.36, Color::srgb(3.8, 3.6, 3.2)),
+        ] {
+            commands.spawn(ExpandingRingVfx {
+                origin: msg.pos,
+                max_radius: radius,
+                elapsed: 0.0,
+                duration: dur,
+                color,
+            });
+        }
+        spawn_debris_burst(
+            &mut commands,
+            &vfx_assets,
+            vector_assets.juggernaut_mat.clone(),
+            &mut rng,
+            msg.pos,
+            34,
+            1.75,
+        );
+        if settings.screen_shake {
+            shake.intensity = shake.intensity.max(16.0);
+        }
+    }
+
+    for msg in sh_pylon_msgs.read() {
+        commands.spawn(ExpandingRingVfx {
+            origin: msg.pos,
+            max_radius: 105.0,
+            elapsed: 0.0,
+            duration: 0.36,
+            color: Color::srgb(0.45, 2.9, 3.6),
+        });
+        spawn_debris_burst(
+            &mut commands,
+            &vfx_assets,
+            vector_assets.debris_player_mat.clone(),
+            &mut rng,
+            msg.pos,
+            14,
+            1.15,
+        );
+    }
+
+    for msg in sh_barrier_msgs.read() {
+        commands.spawn(ExpandingRingVfx {
+            origin: msg.core_pos,
+            max_radius: 260.0,
+            elapsed: 0.0,
+            duration: 0.56,
+            color: Color::srgb(3.4, 2.5, 0.55),
+        });
+        if settings.screen_shake {
+            shake.intensity = shake.intensity.max(9.0);
+        }
+    }
+
+    for msg in sh_core_msgs.read() {
+        let prof = boss_profile(msg.boss_profile);
+        let primary = Color::srgb(
+            prof.primary_color_rgb[0],
+            prof.primary_color_rgb[1],
+            prof.primary_color_rgb[2],
+        );
+        for (radius, dur, color) in [
+            (310.0, 0.78, primary),
+            (205.0, 0.52, Color::srgb(3.6, 2.4, 0.65)),
+        ] {
+            commands.spawn(ExpandingRingVfx {
+                origin: msg.core_pos,
+                max_radius: radius,
+                elapsed: 0.0,
+                duration: dur,
+                color,
+            });
+        }
+        spawn_debris_burst(
+            &mut commands,
+            &vfx_assets,
+            vector_assets.juggernaut_mat.clone(),
+            &mut rng,
+            msg.core_pos,
+            30,
+            1.7,
+        );
+        if settings.screen_shake {
+            shake.intensity = shake.intensity.max(15.0);
+        }
+    }
+}
