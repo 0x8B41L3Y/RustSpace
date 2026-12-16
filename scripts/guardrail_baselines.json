@@ -3,7 +3,6 @@
   "file_size_cap_prod_lines": 700,
   "file_size_budget": {
     "crates/app/src/gizmos.rs": 849,
-    "crates/app/src/input.rs": 929,
     "crates/app/src/meshes.rs": 730,
     "crates/app/src/ui/hud/spawn.rs": 778,
     "crates/app/src/ui/minimap.rs": 904,
@@ -22,7 +21,8 @@
     "crates/app/src/boss_visuals.rs": 3,
     "crates/app/src/camera.rs": 2,
     "crates/app/src/gizmos.rs": 2,
-    "crates/app/src/input.rs": 4,
+    "crates/app/src/input/pilot.rs": 2,
+    "crates/app/src/input/rts.rs": 2,
     "crates/app/src/save_io.rs": 2,
     "crates/app/src/settings.rs": 1,
     "crates/app/src/stronghold_visuals.rs": 3,

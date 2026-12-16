@@ -74,7 +74,10 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
 
 ### `crates/app/src/`
 - `main.rs`: `AppSet`, `DefaultPlugins`, `RemotePlugin`, `Startup` + `Update` orchestration.
-- `input.rs` / `camera.rs`: `ControlMode`, `FleetSelection`, OS-to-`sim` input bridging, decoupled zoom/pan/shake.
+- `input/` / `camera.rs`: `ControlMode`, `FleetSelection`, OS-to-`sim` input bridging, and decoupled zoom/pan/shake.
+  - `input/mod.rs`: `ControlMode`, `FleetSelection` (selection set, marquee drag, control groups), `toggle_control_mode`, and shared drag/click constants; `pub` re-exports keep all `crate::input::*` imports unchanged.
+  - `input/pilot.rs`: `toggle_control_mode_system` (`Tab`) and `bridge_os_input` (WASD/thrust, cursor aim, ammo/emitter/weapon hotkeys, skills, jump gate).
+  - `input/rts.rs`: `tactical_rts_input_system` (marquee box selection, control groups `Ctrl+1–4` / `1–4`, move/attack-move/focus/garrison orders, inspector clicks, and structure/turret build placement).
 - `settings.rs`: `DisplaySettingsPlugin` (UI scale, bloom, VSync/FPS pacer, settings persistence, FPS overlay).
 - `save_io.rs`: `SavePersistencePlugin` (startup autoload, atomic autosave, timestamped export, validated import, reset cleanup).
 - `meshes.rs` / `visuals/` / `boss_visuals.rs` / `stronghold_visuals.rs` / `backdrop.rs`: Shared `build_2d_mesh` + procedural meshes, `VectorAssets`, `BossVectorAssets`, `StrongholdVectorAssets`, & pre-allocated `BackdropAssets` palettes, Boss/Pylon/Stronghold hit-flash & `ViewportAabb`-culled gizmos, `ViewportAabb`-culled `NpcNameplate` (`Text2d`), parallax starfield & sector backdrops.
