@@ -40,7 +40,13 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
 - `systems/mod.rs`: `SimSet`, `SimUpdateSet`, `sim_is_playing`, `increment_sim_tick`, `rebuild_spatial_index_system`, `spawn_initial_world`, `sync_position_to_transform_system`.
 - `systems/player.rs`: Player movement, Micro-Warp Dash, aiming, and auto-repair.
 - `systems/weapons.rs` / `projectiles.rs`: Player weapons & abilities; laser/homing rocket stepping.
-- `systems/combat.rs` / `ai.rs` / `npc_roles.rs` / `boss.rs`: Damage/destruction/rewards/respawn, shield/fleet repair, alien AI (`AlienAiScratch`, shared squad aggro, per-archetype telegraphed attacks), `AegisWeaver`/`HiveCarrier`/`Sapper`/ambient ships, and reusable 3-phase Boss AI + Shield Pylon lifecycle (`BossAiScratch`).
+- `systems/combat.rs` / `npc_roles.rs` / `boss.rs`: Damage/destruction/rewards/respawn, shield/fleet repair, `AegisWeaver`/`HiveCarrier`/`Sapper`/ambient ships, and reusable 3-phase Boss AI + Shield Pylon lifecycle (`BossAiScratch`).
+- `systems/ai/`:
+  - `mod.rs`: Submodule declarations and `pub` re-exports (`alien_ai_system`, `alien_respawn_system`, `tick_status_effects_system`, `AlienAiScratch`).
+  - `status_effects.rs`: `tick_status_effects_system` (Cryo Chill / Acid Corrode ticking, pruning, and 1.0s DoT respecting Boss/Core invulnerability and phase clamps).
+  - `movement.rs`: `AlienAiScratch`, shared `900px` squad aggro propagation, `SpatialIndex`-backed `find_nearest_hostile_target`, behavior selection, safe-zone retreat, and orbit/chase/wander steering.
+  - `attacks.rs`: Per-archetype telegraph charge/lock-on and firing (Sniper lock, Swarmer lunge + snap burst, Juggernaut barrage, Skirmisher fan, HiveCarrier/Mite/AegisWeaver/Sapper bolts).
+  - `respawn.rs`: `alien_respawn_system` (coordinated squad packs and loose respawn director respecting sector caps and liberation delays).
 - `systems/economy.rs`: Shop/hangar/dev commands.
 - `systems/defense/`:
   - `mod.rs`: Galaxy Gate Wave Director, Wave 10 `GalaxyGateWarden` boss finale, `DefensePhase::Victory` payout & Mastery unlock, `ExtractDefenseGateMessage` vs `ContinueDefenseEndlessMessage`, `DevCommandMessage::SkipToDefenseWave10`, and safe evacuation.
