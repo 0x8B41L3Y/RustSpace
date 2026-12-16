@@ -40,7 +40,16 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
 - `systems/mod.rs`: `SimSet`, `SimUpdateSet`, `sim_is_playing`, `increment_sim_tick`, `rebuild_spatial_index_system`, `spawn_initial_world`, `sync_position_to_transform_system`.
 - `systems/player.rs`: Player movement, Micro-Warp Dash, aiming, and auto-repair.
 - `systems/weapons.rs` / `projectiles.rs`: Player weapons & abilities; laser/homing rocket stepping.
-- `systems/combat.rs` / `npc_roles.rs` / `boss.rs`: Damage/destruction/rewards/respawn, shield/fleet repair, `AegisWeaver`/`HiveCarrier`/`Sapper`/ambient ships, and reusable 3-phase Boss AI + Shield Pylon lifecycle (`BossAiScratch`).
+- `systems/combat/`:
+  - `mod.rs`: Submodule declarations and `pub` / `pub(crate)` re-exports (`apply_combat_hit`, `CombatHitMessages`, `CombatantHitQuery`, `alien_destruction_system`, `player_death_and_respawn_system`, `PlayerRespawnResources`, `entity_shield_and_fleet_repair_system`).
+  - `damage.rs`: `apply_combat_hit` (direct damage, SAB shield drain, status effects, Reactive Shield Thorns retaliation, and Arc Chain Lightning jumps), `CombatantHitQuery`, and `CombatHitMessages`.
+  - `destruction.rs`: `alien_destruction_system` (rewards, kill-heal, cargo drops, respawn scheduling) and `player_death_and_respawn_system` (`PlayerRespawnResources`, Frontier Bay transition, telegraph cleanup).
+  - `repair.rs`: `entity_shield_and_fleet_repair_system` (out-of-combat shield regen and allied fleet hull repair).
+- `systems/npc_roles.rs`: `AegisWeaver`/`HiveCarrier`/`Sapper`/ambient ships.
+- `systems/boss/`:
+  - `mod.rs`: Submodule declarations, `pub` re-exports, `spawn_boss_entity`, and `spawn_boss_entity_scaled`.
+  - `ai.rs`: `BossAiScratch`, `BossEventMessages`, `boss_ai_and_phase_system` (3-phase transitions, Shield Pylon spawning/orbits/lockdown, sweeping beams, volleys, Phase 3 radial barrages).
+  - `destruction.rs`: `BossDestructScratch`, `boss_and_pylon_destruction_system` (defeat rewards, cargo drops, orphaned pylon cleanup).
 - `systems/ai/`:
   - `mod.rs`: Submodule declarations and `pub` re-exports (`alien_ai_system`, `alien_respawn_system`, `tick_status_effects_system`, `AlienAiScratch`).
   - `status_effects.rs`: `tick_status_effects_system` (Cryo Chill / Acid Corrode ticking, pruning, and 1.0s DoT respecting Boss/Core invulnerability and phase clamps).
@@ -86,7 +95,10 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
   - `visuals/attach_ships.rs` / `visuals/attach_world.rs`: `Added<...>` visual attachment systems for player/fleet/aliens/ambient ships (ships) and projectiles, rockets, mines, warp core, gates, loot, asteroids, hubs, bots, factories, and turrets (world).
   - `visuals/nameplates.rs`: `NpcNameplate`, `NameplateCache`, `HasNameplate`, and `ViewportAabb`-culled `Text2d` nameplate spawn/sync systems.
   - `visuals/animate.rs`: Ship/alien orientation, status/hit-flash `MeshMaterial2d` swaps, gate/loot/mine/weaver animations, and fixed-rate player thruster exhaust.
-- `gizmos.rs` / `vfx/`: `ViewportAabb`-culled gizmos with `BuildGhostScratch`; capped `CombatVfxPlugin` (`OutpostStructurePlacedMessage` rings).
+- `gizmos/` / `vfx/`: `ViewportAabb`-culled gizmos with `BuildGhostScratch`; capped `CombatVfxPlugin` (`OutpostStructurePlacedMessage` rings).
+  - `gizmos/mod.rs`: `ViewportAabb`, `compute_visible_aabb_with_margin`, `BuildGhostScratch`, and `pub` re-exports (`GizmoWorldState`, `draw_world_gizmos`).
+  - `gizmos/world.rs`: `GizmoWorldState` and `draw_world_gizmos` (safe zone, tactical grid, gate spokes, HP/shield bars, selection rings/orders, tethers, miners/factories, proximity mines).
+  - `gizmos/build_ghost.rs`: `draw_build_ghost_gizmos` (outpost/turret placement ghosts, range/perimeter/tether rings, asteroid highlights).
   - `vfx/mod.rs`: `CombatVfxPlugin`, shared VFX components/constants, `VfxAssets`/`VfxRng`, `alien_class_hdr_color`, procedural shard meshes, and `pub` re-exports.
   - `vfx/spawners.rs`: Message-driven combat VFX (hits/shield ripples, hull-shatter debris, dash/rocket embers, beams, sector/mine/wave rings).
   - `vfx/boss_vfx.rs`: Boss phase/pylon/lockdown/defeat and Stronghold barrier/core VFX.
@@ -100,11 +112,16 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
 - `ui/hud/`:
   - `mod.rs`: `HudAnimationState`, `set_text_if_changed`.
   - `spawn.rs` / `spawn_panels.rs`: Main HUD layout, Defense/Outpost build bars, tactical Hub/Factory inspector shells.
+  - `spawn_bars.rs`: Top-of-screen control-mode pill, defense wave & raid alert banners, Boss HUD bar shell, and reusable telemetry bar track builder.
   - `telemetry.rs`: Quantized `HudTelemetryCache` bars, action bar cooldowns/ammo, jump-gate prompt.
   - `bars.rs` / `boss_bar.rs` / `inspectors.rs`: Mode/stance/defense/outpost bars; top-of-screen Boss HUD Bar (phase, shield lockdown pylon counter, HP/shield bars); Hub/Factory inspectors & raid banner.
 - `ui/actions/`: `mod.rs` (pointer-click observer + nav/fleet/defense), `shop_hangar.rs`, `outpost.rs`, `empire.rs`.
 - `ui/shop.rs` / `hangar.rs` / `empire_modal/` (`mod.rs`, `outposts.rs`, `economy.rs`, `operations.rs`) / `victory_modal.rs` / `settings_modal/` (`mod.rs`, `display_hud.rs`, `audio_save.rs`): Tabbed modal UI builders (including Conquest status & `[REPLAY SIEGE]` controls) + Galaxy Defense Gate Cleared Victory modal (`Extract` vs `Continue Endless`, guarded hotkeys).
-- `ui/minimap.rs` / `alerts.rs` / `toast.rs` / `dev_bar.rs`: Resizable pooled minimap (`MinimapBlipPool`, `MinimapPanState`, camera viewport frame, Tactical click-to-pan), alert stack (`HudAlertFeed`), toasts, collapsible dev bar.
+- `ui/minimap/`:
+  - `mod.rs`: Minimap components/resources (`MinimapBlipPool`, `MinimapPanState`, blip query/system-param types) and `pub`/`pub(super)` re-exports.
+  - `spawn.rs`: Minimap container/overlay spawning, resize/layout sync, and Tactical/Pilot click-to-pan input.
+  - `blips.rs`: Pooled minimap blip positioning/visibility updates, camera viewport frame, player dot, and autopilot waypoint marker/line.
+- `ui/alerts.rs` / `toast.rs` / `dev_bar.rs`: Alert stack (`HudAlertFeed`), toasts, collapsible dev bar.
 
 ## 3. Schedule & Ordering Pipeline
 

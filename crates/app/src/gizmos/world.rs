@@ -1,100 +1,41 @@
-//! Viewport-culled 2D world Gizmos: floating HP/shield bars, aiming reticle, sniper telegraphs,
-//! shield tethers, proximity mine trigger rings, and Tactical Command coordinate grid overlay.
+//! Viewport-culled world gizmos for gates, combatants, fleet orders, structures, and mines.
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use domain::defense::{
-    TURRET_HIT_RADIUS, TURRET_MAX_BUILD_RADIUS, TurretKind, WARP_CORE_POSITION, can_place_turret,
-    turret_stats,
-};
+use domain::defense::{TurretKind, turret_stats};
 use domain::fleet::{FleetUnitKind, rect_from_drag_points};
-use domain::industry::{
-    MINING_HUB_MAX_ASTEROID_DIST, MINING_HUB_TETHER_RADIUS, MINING_HUB_TURRET_PERIMETER_RADIUS,
-    StructureKind, can_place_outpost_structure_with_stronghold, factory_stats,
-    sector_asteroid_nodes, sector_supports_outposts, structure_stats,
-};
-use domain::models::{AlienType, Position};
-use domain::sector::SectorId;
+use domain::industry::factory_stats;
+use domain::models::AlienType;
 use sim::{
-    ActiveSector, AimState, Alien, AlliedShieldTether, AsteroidNode, Combatant, DefenseTurret,
-    FleetOrder, FleetUnit, Health, JumpGate, LootPickup, MiningBot, MiningBotState, MiningHub,
-    OutpostFactory, Player, PlayerInput, PlayerProgression, Position2D, ProximityMine, Shield,
-    ShieldTether, SniperTelegraph, StrongholdCore, WarpCore, WorldConfig, from_bevy_vec2,
-    to_bevy_vec2,
+    ActiveSector, AimState, Alien, AlliedShieldTether, Combatant, FleetOrder, FleetUnit, Health,
+    JumpGate, LootPickup, MiningBot, MiningBotState, Player, PlayerInput, PlayerProgression,
+    Position2D, ProximityMine, Shield, ShieldTether, SniperTelegraph, StrongholdCore, WorldConfig,
+    from_bevy_vec2, to_bevy_vec2,
 };
 
 use crate::input::{ControlMode, FleetSelection};
 
-const CULL_MARGIN_PX: f32 = 120.0;
-const TACTICAL_GRID_CELL_PX: f32 = 256.0;
-
-#[derive(Clone, Copy)]
-pub(crate) struct ViewportAabb {
-    pub(crate) min: Vec2,
-    pub(crate) max: Vec2,
-}
-
-impl ViewportAabb {
-    #[inline]
-    #[must_use]
-    pub(crate) fn contains(self, pos: Vec2) -> bool {
-        pos.x >= self.min.x && pos.x <= self.max.x && pos.y >= self.min.y && pos.y <= self.max.y
-    }
-
-    #[inline]
-    #[must_use]
-    pub(crate) fn contains_with_margin(self, pos: Vec2, extra_margin: f32) -> bool {
-        pos.x >= self.min.x - extra_margin
-            && pos.x <= self.max.x + extra_margin
-            && pos.y >= self.min.y - extra_margin
-            && pos.y <= self.max.y + extra_margin
-    }
-}
-
-pub(crate) fn compute_visible_aabb_with_margin(
-    cam_transform: &Transform,
-    projection: &Projection,
-    margin_px: f32,
-) -> ViewportAabb {
-    let center = cam_transform.translation.truncate();
-    if let Projection::Orthographic(ortho) = projection
-        && ortho.area.width() > 1.0
-        && ortho.area.height() > 1.0
-    {
-        return ViewportAabb {
-            min: center + ortho.area.min - Vec2::splat(margin_px),
-            max: center + ortho.area.max + Vec2::splat(margin_px),
-        };
-    }
-    let fallback_half = Vec2::new(1400.0, 900.0);
-    ViewportAabb {
-        min: center - fallback_half - Vec2::splat(margin_px),
-        max: center + fallback_half + Vec2::splat(margin_px),
-    }
-}
-
-fn compute_visible_aabb(cam_transform: &Transform, projection: &Projection) -> ViewportAabb {
-    compute_visible_aabb_with_margin(cam_transform, projection, CULL_MARGIN_PX)
-}
-
-#[derive(Default)]
-pub struct BuildGhostScratch {
-    existing_hubs: Vec<Position>,
-    existing_other: Vec<Position>,
-}
+use super::{
+    BuildGhostScratch, TACTICAL_GRID_CELL_PX, ViewportAabb,
+    build_ghost::{
+        AsteroidQuery, BuildGhostQueries, CoreQuery, FactoryQuery, HubQuery, TurretQuery,
+        draw_build_ghost_gizmos,
+    },
+    compute_visible_aabb,
+};
 
 #[derive(SystemParam)]
 pub struct GizmoWorldState<'w, 's> {
-    active_sector: Res<'w, ActiveSector>,
-    config: Res<'w, WorldConfig>,
-    control_mode: Res<'w, ControlMode>,
-    fleet_selection: Res<'w, FleetSelection>,
-    player_input: Res<'w, PlayerInput>,
-    progression: Res<'w, PlayerProgression>,
-    stronghold_q: Query<'w, 's, (&'static Position2D, &'static Health), With<StrongholdCore>>,
-    ghost_scratch: Local<'s, BuildGhostScratch>,
+    pub(super) active_sector: Res<'w, ActiveSector>,
+    pub(super) config: Res<'w, WorldConfig>,
+    pub(super) control_mode: Res<'w, ControlMode>,
+    pub(super) fleet_selection: Res<'w, FleetSelection>,
+    pub(super) player_input: Res<'w, PlayerInput>,
+    pub(super) progression: Res<'w, PlayerProgression>,
+    pub(super) stronghold_q:
+        Query<'w, 's, (&'static Position2D, &'static Health), With<StrongholdCore>>,
+    pub(super) ghost_scratch: Local<'s, BuildGhostScratch>,
 }
-
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn draw_world_gizmos(
     time: Res<Time>,
@@ -125,46 +66,20 @@ pub fn draw_world_gizmos(
         ),
         Without<Alien>,
     >,
-    core_q: Query<(&Position2D, &Health, &Shield), (With<WarpCore>, Without<Alien>)>,
-    turret_q: Query<
-        (&DefenseTurret, &Position2D, &Health, &Shield),
-        (
-            Without<Alien>,
-            Without<WarpCore>,
-            Without<MiningHub>,
-            Without<OutpostFactory>,
-        ),
-    >,
-    hub_q: Query<
-        (&MiningHub, &Position2D, &Health, &Shield),
-        (
-            Without<Alien>,
-            Without<WarpCore>,
-            Without<DefenseTurret>,
-            Without<OutpostFactory>,
-        ),
-    >,
-    factory_q: Query<
-        (&OutpostFactory, &Position2D, &Health, &Shield),
-        (
-            Without<Alien>,
-            Without<WarpCore>,
-            Without<DefenseTurret>,
-            Without<MiningHub>,
-        ),
-    >,
+    core_q: CoreQuery<'_, '_>,
+    turret_q: TurretQuery<'_, '_>,
+    hub_q: HubQuery<'_, '_>,
+    factory_q: FactoryQuery<'_, '_>,
     bot_q: Query<(&MiningBot, &Position2D)>,
-    asteroid_q: Query<(&AsteroidNode, &Position2D)>,
+    asteroid_q: AsteroidQuery<'_, '_>,
     gate_q: Query<(&Position2D, &JumpGate)>,
     loot_q: Query<(&Position2D, &LootPickup)>,
     mine_q: Query<(&Position2D, &ProximityMine)>,
 ) {
-    let active_sector = &state.active_sector;
     let config = &state.config;
     let control_mode = &state.control_mode;
     let fleet_selection = &state.fleet_selection;
     let player_input = &state.player_input;
-    let progression = &state.progression;
 
     let visible = camera_q
         .single()
@@ -570,168 +485,14 @@ pub fn draw_world_gizmos(
             }
         }
     }
-
-    // Open-sector Outpost placement ghost, range rings, and pulsing AsteroidNode highlights
-    if sector_supports_outposts(active_sector.current)
-        && let Some(kind) = fleet_selection.pending_outpost_structure
-    {
-        let cursor = player_input.aim_world_pos;
-        state.ghost_scratch.existing_hubs.clear();
-        state
-            .ghost_scratch
-            .existing_hubs
-            .extend(hub_q.iter().map(|(_, p, _, _)| from_bevy_vec2(p.0)));
-        state.ghost_scratch.existing_other.clear();
-        state.ghost_scratch.existing_other.extend(
-            turret_q
-                .iter()
-                .map(|(_, p, _, _)| from_bevy_vec2(p.0))
-                .chain(factory_q.iter().map(|(_, p, _, _)| from_bevy_vec2(p.0))),
-        );
-        let asteroids = sector_asteroid_nodes(active_sector.current);
-        let active_stronghold_pos = state
-            .stronghold_q
-            .iter()
-            .find(|(_, hp)| hp.current > 0.0)
-            .map(|(p, _)| from_bevy_vec2(p.0));
-
-        let stats = structure_stats(kind);
-        let affordable = progression.credits >= stats.credit_cost
-            && progression.scrap >= stats.scrap_cost
-            && progression.ore >= stats.ore_cost;
-        let valid = affordable
-            && can_place_outpost_structure_with_stronghold(
-                active_sector.current,
-                kind,
-                from_bevy_vec2(cursor),
-                &state.ghost_scratch.existing_hubs,
-                &state.ghost_scratch.existing_other,
-                &asteroids,
-                active_stronghold_pos,
-            )
-            .is_ok();
-
-        let (ghost_color, range_color) = if valid {
-            (
-                Color::srgba(0.25, 3.0, 1.35, 0.85),
-                Color::srgba(0.25, 2.6, 1.45, 0.32),
-            )
-        } else {
-            (
-                Color::srgba(3.0, 0.30, 0.30, 0.85),
-                Color::srgba(2.8, 0.25, 0.25, 0.32),
-            )
-        };
-
-        gizmos.circle_2d(
-            Isometry2d::from_translation(cursor),
-            stats.hit_radius,
-            ghost_color,
-        );
-        if stats.range > 0.0 {
-            gizmos.circle_2d(
-                Isometry2d::from_translation(cursor),
-                stats.range,
-                range_color,
-            );
-        }
-
-        match kind {
-            StructureKind::MiningHub => {
-                let ring_pulse = 1.0 + 0.12 * (t * 5.0).sin();
-                for (node, apos) in &asteroid_q {
-                    let dist = cursor.distance(apos.0);
-                    if dist <= MINING_HUB_MAX_ASTEROID_DIST {
-                        gizmos.circle_2d(
-                            Isometry2d::from_translation(apos.0),
-                            (node.radius + 12.0) * ring_pulse,
-                            Color::srgba(3.0, 2.0, 0.35, 0.88),
-                        );
-                        gizmos.line_2d(cursor, apos.0, Color::srgba(2.8, 1.85, 0.35, 0.45));
-                    } else if visible.is_none_or(|aabb| aabb.contains(apos.0)) {
-                        gizmos.circle_2d(
-                            Isometry2d::from_translation(apos.0),
-                            node.radius + 8.0,
-                            Color::srgba(2.2, 1.5, 0.30, 0.25),
-                        );
-                    }
-                }
-            }
-            StructureKind::Turret(_) => {
-                for (_, hpos, _, _) in &hub_q {
-                    gizmos.circle_2d(
-                        Isometry2d::from_translation(hpos.0),
-                        MINING_HUB_TURRET_PERIMETER_RADIUS,
-                        Color::srgba(0.35, 2.0, 2.4, 0.28),
-                    );
-                }
-            }
-            StructureKind::Factory(_) => {
-                for (_, hpos, _, _) in &hub_q {
-                    gizmos.circle_2d(
-                        Isometry2d::from_translation(hpos.0),
-                        MINING_HUB_TETHER_RADIUS,
-                        Color::srgba(0.45, 2.4, 2.0, 0.30),
-                    );
-                }
-            }
-        }
-    }
-
-    if active_sector.current == SectorId::DefenseGate
-        && let Some(kind) = fleet_selection.pending_turret
-    {
-        let core_pos = core_q
-            .single()
-            .map_or(WARP_CORE_POSITION, |(p, _, _)| from_bevy_vec2(p.0));
-        let core_bevy = to_bevy_vec2(core_pos);
-        gizmos.circle_2d(
-            Isometry2d::from_translation(core_bevy),
-            TURRET_MAX_BUILD_RADIUS,
-            Color::srgba(0.35, 1.8, 2.2, 0.22),
-        );
-
-        state.ghost_scratch.existing_other.clear();
-        state
-            .ghost_scratch
-            .existing_other
-            .extend(turret_q.iter().map(|(_, p, _, _)| from_bevy_vec2(p.0)));
-        let cursor = player_input.aim_world_pos;
-        let stats = turret_stats(kind);
-        let affordable =
-            progression.credits >= stats.credit_cost && progression.scrap >= stats.scrap_cost;
-        let valid = affordable
-            && can_place_turret(
-                from_bevy_vec2(cursor),
-                core_pos,
-                &state.ghost_scratch.existing_other,
-                config.world_bounds(),
-            )
-            .is_ok();
-
-        let (ghost_color, range_color) = if valid {
-            (
-                Color::srgba(0.25, 3.0, 1.35, 0.85),
-                Color::srgba(0.25, 2.6, 1.45, 0.32),
-            )
-        } else {
-            (
-                Color::srgba(3.0, 0.30, 0.30, 0.85),
-                Color::srgba(2.8, 0.25, 0.25, 0.32),
-            )
-        };
-        gizmos.circle_2d(
-            Isometry2d::from_translation(cursor),
-            TURRET_HIT_RADIUS,
-            ghost_color,
-        );
-        gizmos.circle_2d(
-            Isometry2d::from_translation(cursor),
-            stats.range,
-            range_color,
-        );
-    }
-
+    let ghost_queries = BuildGhostQueries {
+        hub_q: &hub_q,
+        turret_q: &turret_q,
+        factory_q: &factory_q,
+        asteroid_q: &asteroid_q,
+        core_q: &core_q,
+    };
+    draw_build_ghost_gizmos(&mut gizmos, t, visible, &mut state, &ghost_queries);
     // Viewport-culled dotted trigger-radius ring around every ProximityMine
     for (mine_pos, mine) in &mine_q {
         if visible.is_some_and(|aabb| !aabb.contains(mine_pos.0)) {
