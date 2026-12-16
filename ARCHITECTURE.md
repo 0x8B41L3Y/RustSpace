@@ -59,7 +59,7 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
   - `raids.rs`: Contested-sector threat, live/off-screen raids, and seamless live-join promotion on warp.
   - `overview.rs`: 0.5s `EmpireOverviewCache` snapshot refresh & bottleneck alerts.
   - `spawns.rs`: Outpost/asteroid spawners and `SectorRegistry` snapshot/restore helpers.
-- `tests/common/mod.rs` + 21 integration test suites: Shared headless `App` harness (`build_headless_sim_app`, `step_ticks`, `warp_to_sector`), including `stronghold_conquest.rs`.
+- `tests/common/mod.rs` + 23 integration test suites: Shared headless `App` harness (`build_headless_sim_app`, `step_ticks`, `warp_to_sector`), including `stronghold_conquest.rs`.
 
 ### `crates/app/src/`
 - `main.rs`: `AppSet`, `DefaultPlugins`, `RemotePlugin`, `Startup` + `Update` orchestration.
@@ -123,5 +123,5 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
 
 ## 5. Testing & Verification Gate
 
-- Run `./scripts/verify.sh` (auto-wraps in `rust-dev` Distrobox) to enforce all 5 checks: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p domain`, `cargo test -p sim`, `cargo test -p app`.
+- Run `./scripts/verify.sh` (auto-wraps in `rust-dev` Distrobox) to enforce all 6 checks: `python3 scripts/check_guardrails.py` (pinned to `scripts/guardrail_baselines.json`), `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p domain`, `cargo test -p sim`, `cargo test -p app`.
 - New `sim` integration tests must use `crates/sim/tests/common/mod.rs` (`build_headless_sim_app`, `step_ticks`, `warp_to_sector`), which enables `SingleThreadedExecutor`, `ambiguity_detection: LogLevel::Error`, and randomized `shuffle_seed` on `FixedUpdate`.

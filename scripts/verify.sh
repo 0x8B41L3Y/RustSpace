@@ -14,19 +14,22 @@ fi
 
 cd "${ROOT_DIR}"
 
-echo "[1/5] cargo fmt --all -- --check"
+echo "[1/6] python3 scripts/check_guardrails.py"
+python3 scripts/check_guardrails.py
+
+echo "[2/6] cargo fmt --all -- --check"
 cargo fmt --all -- --check
 
-echo "[2/5] cargo clippy --workspace --all-targets -- -D warnings"
+echo "[3/6] cargo clippy --workspace --all-targets -- -D warnings"
 cargo clippy --workspace --all-targets -- -D warnings
 
-echo "[3/5] cargo test -p domain"
+echo "[4/6] cargo test -p domain"
 cargo test -p domain
 
-echo "[4/5] cargo test -p sim"
+echo "[5/6] cargo test -p sim"
 cargo test -p sim
 
-echo "[5/5] cargo test -p app"
+echo "[6/6] cargo test -p app"
 cargo test -p app
 
-echo "All 5 verification checks passed."
+echo "All 6 verification checks passed."
