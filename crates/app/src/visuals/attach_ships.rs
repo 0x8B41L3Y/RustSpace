@@ -1,0 +1,231 @@
+use bevy::prelude::*;
+use domain::fleet::FleetUnitKind;
+use domain::models::AlienType;
+use domain::progression::ShipHullId;
+use sim::{
+    Alien, AmbientShip, AmbientShipKind, FleetUnit, Player, PlayerLoadout, Position2D,
+    ShipHullChangedMessage,
+};
+
+use crate::vfx::ExpandingRingVfx;
+
+use super::PlayerHullAccent;
+use super::assets::VectorAssets;
+
+fn apply_player_hull_visuals(
+    commands: &mut Commands,
+    entity: Entity,
+    hull: ShipHullId,
+    assets: &VectorAssets,
+) {
+    let (mesh, mat) = match hull {
+        ShipHullId::DartMk1 => (assets.player_mesh.clone(), assets.player_mat.clone()),
+        ShipHullId::Valkyrie => (assets.valkyrie_mesh.clone(), assets.valkyrie_mat.clone()),
+        ShipHullId::Bastion => (assets.bastion_mesh.clone(), assets.bastion_mat.clone()),
+        ShipHullId::AegisTitan => (assets.aegis_titan_mesh.clone(), assets.titan_mat.clone()),
+    };
+
+    commands
+        .entity(entity)
+        .insert((Mesh2d(mesh), MeshMaterial2d(mat)))
+        .with_children(|parent| match hull {
+            ShipHullId::DartMk1 => {
+                parent.spawn((
+                    PlayerHullAccent,
+                    Mesh2d(assets.player_core_mesh.clone()),
+                    MeshMaterial2d(assets.player_core_mat.clone()),
+                    Transform::from_xyz(-8.0, 0.0, 0.5),
+                ));
+            }
+            ShipHullId::Valkyrie => {
+                for y in [-8.0_f32, 8.0_f32] {
+                    parent.spawn((
+                        PlayerHullAccent,
+                        Mesh2d(assets.player_core_mesh.clone()),
+                        MeshMaterial2d(assets.player_core_mat.clone()),
+                        Transform::from_xyz(-16.0, y, 0.5).with_scale(Vec3::splat(0.75)),
+                    ));
+                }
+            }
+            ShipHullId::Bastion => {
+                parent.spawn((
+                    PlayerHullAccent,
+                    Mesh2d(assets.bastion_bar_mesh.clone()),
+                    MeshMaterial2d(assets.player_core_mat.clone()),
+                    Transform::from_xyz(24.0, 0.0, 0.5),
+                ));
+                parent.spawn((
+                    PlayerHullAccent,
+                    Mesh2d(assets.player_core_mesh.clone()),
+                    MeshMaterial2d(assets.player_core_mat.clone()),
+                    Transform::from_xyz(-16.0, 0.0, 0.5),
+                ));
+            }
+            ShipHullId::AegisTitan => {
+                parent.spawn((
+                    PlayerHullAccent,
+                    Mesh2d(assets.titan_core_mesh.clone()),
+                    MeshMaterial2d(assets.player_core_mat.clone()),
+                    Transform::from_xyz(0.0, 0.0, 0.5),
+                ));
+                for y in [-24.0_f32, 24.0_f32] {
+                    parent.spawn((
+                        PlayerHullAccent,
+                        Mesh2d(assets.player_core_mesh.clone()),
+                        MeshMaterial2d(assets.aegis_core_mat.clone()),
+                        Transform::from_xyz(-4.0, y, 0.5),
+                    ));
+                }
+            }
+        });
+}
+
+pub fn attach_player_visuals(
+    mut commands: Commands,
+    assets: Res<VectorAssets>,
+    loadout: Res<PlayerLoadout>,
+    player_q: Query<Entity, (With<Player>, Without<Mesh2d>)>,
+) {
+    for entity in &player_q {
+        apply_player_hull_visuals(&mut commands, entity, loadout.active_hull, &assets);
+    }
+}
+
+pub fn swap_player_hull_visuals_on_change(
+    mut commands: Commands,
+    assets: Res<VectorAssets>,
+    mut hull_msgs: MessageReader<ShipHullChangedMessage>,
+    player_q: Query<(Entity, &Position2D), With<Player>>,
+    accents_q: Query<Entity, With<PlayerHullAccent>>,
+) {
+    let Some(last) = hull_msgs.read().last().copied() else {
+        return;
+    };
+    let Ok((player_entity, pos)) = player_q.single() else {
+        return;
+    };
+    for accent in &accents_q {
+        commands.entity(accent).despawn();
+    }
+    apply_player_hull_visuals(&mut commands, player_entity, last.hull, &assets);
+
+    commands.spawn(ExpandingRingVfx {
+        origin: pos.0,
+        max_radius: 130.0,
+        elapsed: 0.0,
+        duration: 0.36,
+        color: Color::srgb(0.45, 2.8, 3.6),
+    });
+}
+
+pub fn attach_alien_visuals(
+    mut commands: Commands,
+    assets: Res<VectorAssets>,
+    alien_q: Query<(Entity, &Alien), Without<Mesh2d>>,
+) {
+    for (entity, alien) in &alien_q {
+        let mesh = match alien.alien_type {
+            AlienType::Swarmer => assets.swarmer_mesh.clone(),
+            AlienType::Skirmisher => assets.skirmisher_mesh.clone(),
+            AlienType::Sniper => assets.sniper_mesh.clone(),
+            AlienType::Juggernaut => assets.juggernaut_mesh.clone(),
+            AlienType::AegisWeaver => assets.aegis_weaver_mesh.clone(),
+            AlienType::HiveCarrier => assets.hive_carrier_mesh.clone(),
+            AlienType::Mite => assets.mite_mesh.clone(),
+            AlienType::Sapper => assets.sapper_mesh.clone(),
+        };
+        let mat = assets.alien_base_mat(alien.alien_type);
+
+        let mut cmd = commands.entity(entity);
+        cmd.insert((Mesh2d(mesh), MeshMaterial2d(mat)));
+        if alien.alien_type == AlienType::AegisWeaver {
+            cmd.with_children(|parent| {
+                parent.spawn((
+                    Mesh2d(assets.aegis_core_mesh.clone()),
+                    MeshMaterial2d(assets.aegis_core_mat.clone()),
+                    Transform::from_xyz(0.0, 0.0, 0.4),
+                ));
+            });
+        }
+    }
+}
+
+pub fn attach_ambient_ship_visuals(
+    mut commands: Commands,
+    assets: Res<VectorAssets>,
+    ship_q: Query<(Entity, &AmbientShip), Without<Mesh2d>>,
+) {
+    for (entity, ship) in &ship_q {
+        match ship.kind {
+            AmbientShipKind::CargoFreighter => {
+                commands
+                    .entity(entity)
+                    .insert((
+                        Mesh2d(assets.freighter_mesh.clone()),
+                        MeshMaterial2d(assets.freighter_mat.clone()),
+                    ))
+                    .with_children(|parent| {
+                        parent.spawn((
+                            Mesh2d(assets.player_core_mesh.clone()),
+                            MeshMaterial2d(assets.freighter_glow_mat.clone()),
+                            Transform::from_xyz(-30.0, 0.0, 0.3),
+                        ));
+                    });
+            }
+            AmbientShipKind::BasePatrolDrone => {
+                commands.entity(entity).insert((
+                    Mesh2d(assets.patrol_drone_mesh.clone()),
+                    MeshMaterial2d(assets.patrol_drone_mat.clone()),
+                ));
+            }
+        }
+    }
+}
+
+#[allow(clippy::type_complexity)]
+pub fn attach_fleet_unit_visuals(
+    mut commands: Commands,
+    assets: Res<VectorAssets>,
+    fleet_q: Query<(Entity, &FleetUnit), Without<Mesh2d>>,
+) {
+    for (entity, unit) in &fleet_q {
+        match unit.kind {
+            FleetUnitKind::VanguardInterceptor => {
+                commands.entity(entity).insert((
+                    Mesh2d(assets.fleet_vanguard_mesh.clone()),
+                    MeshMaterial2d(assets.fleet_vanguard_mat.clone()),
+                ));
+            }
+            FleetUnitKind::AegisSupportDrone => {
+                commands
+                    .entity(entity)
+                    .insert((
+                        Mesh2d(assets.fleet_aegis_outer_mesh.clone()),
+                        MeshMaterial2d(assets.fleet_aegis_outer_mat.clone()),
+                    ))
+                    .with_children(|parent| {
+                        parent.spawn((
+                            Mesh2d(assets.fleet_aegis_inner_mesh.clone()),
+                            MeshMaterial2d(assets.fleet_aegis_inner_mat.clone()),
+                            Transform::from_xyz(0.0, 0.0, 0.5),
+                        ));
+                    });
+            }
+            FleetUnitKind::SiegeFrigate => {
+                commands
+                    .entity(entity)
+                    .insert((
+                        Mesh2d(assets.fleet_siege_mesh.clone()),
+                        MeshMaterial2d(assets.fleet_siege_mat.clone()),
+                    ))
+                    .with_children(|parent| {
+                        parent.spawn((
+                            Mesh2d(assets.player_core_mesh.clone()),
+                            MeshMaterial2d(assets.player_core_mat.clone()),
+                            Transform::from_xyz(-4.0, 0.0, 0.5),
+                        ));
+                    });
+            }
+        }
+    }
+}

@@ -66,7 +66,12 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
 - `input.rs` / `camera.rs`: `ControlMode`, `FleetSelection`, OS-to-`sim` input bridging, decoupled zoom/pan/shake.
 - `settings.rs`: `DisplaySettingsPlugin` (UI scale, bloom, VSync/FPS pacer, settings persistence, FPS overlay).
 - `save_io.rs`: `SavePersistencePlugin` (startup autoload, atomic autosave, timestamped export, validated import, reset cleanup).
-- `meshes.rs` / `visuals.rs` / `boss_visuals.rs` / `stronghold_visuals.rs` / `backdrop.rs`: Shared `build_2d_mesh` + procedural meshes, `VectorAssets`, `BossVectorAssets`, `StrongholdVectorAssets`, & pre-allocated `BackdropAssets` palettes, Boss/Pylon/Stronghold hit-flash & `ViewportAabb`-culled gizmos, `ViewportAabb`-culled `NpcNameplate` (`Text2d`), parallax starfield & sector backdrops.
+- `meshes.rs` / `visuals/` / `boss_visuals.rs` / `stronghold_visuals.rs` / `backdrop.rs`: Shared `build_2d_mesh` + procedural meshes, `VectorAssets`, `BossVectorAssets`, `StrongholdVectorAssets`, & pre-allocated `BackdropAssets` palettes, Boss/Pylon/Stronghold hit-flash & `ViewportAabb`-culled gizmos, `ViewportAabb`-culled `NpcNameplate` (`Text2d`), parallax starfield & sector backdrops.
+  - `visuals/mod.rs`: Submodule declarations and `pub` re-exports (callers keep `crate::visuals::*` imports).
+  - `visuals/assets.rs`: `VectorAssets` resource and `Startup` init of shared procedural meshes and HDR `ColorMaterial` palettes.
+  - `visuals/attach_ships.rs` / `visuals/attach_world.rs`: `Added<...>` visual attachment systems for player/fleet/aliens/ambient ships (ships) and projectiles, rockets, mines, warp core, gates, loot, asteroids, hubs, bots, factories, and turrets (world).
+  - `visuals/nameplates.rs`: `NpcNameplate`, `NameplateCache`, `HasNameplate`, and `ViewportAabb`-culled `Text2d` nameplate spawn/sync systems.
+  - `visuals/animate.rs`: Ship/alien orientation, status/hit-flash `MeshMaterial2d` swaps, gate/loot/mine/weaver animations, and fixed-rate player thruster exhaust.
 - `gizmos.rs` / `vfx.rs`: `ViewportAabb`-culled gizmos with `BuildGhostScratch`, capped `CombatVfxPlugin` (`OutpostStructurePlacedMessage` rings).
 - `audio/`:
   - `mod.rs`: `ProceduralAudioPlugin` (44.1 kHz PCM WAV synth startup init with full `drain_any` message draining), `AudioCategory`, `SoundId`, `UiSoundEvent`, `SynthAudioAssets`, and `AudioCooldowns`.
