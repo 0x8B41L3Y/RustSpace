@@ -30,7 +30,12 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
 ### `crates/sim/src/` & `crates/sim/tests/`
 - `lib.rs`: `SimPlugin` (`SIM_FIXED_HZ = 60.0`), resource/reflection/message setup, `FixedUpdate` + `Update` schedule wiring.
 - `components.rs`: All ECS components (`Player`, `Combatant`, `CombatDamageTimer`, `SectorScoped`, `SquadMember`, `SwarmerLunge`, `JuggernautBarrage`, `SniperTelegraph`, `Boss`, `BossSweepingBeam`, `BossShieldPylon`, `StrongholdCore`, `StrongholdShieldPylon`, `AlienDefenseTurret`, `StrongholdGarrisonMember`, `FleetUnit`, `AlliedShieldTether`, `ShieldTether`, `MiningHub`, `OutpostFactory`, etc.).
-- `resources.rs`: All sim resources (`ActiveSector`, `SectorRegistry`, `ConquestState`, `SimClockTimers`, `EmpireOverviewCache`, `SpatialIndex`, `NextAlienId`, `NextSquadId`, `FleetCommandState`, `FleetTransitRegistry`, `EmpireReserveState`, `SectorRaidState`, etc.).
+- `resources/`:
+  - `mod.rs`: Submodule declarations and `pub` re-exports so all `sim::*` and `crate::resources::*` paths remain unchanged.
+  - `player.rs`: Player input/loadout/progression (`PlayerInput`, `PlayerLoadout`, `PlayerProgression`, `AmmoStock`, `SimPaused`).
+  - `world.rs`: Active sector, spatial index, RNG/ID counters, and sim clock/tick resources (`ActiveSector`, `SpatialIndex`, `SimRng`, `NextAlienId`, `NextSquadId`, `WorldConfig`, `SimClockTimers`, `SimTickCounter`, pending respawn queues).
+  - `empire.rs`: Persistent sector registry, fleet command/transit/reserve state, and overview cache (`SectorRegistry`, `PersistentSectorData`, `FleetCommandState`, `FleetTransitRegistry`, `EmpireReserveState`, `EmpireOverviewCache`).
+  - `conquest.rs`: Defense Gate waves, sector raids, and stronghold conquest state (`DefensePhase`, `DefenseWaveState`, `SectorRaidState`, `ActiveOffscreenRaid`, `ActiveStrongholdBoss`, `ConquestState`).
 - `messages.rs`: All buffered Bevy 0.20 `Message` types for combat, boss phase/pylon/defeat & attack telegraph cues, stronghold barrier/core/liberation & replay siege commands, economy, fleet, sweeps, defense, outposts, and save/load.
 - `systems/mod.rs`: `SimSet`, `SimUpdateSet`, `sim_is_playing`, `increment_sim_tick`, `rebuild_spatial_index_system`, `spawn_initial_world`, `sync_position_to_transform_system`.
 - `systems/player.rs`: Player movement, Micro-Warp Dash, aiming, and auto-repair.
