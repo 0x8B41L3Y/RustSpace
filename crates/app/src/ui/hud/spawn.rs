@@ -7,7 +7,11 @@ use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use bevy::ui_widgets::Button as UiButton;
-use domain::config::laser_ammo_stats;
+use domain::config::{
+    EMP_COOLDOWN_MS, EMP_RADIUS, EMP_SHIELD_STRIP_RATIO, MICRO_WARP_DASH_COOLDOWN_MS,
+    MICRO_WARP_DASH_DISTANCE, ROCKET_COOLDOWN_MS, ROCKET_DAMAGE, laser_ammo_stats,
+};
+use domain::guide::tooltip_for_ammo;
 use domain::models::LaserAmmoType;
 use domain::settings::DisplaySettings;
 use sim::WorldConfig;
@@ -17,9 +21,11 @@ use crate::settings::AppSettings;
 use super::super::theme::{
     CARD_BG, CYAN_BORDER, DIM_BORDER, PANEL_BG, UiButtonStyle, UiTileBaseColors, panel_shadow,
 };
-use super::super::widgets::{spawn_label, spawn_styled_button_with};
+use super::super::tooltips::UiTooltip;
+use super::super::widgets::{spawn_label, spawn_styled_button_with_tooltip};
 use super::super::{BlocksWorldInput, UiAction, dev_bar, hex_to_ui_color, minimap};
 use super::bars::spawn_fleet_stance_strip;
+use super::quests_hud::{spawn_pinned_quest_card, spawn_quests_nav_button};
 use super::spawn_bars::{spawn_telemetry_bar, spawn_top_banners};
 use super::spawn_panels::{
     spawn_build_bars, spawn_factory_inspector_card, spawn_hub_inspector_card,
@@ -226,27 +232,43 @@ fn spawn_telemetry_panel(commands: &mut Commands, settings: &DisplaySettings) {
             });
 
             col.spawn((
-                ControlsToggleButton,
                 Pickable::IGNORE,
                 Node {
-                    display: if settings.hud.show_controls_button {
-                        Display::Flex
-                    } else {
-                        Display::None
-                    },
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(6.0),
                     ..default()
                 },
             ))
-            .with_children(|wrap| {
-                spawn_styled_button_with(
-                    wrap,
-                    "[? CONTROLS]",
-                    UiButtonStyle::primary(),
-                    12.0,
-                    UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
-                    Some(Color::srgb(0.4, 0.95, 1.0)),
-                    UiAction::ToggleControls,
-                );
+            .with_children(|row| {
+                row.spawn((
+                    ControlsToggleButton,
+                    Pickable::IGNORE,
+                    Node {
+                        display: if settings.hud.show_controls_button {
+                            Display::Flex
+                        } else {
+                            Display::None
+                        },
+                        ..default()
+                    },
+                ))
+                .with_children(|wrap| {
+                    spawn_styled_button_with_tooltip(
+                        wrap,
+                        "[? CONTROLS]",
+                        UiButtonStyle::primary(),
+                        12.0,
+                        UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                        UiAction::ToggleControls,
+                        Some(UiTooltip::new(
+                            "Controls Reference",
+                            "Show or hide the keyboard and mouse controls cheat-sheet.",
+                        )),
+                    );
+                });
+
+                spawn_quests_nav_button(row);
             });
 
             col.spawn((
@@ -267,11 +289,13 @@ fn spawn_telemetry_panel(commands: &mut Commands, settings: &DisplaySettings) {
             .with_children(|p| {
                 spawn_label(
                     p,
-                    "WASD / Arrows: Move (Pilot) / Pan Camera (Tactical)\nTab: Toggle Pilot / Tactical Command View\nC / Home: Center Camera on Flagship (Tactical)\nLMB: Primary Fire (Pilot) | LMB Drag: Select Fleet (Tactical)\nRMB: Rockets (Pilot) | Move / Focus / Garrison Hub (Tactical)\nQ (Pilot): Cycle Weapon Emitter | R (Pilot): Toggle Auto-Rocket CPU\nQ (Tactical): Assign Selected to Sector Sweep | A+LMB: Attack-Move | S/H: Hold | G: Escort\nCtrl+1-4: Bind Control Groups | 1-4: Recall (2x: Center)\nZ / X / V: Fleet Stances (Escort / Engage / Hold)\nSpace / F: Rockets | Shift: Dash | E: EMP | J: Jump Gate\n1-5: Switch Elemental Ammo (Pilot) | Scroll: Live Zoom\nM / F2: Empire Command Dashboard | I: Hangar | B: Shop | O / F10: Settings | `: Dev",
+                    "WASD / Arrows: Move (Pilot) / Pan Camera (Tactical)\nTab: Toggle Pilot / Tactical Command View\nC / Home: Center Camera on Flagship (Tactical)\nLMB: Primary Fire (Pilot) | LMB Drag: Select Fleet (Tactical)\nRMB: Rockets (Pilot) | Move / Focus / Garrison Hub (Tactical)\nQ (Pilot): Cycle Weapon Emitter | R (Pilot): Toggle Auto-Rocket CPU\nQ (Tactical): Assign Selected to Sector Sweep | A+LMB: Attack-Move | S/H: Hold | G: Escort\nCtrl+1-4: Bind Control Groups | 1-4: Recall (2x: Center)\nZ / X / V: Fleet Stances (Escort / Engage / Hold)\nSpace / F: Rockets | Shift: Dash | E: EMP | J: Jump Gate\n1-5: Switch Elemental Ammo (Pilot) | Scroll: Live Zoom\nL: Quests & Guide | M / F2: Empire | I: Hangar | B: Shop | O / F10: Settings | `: Dev",
                     11.5,
                     Color::srgb(0.78, 0.88, 0.95),
                 );
             });
+
+            spawn_pinned_quest_card(col);
         });
 }
 
@@ -318,6 +342,7 @@ fn spawn_bottom_action_bar(commands: &mut Commands) {
                             Hovered::default(),
                             UiAction::SelectAmmo(ammo),
                             AmmoSlotButton(ammo),
+                            UiTooltip::new(title, tooltip_for_ammo(ammo)),
                             style,
                             UiTransform::IDENTITY,
                             Node {
@@ -348,7 +373,17 @@ fn spawn_bottom_action_bar(commands: &mut Commands) {
 
                     spawn_cooldown_tile(
                         bar,
-                        DashCooldownTile,
+                        (
+                            DashCooldownTile,
+                            UiTooltip::new(
+                                "Micro-Warp Dash [Shift]",
+                                format!(
+                                    "Instant {:.0}px directional warp ({:.0}s cooldown).",
+                                    MICRO_WARP_DASH_DISTANCE,
+                                    MICRO_WARP_DASH_COOLDOWN_MS / 1_000.0
+                                ),
+                            ),
+                        ),
                         DashCooldownText,
                         DashCooldownBar,
                         "DASH [Shift]",
@@ -357,7 +392,18 @@ fn spawn_bottom_action_bar(commands: &mut Commands) {
                     spawn_rocket_cooldown_tile(bar);
                     spawn_cooldown_tile(
                         bar,
-                        EmpCooldownTile,
+                        (
+                            EmpCooldownTile,
+                            UiTooltip::new(
+                                "EMP Shockwave [E]",
+                                format!(
+                                    "Strips {:.0}% of hostile shields within {:.0}px ({:.0}s cooldown).",
+                                    EMP_SHIELD_STRIP_RATIO * 100.0,
+                                    EMP_RADIUS,
+                                    EMP_COOLDOWN_MS / 1_000.0
+                                ),
+                            ),
+                        ),
                         EmpCooldownText,
                         EmpCooldownBar,
                         "EMP [E]",
@@ -370,7 +416,10 @@ fn spawn_bottom_action_bar(commands: &mut Commands) {
                         UiButtonStyle::primary(),
                         Color::srgb(0.45, 0.95, 1.0),
                         UiAction::OpenHangar,
-                        (),
+                        UiTooltip::new(
+                            "Ship Hangar [I]",
+                            "Equip hardware within Reactor MW, swap Ship Hulls/Emitters/Modulators, and upgrade items.",
+                        ),
                         (),
                     );
 
@@ -380,7 +429,13 @@ fn spawn_bottom_action_bar(commands: &mut Commands) {
                         UiButtonStyle::emerald(),
                         Color::srgb(0.35, 1.0, 0.65),
                         UiAction::OpenShop,
-                        ShopNavButton,
+                        (
+                            ShopNavButton,
+                            UiTooltip::new(
+                                "Station Shop [B]",
+                                "Buy Lasers, Generators, Reactor Cores, Ship Hulls, Fleet Wingmen, and Ammo Packs.",
+                            ),
+                        ),
                         ShopNavLabel,
                     );
                 });
@@ -443,6 +498,14 @@ fn spawn_rocket_cooldown_tile(parent: &mut ChildSpawnerCommands) {
             UiButton,
             Hovered::default(),
             UiAction::ToggleAutoRocketCpu,
+            UiTooltip::new(
+                "Homing Rockets [Space/RMB]",
+                format!(
+                    "Fires homing rockets ({:.0} dmg each, {:.0}s cooldown). Click to toggle Auto-Rocket CPU once unlocked.",
+                    ROCKET_DAMAGE,
+                    ROCKET_COOLDOWN_MS / 1_000.0
+                ),
+            ),
             locked_style,
             UiTransform::IDENTITY,
             Node {
@@ -499,9 +562,9 @@ fn spawn_rocket_cooldown_tile(parent: &mut ChildSpawnerCommands) {
         });
 }
 
-fn spawn_cooldown_tile<Tile: Component, Txt: Component, Bar: Component>(
+fn spawn_cooldown_tile<Txt: Component, Bar: Component>(
     parent: &mut ChildSpawnerCommands,
-    tile_marker: Tile,
+    tile_marker: impl Bundle,
     text_marker: Txt,
     bar_marker: Bar,
     label: &str,

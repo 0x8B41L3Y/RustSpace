@@ -21,11 +21,15 @@ use domain::fleet::{
     FleetAssignment, FleetUnitKind, MAX_SECTOR_FLEET_UNITS, calculate_escort_slot_position,
     calculate_garrison_patrol_position, fleet_unit_stats, hull_command_capacity,
 };
-use domain::models::{AlienType, AmmoPackKind, InventoryItem, ItemType, LaserAmmoType, Position};
+use domain::models::{
+    AlienType, AmmoPackKind, InventoryItem, ItemType, LaserAmmoType, Position, ShieldModulatorId,
+    WeaponEmitterId,
+};
 use domain::movement::clamp_to_world_bounds;
 use domain::progression::{
     MAX_SHIP_UPGRADE_TIER, auto_rocket_cpu_cost, ship_hull_def, ship_upgrade_cost,
 };
+use domain::quests::QuestId;
 
 use crate::components::{
     AimState, Combatant, FleetOrder, FleetUnit, Health, LastHitTime, MiningHub, Player, Position2D,
@@ -47,6 +51,7 @@ use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::boss::spawn_boss_entity;
 use super::fleet::{FleetSpawnParams, default_order_for_stance, spawn_fleet_unit};
+use super::quests::QuestTracker;
 use super::spawn_alien_entity;
 
 /// Grouped message readers/writers for `process_economy_and_loadout_system` (keeps parameter count <= 16).
@@ -93,6 +98,7 @@ pub fn process_economy_and_loadout_system(
     mut fleet_state: ResMut<FleetCommandState>,
     mut msgs: EconomyMessages,
     mut tech_msgs: TechAndModMessages,
+    mut quest: QuestTracker,
     mut player_q: Query<
         (
             &Position2D,
@@ -357,6 +363,7 @@ pub fn process_economy_and_loadout_system(
             }
         }
         hardware_changed = true;
+        quest.mark_sub_step(QuestId::OutfittingAndGrid, 0);
     }
 
     // 3. Purchase Reactor Core Upgrades
@@ -375,6 +382,7 @@ pub fn process_economy_and_loadout_system(
             loadout.purchased_reactors.push(core.id.clone());
             loadout.reactor_bonus_mw += core.bonus_mw;
             hardware_changed = true;
+            quest.mark_sub_step(QuestId::OutfittingAndGrid, 0);
         }
     }
 
@@ -394,6 +402,7 @@ pub fn process_economy_and_loadout_system(
                 AmmoPackKind::Sab => ammo.add(LaserAmmoType::Sab, pack.amount),
                 AmmoPackKind::Rockets => ammo.add_rockets(pack.amount),
             }
+            quest.mark_sub_step(QuestId::OutfittingAndGrid, 0);
         }
     }
 
@@ -407,6 +416,7 @@ pub fn process_economy_and_loadout_system(
             progression.credits = remaining;
             loadout.unlocked_weapon_emitters.push(msg.emitter);
             loadout.active_weapon_emitter = msg.emitter;
+            quest.mark_sub_step(QuestId::OutfittingAndGrid, 0);
         }
     }
     for msg in tech_msgs.select_emitter.read() {
@@ -420,6 +430,9 @@ pub fn process_economy_and_loadout_system(
             &loadout.unlocked_weapon_emitters,
         );
     }
+    if loadout.active_weapon_emitter != WeaponEmitterId::default() {
+        quest.mark_sub_step(QuestId::CombatModes, 0);
+    }
 
     // 4c. Purchase / Select Shield Modulators (switching locked while in combat)
     for msg in tech_msgs.purchase_modulator.read() {
@@ -430,6 +443,7 @@ pub fn process_economy_and_loadout_system(
         if let Some(remaining) = process_purchase(progression.credits, def.price) {
             progression.credits = remaining;
             loadout.unlocked_shield_modulators.push(msg.modulator);
+            quest.mark_sub_step(QuestId::OutfittingAndGrid, 0);
             if player_can_swap_loadout {
                 loadout.active_shield_modulator = msg.modulator;
                 modulator_changed = true;
@@ -446,6 +460,9 @@ pub fn process_economy_and_loadout_system(
         loadout.active_shield_modulator = msg.modulator;
         modulator_changed = true;
     }
+    if loadout.active_shield_modulator != ShieldModulatorId::default() {
+        quest.mark_sub_step(QuestId::CombatModes, 1);
+    }
 
     // 4d. Purchase & Toggle Auto-Rocket CPU tech module
     for _ in tech_msgs.purchase_auto_rocket.read() {
@@ -458,6 +475,7 @@ pub fn process_economy_and_loadout_system(
             progression.scrap -= cost.scrap;
             loadout.auto_rocket_cpu_unlocked = true;
             loadout.auto_rocket_cpu_enabled = true;
+            quest.mark_sub_step(QuestId::OutfittingAndGrid, 0);
         }
     }
     for _ in tech_msgs.toggle_auto_rocket.read() {
@@ -544,6 +562,7 @@ pub fn process_economy_and_loadout_system(
         if let Some(remaining) = process_purchase(progression.credits, def.price) {
             progression.credits = remaining;
             loadout.owned_hulls.push(msg.hull);
+            quest.mark_sub_step(QuestId::OutfittingAndGrid, 0);
             if player_can_swap_loadout {
                 loadout.active_hull = msg.hull;
                 let max_lasers = loadout.max_laser_slots();
@@ -589,6 +608,7 @@ pub fn process_economy_and_loadout_system(
         msgs.hull_changed
             .write(ShipHullChangedMessage { hull: msg.hull });
         hardware_changed = true;
+        quest.mark_sub_step(QuestId::OutfittingAndGrid, 0);
     }
 
     // 9. Purchase Permanent Ship System Upgrades (Tier 0 -> Max Tier 4)
@@ -604,6 +624,7 @@ pub fn process_economy_and_loadout_system(
             loadout.system_upgrades.increment(msg.kind);
             ammo.sync_capacities(&loadout.system_upgrades);
             hardware_changed = true;
+            quest.mark_sub_step(QuestId::OutfittingAndGrid, 0);
         }
     }
 

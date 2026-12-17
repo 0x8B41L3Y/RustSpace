@@ -6,10 +6,12 @@ use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use bevy::ui_widgets::Button as UiButton;
+use domain::fleet::MAX_SECTOR_FLEET_UNITS;
 use domain::settings::DisplaySettings;
 
 use super::super::UiAction;
 use super::super::theme::{CYAN_BORDER, DIM_BORDER, PANEL_BG, UiButtonStyle, panel_shadow};
+use super::super::tooltips::UiTooltip;
 use super::super::widgets::spawn_label;
 use super::boss_bar::spawn_boss_hud_bar;
 use super::*;
@@ -36,6 +38,13 @@ pub(super) fn spawn_top_banners(commands: &mut Commands, settings: &DisplaySetti
                 UiButton,
                 Hovered::default(),
                 UiAction::ToggleControlMode,
+                UiTooltip::new(
+                    "Control Mode [Tab]",
+                    format!(
+                        "Toggle between Pilot flight and Tactical RTS Command (max {} fleet units/sector).",
+                        MAX_SECTOR_FLEET_UNITS
+                    ),
+                ),
                 mode_style,
                 UiTransform::IDENTITY,
                 Node {

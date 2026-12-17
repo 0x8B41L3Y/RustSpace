@@ -4,14 +4,16 @@ use bevy::prelude::*;
 use domain::config::{MAX_UPGRADE_TIER, shield_modulator_def, weapon_emitter_def};
 use domain::economy::{calculate_upgrade_cost, can_upgrade_item, format_credits_short};
 use domain::fleet::{dismiss_credit_refund, fleet_unit_stats};
+use domain::guide::{tooltip_for_shield_modulator, tooltip_for_weapon_emitter};
 use domain::models::{ShieldModulatorId, WeaponEmitterId};
 use domain::progression::ship_hull_def;
 use sim::{PlayerLoadout, PlayerProgression};
 
 use super::theme::{CARD_BG, CYAN_BORDER, DIM_BORDER, UiButtonStyle};
+use super::tooltips::UiTooltip;
 use super::widgets::{
     ModalShellConfig, spawn_card, spawn_label, spawn_modal_shell, spawn_small_button,
-    spawn_styled_button_with,
+    spawn_styled_button_with, spawn_styled_button_with_tooltip,
 };
 use super::{FleetRosterEntry, UiAction, fleet_roster_used_cmd, format_item_stat_line};
 
@@ -198,14 +200,14 @@ pub(super) fn spawn_hangar_modal(
                                 } else {
                                     UiButtonStyle::subtle()
                                 };
-                                spawn_styled_button_with(
+                                spawn_styled_button_with_tooltip(
                                     btns,
                                     &label,
                                     style,
                                     11.0,
                                     UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
-                                    Some(Color::WHITE),
                                     UiAction::SelectWeaponEmitter(id),
+                                    Some(UiTooltip::new(def.name, tooltip_for_weapon_emitter(id))),
                                 );
                             }
                         });
@@ -271,14 +273,18 @@ pub(super) fn spawn_hangar_modal(
                                         UiButtonStyle::disabled(),
                                     )
                                 };
-                                spawn_styled_button_with(
+                                let mut mod_tip = tooltip_for_shield_modulator(id);
+                                if !can_switch_modulator && !is_active {
+                                    mod_tip.push_str(" [Locked while in combat]");
+                                }
+                                spawn_styled_button_with_tooltip(
                                     btns,
                                     &label,
                                     style,
                                     11.0,
                                     UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
-                                    Some(Color::WHITE),
                                     UiAction::SelectShieldModulator(id),
+                                    Some(UiTooltip::new(def.name, mod_tip)),
                                 );
                             }
                         });
@@ -379,14 +385,17 @@ pub(super) fn spawn_hangar_modal(
                                 } else {
                                     ("POWER LIMIT", UiButtonStyle::disabled())
                                 };
-                                spawn_styled_button_with(
+                                spawn_styled_button_with_tooltip(
                                     row,
                                     eq_label,
                                     eq_style,
                                     11.0,
                                     UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
-                                    None,
                                     UiAction::ToggleEquip(item.id.clone()),
+                                    Some(UiTooltip::new(
+                                        &item.name,
+                                        format_item_stat_line(&item.stats),
+                                    )),
                                 );
 
                                 let (upg_label, upg_style) = if item.tier >= MAX_UPGRADE_TIER {
@@ -410,14 +419,17 @@ pub(super) fn spawn_hangar_modal(
                                         UiButtonStyle::disabled(),
                                     )
                                 };
-                                spawn_styled_button_with(
+                                spawn_styled_button_with_tooltip(
                                     row,
                                     &upg_label,
                                     upg_style,
                                     10.5,
                                     UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
-                                    None,
                                     UiAction::UpgradeItem(item.id.clone()),
+                                    Some(UiTooltip::new(
+                                        format!("Upgrade {}", item.name),
+                                        "Scales hardware stats by +15% per tier up to Tier 5 using Scrap and Credits.",
+                                    )),
                                 );
                             });
                         });

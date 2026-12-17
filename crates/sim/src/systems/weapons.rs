@@ -10,6 +10,7 @@ use domain::config::laser_ammo_stats;
 use domain::models::{Faction, LaserAmmoType, Position, WeaponEmitterId};
 use domain::movement::clamp_to_world_bounds;
 use domain::projectile::{EmpTarget, calculate_emp_effects, calculate_spread_angle};
+use domain::quests::QuestId;
 
 use crate::components::{
     AbilityCooldowns, AimState, Boss, FireCooldown, HomingRocket, LaserProjectile, Player,
@@ -24,6 +25,7 @@ use crate::resources::{
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::combat::{CombatHitMessages, CombatantHitQuery, apply_combat_hit};
+use super::quests::QuestTracker;
 
 /// Grouped weapon/ability VFX message writers for `player_weapons_and_abilities_system`.
 #[derive(SystemParam)]
@@ -47,6 +49,7 @@ pub fn player_weapons_and_abilities_system(
     mut ammo: ResMut<AmmoStock>,
     mut weapon_msgs: WeaponAbilityMessages,
     mut hit_msgs: CombatHitMessages,
+    mut quest: QuestTracker,
     mut player_meta_q: Query<
         (Entity, &AimState, &mut FireCooldown, &mut AbilityCooldowns),
         With<Player>,
@@ -186,7 +189,7 @@ pub fn player_weapons_and_abilities_system(
                         .collect();
 
                     for target_entity in hit_entities {
-                        apply_combat_hit(
+                        if apply_combat_hit(
                             Faction::Player,
                             Some(player_entity),
                             target_entity,
@@ -199,7 +202,10 @@ pub fn player_weapons_and_abilities_system(
                             &spatial_index,
                             &mut combatants_q,
                             &mut hit_msgs,
-                        );
+                        ) && selected != LaserAmmoType::Plasma
+                        {
+                            quest.complete(QuestId::ElementalAmmo);
+                        }
                     }
 
                     // Apply backward recoil, clamped to world bounds
@@ -248,6 +254,7 @@ pub fn player_weapons_and_abilities_system(
                 angle: aim.angle,
                 ammo_type: selected,
             });
+            quest.mark_sub_step(QuestId::FlightCheck, 0);
         }
     }
 
@@ -288,6 +295,9 @@ pub fn player_weapons_and_abilities_system(
             }
             abilities.rocket_remaining =
                 config.rocket_cooldown_secs * loadout.rocket_cooldown_mult();
+            if manual_rocket_launch {
+                quest.mark_sub_step(QuestId::FlightCheck, 1);
+            }
         }
     }
 
@@ -328,6 +338,7 @@ pub fn player_weapons_and_abilities_system(
                 &targets,
             );
 
+            let mut stripped_any_hostile = false;
             for effect in effects {
                 let target_entity = Entity::from_bits(effect.id);
                 if let Ok((
@@ -349,6 +360,9 @@ pub fn player_weapons_and_abilities_system(
                 {
                     shield.current = effect.remaining_shield;
                     if effect.shield_stripped > 0.0 {
+                        if player.is_none() {
+                            stripped_any_hostile = true;
+                        }
                         if let Some(ref mut timer) = dmg_timer {
                             timer.secs_since_damage = 0.0;
                         }
@@ -383,6 +397,9 @@ pub fn player_weapons_and_abilities_system(
             }
 
             abilities.emp_remaining = config.emp_cooldown_secs;
+            if stripped_any_hostile {
+                quest.complete(QuestId::EmpShockwave);
+            }
             weapon_msgs.emp.write(EmpBurstMessage {
                 pos: player_pos,
                 radius: config.emp_radius,

@@ -367,6 +367,10 @@ pub struct DisplaySettings {
     pub show_fps_overlay: bool,
     #[serde(default = "default_true")]
     pub show_damage_numbers: bool,
+    #[serde(default = "default_true")]
+    pub show_tooltips: bool,
+    #[serde(default = "default_true")]
+    pub show_hints: bool,
     pub hud: HudSettings,
     pub audio: AudioSettings,
 }
@@ -381,6 +385,8 @@ impl Default for DisplaySettings {
             screen_shake: true,
             show_fps_overlay: false,
             show_damage_numbers: true,
+            show_tooltips: true,
+            show_hints: true,
             hud: HudSettings::default(),
             audio: AudioSettings::default(),
         }
@@ -410,6 +416,8 @@ impl DisplaySettings {
             screen_shake: self.screen_shake,
             show_fps_overlay: self.show_fps_overlay,
             show_damage_numbers: self.show_damage_numbers,
+            show_tooltips: self.show_tooltips,
+            show_hints: self.show_hints,
             hud: self.hud,
             audio: self.audio.sanitized(),
         }
@@ -519,6 +527,8 @@ mod tests {
             screen_shake: false,
             show_fps_overlay: true,
             show_damage_numbers: false,
+            show_tooltips: true,
+            show_hints: true,
             hud: HudSettings {
                 minimap_size: MinimapSize::Xl,
                 show_ship_bars: false,
@@ -733,5 +743,21 @@ mod tests {
         assert!(reset.hud.show_controls_button);
         assert!(!reset.show_fps_overlay);
         assert!(reset.show_damage_numbers);
+        assert!(reset.show_tooltips);
+        assert!(reset.show_hints);
+
+        // Tooltip and hint toggles default to true when omitted and round-trip cleanly
+        let mut custom = DisplaySettings {
+            show_tooltips: false,
+            show_hints: false,
+            ..DisplaySettings::default()
+        };
+        let json = serde_json::to_string(&custom).expect("serialize settings");
+        let round_trip: DisplaySettings =
+            serde_json::from_str(&json).expect("deserialize settings");
+        assert!(!round_trip.show_tooltips);
+        assert!(!round_trip.show_hints);
+        custom.show_tooltips = true;
+        assert!(custom.sanitized().show_tooltips);
     }
 }

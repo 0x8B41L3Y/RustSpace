@@ -10,6 +10,7 @@ pub mod industry;
 pub mod npc_roles;
 pub mod player;
 pub mod projectiles;
+pub mod quests;
 pub mod save_load;
 pub mod sectors;
 pub mod stronghold;
@@ -44,6 +45,7 @@ pub use player::{
     player_aiming_system, player_auto_repair_system, player_movement_and_dash_system,
 };
 pub use projectiles::{step_homing_rockets_system, step_projectiles_system};
+pub use quests::process_quest_commands_system;
 pub use save_load::{
     SaveSnapshotInput, extract_save_data, extract_save_data_from_world, save_load_system,
 };

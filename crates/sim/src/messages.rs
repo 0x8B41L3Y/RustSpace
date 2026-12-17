@@ -11,6 +11,7 @@ use domain::industry::{
 use domain::loot::{LootKind, LootReward};
 use domain::models::{AlienType, AmmoPackKind, LaserAmmoType, ShieldModulatorId, WeaponEmitterId};
 use domain::progression::{ShipHullId, ShipUpgradeKind};
+use domain::quests::{ContextualHintId, QuestId, UiMilestoneKind};
 use domain::save::SaveData;
 use domain::sector::SectorId;
 
@@ -648,3 +649,27 @@ pub struct BossDefeatedMessage {
     pub scrap: u32,
     pub xp: u32,
 }
+
+/// Emitted when the player opens or approaches a key UI/world milestone.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UiMilestoneMessage(pub UiMilestoneKind);
+
+/// Request to claim the reward for a completed teaching quest.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClaimQuestMessage(pub QuestId);
+
+/// Request to claim all ready-to-claim teaching quests across all pages.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClaimAllQuestsMessage;
+
+/// Request to pin or unpin a teaching quest in the HUD tracker.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PinQuestMessage(pub Option<QuestId>);
+
+/// Request to mark a contextual hint as seen.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MarkHintSeenMessage(pub ContextualHintId);
+
+/// Request to clear all seen contextual hints without resetting quest progress.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResetHintsMessage;

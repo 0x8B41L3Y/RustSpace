@@ -15,9 +15,9 @@ use domain::settings::DisplaySettings;
 use sim::{
     PurchaseAmmoPackMessage, PurchaseAutoRocketCpuMessage, PurchaseItemMessage,
     PurchaseReactorMessage, PurchaseShieldModulatorMessage, PurchaseShipHullMessage,
-    PurchaseSystemUpgradeMessage, PurchaseWeaponEmitterMessage, SelectShieldModulatorMessage,
-    SelectShipHullMessage, SelectWeaponEmitterMessage, ToggleAutoRocketCpuMessage,
-    ToggleEquipMessage, UpgradeItemMessage,
+    PurchaseSystemUpgradeMessage, PurchaseWeaponEmitterMessage, ResetHintsMessage,
+    SelectShieldModulatorMessage, SelectShipHullMessage, SelectWeaponEmitterMessage,
+    ToggleAutoRocketCpuMessage, ToggleEquipMessage, UpgradeItemMessage,
 };
 
 use crate::audio::{AudioCategory, UiSoundEvent};
@@ -485,6 +485,25 @@ pub(super) fn handle_settings_and_save(
             res.settings.show_damage_numbers = *enabled;
             res.ui_state.modal_dirty = true;
             (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::SetShowTooltips(enabled) => {
+            res.settings.show_tooltips = *enabled;
+            res.ui_state.modal_dirty = true;
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::SetShowHints(enabled) => {
+            res.settings.show_hints = *enabled;
+            res.ui_state.modal_dirty = true;
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::ResetHints => {
+            msgs.reset_hints.write(ResetHintsMessage);
+            toast(
+                &mut msgs.toasts,
+                ToastKind::Info,
+                "Contextual hints reset — they will reappear on next visit",
+            );
+            (FLASH_AMBER, Some(UiSoundEvent::Click))
         }
         UiAction::SetMinimapSize(size) => {
             if res.settings.hud.minimap_size == *size {

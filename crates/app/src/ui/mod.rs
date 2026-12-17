@@ -6,13 +6,16 @@ pub(crate) mod alerts;
 mod dev_bar;
 mod empire_modal;
 mod hangar;
+mod hints;
 mod hud;
 mod minimap;
 mod modals;
+mod quests_modal;
 mod settings_modal;
 mod shop;
 mod theme;
 pub(crate) mod toast;
+mod tooltips;
 mod victory_modal;
 mod widgets;
 
@@ -33,6 +36,7 @@ use domain::fleet::{
 use domain::industry::{ForgeRecipe, ShipyardRecipe, StructureKind, sector_supports_outposts};
 use domain::models::{AmmoPackKind, LaserAmmoType, ShieldModulatorId, WeaponEmitterId};
 use domain::progression::{ShipHullId, ShipUpgradeKind};
+use domain::quests::{ContextualHintId, QuestId};
 use domain::sector::SectorId;
 use domain::settings::{BloomPreset, FpsLimit, MinimapSize};
 use sim::{
@@ -58,7 +62,15 @@ pub enum ActiveModal {
     Hangar,
     Settings,
     Empire,
+    Quests,
     DefenseVictory,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QuestsTab {
+    #[default]
+    Quests,
+    Guide,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -192,12 +204,16 @@ pub struct UiState {
     pub shop_tab: ShopTab,
     pub settings_tab: SettingsTab,
     pub empire_tab: EmpireTab,
+    pub quests_tab: QuestsTab,
+    pub quests_page: usize,
     pub empire_redeploy_source: Option<(SectorId, u64)>,
     pub empire_redeploy_dest: Option<(SectorId, u64)>,
     pub empire_highlight_hub: Option<(SectorId, u64)>,
     pub show_controls: bool,
     pub show_dev_bar: bool,
     pub show_outpost_bar: bool,
+    pub pinned_tracker_collapsed: bool,
+    pub active_hint: Option<ContextualHintId>,
     pub modal_dirty: bool,
     pub defense_victory_summary: Option<sim::DefenseGateVictoryMessage>,
 }
@@ -206,10 +222,14 @@ impl UiState {
     /// Clears transient modal, redeploy, highlight, and build-bar UI state on reset/import.
     pub(crate) fn clear_transient_state(&mut self) {
         self.active_modal = ActiveModal::None;
+        self.quests_tab = QuestsTab::Quests;
+        self.quests_page = 0;
         self.empire_redeploy_source = None;
         self.empire_redeploy_dest = None;
         self.empire_highlight_hub = None;
         self.show_outpost_bar = false;
+        self.pinned_tracker_collapsed = false;
+        self.active_hint = None;
         self.defense_victory_summary = None;
         self.modal_dirty = true;
     }
@@ -224,6 +244,15 @@ pub(super) enum UiAction {
     OpenHangar,
     OpenSettings,
     OpenEmpire,
+    OpenQuests,
+    TogglePinnedTracker,
+    DismissHint,
+    SelectQuestsTab(QuestsTab),
+    QuestsPagePrev,
+    QuestsPageNext,
+    ClaimQuest(QuestId),
+    ClaimAllQuests,
+    PinQuest(Option<QuestId>),
     SelectEmpireTab(EmpireTab),
     SelectRedeploySource {
         sector: SectorId,
@@ -330,6 +359,9 @@ pub(super) enum UiAction {
     SetScreenShake(bool),
     SetShowFpsOverlay(bool),
     SetShowDamageNumbers(bool),
+    SetShowTooltips(bool),
+    SetShowHints(bool),
+    ResetHints,
     SetMinimapSize(MinimapSize),
     ShrinkMinimap,
     GrowMinimap,
@@ -395,6 +427,8 @@ impl Plugin for GameUiPlugin {
                     hud::spawn_main_hud,
                     spawn_toast_container,
                     alerts::spawn_alert_stack_container,
+                    tooltips::spawn_tooltip_overlay,
+                    hints::spawn_hint_card_overlay,
                 ),
             )
             .add_systems(
@@ -421,6 +455,7 @@ impl Plugin for GameUiPlugin {
                         hud::update_factory_inspector_and_raid_banner_system,
                         hud::update_boss_hud_bar_system,
                         hud::update_jump_gate_prompt_system,
+                        hud::update_quest_hud_system,
                     )
                         .chain(),
                     (
@@ -434,6 +469,8 @@ impl Plugin for GameUiPlugin {
                         animate_ui_buttons_system,
                         modals::play_ui_hover_sound_system,
                         sync_ui_cursor_system,
+                        tooltips::update_tooltip_overlay_system,
+                        hints::update_contextual_hints_system,
                     )
                         .chain(),
                 )

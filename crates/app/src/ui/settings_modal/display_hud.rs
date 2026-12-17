@@ -8,7 +8,8 @@ use domain::settings::{
 };
 
 use super::super::UiAction;
-use super::super::theme::CYAN_BORDER;
+use super::super::theme::{CYAN_BORDER, UiButtonStyle};
+use super::super::widgets::spawn_styled_button;
 use super::{
     spawn_on_off_row, spawn_preset_pill, spawn_setting_row, spawn_settings_footer,
     spawn_stepper_button,
@@ -224,6 +225,39 @@ pub(super) fn spawn_hud_tab(root: &mut ChildSpawnerCommands, settings: &DisplayS
         "Displays crisp world-space hit damage and loot pickup pop-ups during combat.",
         settings.show_damage_numbers,
         UiAction::SetShowDamageNumbers,
+    );
+
+    // Row 8: Hover Tooltips
+    spawn_on_off_row(
+        root,
+        "Hover Tooltips",
+        "Shows live stat tooltips when hovering Shop, Hangar, and HUD controls.",
+        settings.show_tooltips,
+        UiAction::SetShowTooltips,
+    );
+
+    // Row 9: Contextual Hints
+    spawn_on_off_row(
+        root,
+        "Contextual Hints",
+        "Shows one-shot contextual guidance banners when opening key screens.",
+        settings.show_hints,
+        UiAction::SetShowHints,
+    );
+
+    // Row 10: Reset Seen Hints
+    spawn_setting_row(
+        root,
+        "Reset Contextual Hints",
+        "Clears seen one-shot hints so they replay without resetting quest or save progress.",
+        |btns| {
+            spawn_styled_button(
+                btns,
+                "RESET HINTS",
+                UiButtonStyle::amber(),
+                UiAction::ResetHints,
+            );
+        },
     );
 
     spawn_settings_footer(root);

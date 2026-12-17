@@ -25,6 +25,7 @@ use super::super::dev_bar::{DevSkipWave10Button, DevWarpStrongholdButton};
 use super::super::theme::{
     CYAN_BORDER, EMERALD_BORDER, PANEL_BG, UiButtonStyle, active_glow_shadow, panel_shadow,
 };
+use super::super::tooltips::UiTooltip;
 use super::super::{BlocksWorldInput, UiAction, UiState};
 use super::spawn_panels::spawn_marked_hud_btn;
 use super::*;
@@ -73,14 +74,26 @@ pub(super) fn spawn_fleet_stance_strip(commands: &mut Commands, settings: &Displ
                     ..default()
                 })
                 .with_children(|row| {
-                    for (stance, label) in [
-                        (FleetStance::Escort, "[Z] ESCORT"),
-                        (FleetStance::Engage, "[X] ENGAGE"),
-                        (FleetStance::Hold, "[V] HOLD"),
+                    for (stance, label, tip) in [
+                        (
+                            FleetStance::Escort,
+                            "[Z] ESCORT",
+                            "Follows your flagship in formation and engages nearby threats.",
+                        ),
+                        (
+                            FleetStance::Engage,
+                            "[X] ENGAGE",
+                            "Aggressively pursues and attacks hostiles within sensor range.",
+                        ),
+                        (
+                            FleetStance::Hold,
+                            "[V] HOLD",
+                            "Holds current position and fires on hostiles within weapon range.",
+                        ),
                     ] {
                         spawn_marked_hud_btn(
                             row,
-                            FleetStanceButton(stance),
+                            (FleetStanceButton(stance), UiTooltip::new(label, tip)),
                             UiAction::SetFleetStance(stance),
                             UiButtonStyle::subtle(),
                             label,
@@ -92,7 +105,13 @@ pub(super) fn spawn_fleet_stance_strip(commands: &mut Commands, settings: &Displ
                     }
                     spawn_marked_hud_btn(
                         row,
-                        FleetSweepButton,
+                        (
+                            FleetSweepButton,
+                            UiTooltip::new(
+                                "Sector Sweep [Q]",
+                                "Dispatches selected fleet units to patrol and clear hostiles across the active sector.",
+                            ),
+                        ),
                         UiAction::AssignSelectedToSweep,
                         UiButtonStyle::primary(),
                         "[Q] CLEAR SECTOR",

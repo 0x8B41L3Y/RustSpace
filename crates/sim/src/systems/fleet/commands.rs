@@ -12,6 +12,7 @@ use domain::fleet::{
 use domain::industry::sector_supports_outposts;
 use domain::models::Position;
 use domain::movement::clamp_to_world_bounds;
+use domain::quests::QuestId;
 use domain::save::SavedFleetUnit;
 
 use crate::components::{
@@ -24,11 +25,12 @@ use crate::messages::{
 };
 use crate::resources::{
     ActiveSector, ConquestState, EmpireReserveState, FleetCommandState, FleetTransitRegistry,
-    PlayerLoadout, PlayerProgression, SectorRegistry, WorldConfig,
+    PendingQuestToasts, PlayerLoadout, PlayerProgression, QuestState, SectorRegistry, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::super::industry::count_total_empire_supply_and_cap;
+use super::super::quests::{complete_quest_and_notify, mark_sub_step_and_notify};
 use super::{
     FLEET_FORMATION_SPACING, FleetSpawnParams, default_order_for_stance, spawn_fleet_unit,
 };
@@ -56,6 +58,8 @@ pub struct FleetCommandResources<'w> {
     fleet_state: ResMut<'w, FleetCommandState>,
     sector_registry: ResMut<'w, SectorRegistry>,
     transit_registry: ResMut<'w, FleetTransitRegistry>,
+    quest_state: ResMut<'w, QuestState>,
+    quest_toasts: ResMut<'w, PendingQuestToasts>,
 }
 
 type HubHealthQuery<'w, 's> =
@@ -178,6 +182,11 @@ pub fn process_fleet_commands_system(
                 shield_override: None,
             },
         );
+        complete_quest_and_notify(
+            &mut res.quest_state,
+            &mut res.quest_toasts,
+            QuestId::FirstWingman,
+        );
     }
 
     process_dispatch_transit(
@@ -190,7 +199,7 @@ pub fn process_fleet_commands_system(
         &fleet_q,
     );
 
-    process_tactical_orders(
+    if process_tactical_orders(
         &mut msgs.order,
         &mut msgs.order_issued,
         flagship_pos,
@@ -198,7 +207,14 @@ pub fn process_fleet_commands_system(
         &removed_ids,
         &target_pos_q,
         &mut fleet_q,
-    );
+    ) {
+        mark_sub_step_and_notify(
+            &mut res.quest_state,
+            &mut res.quest_toasts,
+            QuestId::FleetCommand,
+            1,
+        );
+    }
 }
 
 fn apply_stance_changes(
@@ -438,7 +454,8 @@ fn process_tactical_orders(
     removed_ids: &[u64],
     target_pos_q: &TargetPosQuery,
     fleet_q: &mut FleetCommandQuery,
-) {
+) -> bool {
+    let mut issued_rts_order = false;
     for msg in order_msgs.read() {
         let mut matched: Vec<(Entity, usize, u64, Vec2)> = fleet_q
             .iter()
@@ -523,7 +540,16 @@ fn process_tactical_orders(
             is_attack,
             unit_count,
         });
+        if matches!(
+            msg.order_kind,
+            FleetOrderCommand::MoveTo(_)
+                | FleetOrderCommand::AttackMove(_)
+                | FleetOrderCommand::FocusTarget(_)
+        ) {
+            issued_rts_order = true;
+        }
     }
+    issued_rts_order
 }
 
 /// Emits [`FleetUnitDestroyedMessage`] and despawns destroyed [`FleetUnit`] entities.

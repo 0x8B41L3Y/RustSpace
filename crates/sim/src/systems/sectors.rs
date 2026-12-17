@@ -8,6 +8,7 @@ use domain::fleet::{FleetAssignment, calculate_escort_slot_position};
 use domain::loot::{LootKind, calculate_tractor_pull_step, roll_bonus_box_reward};
 use domain::models::{AlienType, WorldBounds};
 use domain::movement::clamp_to_world_bounds;
+use domain::quests::QuestId;
 use domain::sector::{SectorId, determine_sector_alien_type_with_caps, sector_definition};
 use domain::spawn::{
     calculate_squad_member_offset, choose_sector_squad, generate_random_position,
@@ -34,6 +35,7 @@ use super::industry::{
     spawn_sector_asteroids,
 };
 use super::npc_roles::spawn_frontier_ambient_ships;
+use super::quests::QuestTracker;
 use super::{pick_valid_alien_spawn, spawn_alien_entity};
 
 pub const JUMP_GATE_RADIUS: f32 = 110.0;
@@ -463,6 +465,7 @@ pub fn step_loot_and_tractor_system(
     mut ammo: ResMut<AmmoStock>,
     mut box_respawns: ResMut<PendingBonusBoxRespawns>,
     mut loot_msgs: MessageWriter<LootCollectedMessage>,
+    mut quest: QuestTracker,
     player_q: Query<&Position2D, With<Player>>,
     mut loot_q: Query<(Entity, &mut Position2D, &mut LootPickup), Without<Player>>,
 ) {
@@ -508,6 +511,7 @@ pub fn step_loot_and_tractor_system(
                 kind: pickup.kind,
                 reward: pickup.reward,
             });
+            quest.complete(QuestId::LootAndSalvage);
 
             if pickup.kind == LootKind::BonusBox {
                 box_respawns.timers.push(BONUS_BOX_RESPAWN_SECS);

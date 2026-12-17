@@ -8,6 +8,7 @@ use domain::config::LASER_HIT_RADIUS;
 use domain::math::distance;
 use domain::models::{Faction, LaserAmmoType};
 use domain::projectile::{TargetCandidate, calculate_homing_step, find_nearest_target_in_cone};
+use domain::quests::QuestId;
 
 use crate::components::{Boss, HomingRocket, LaserProjectile, Position2D, StrongholdCore};
 use crate::messages::{MortarExplodedMessage, RocketExplodedMessage};
@@ -15,6 +16,7 @@ use crate::resources::{PlayerLoadout, SpatialIndex, WorldConfig};
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::combat::{CombatHitMessages, CombatantHitQuery, apply_combat_hit};
+use super::quests::QuestTracker;
 
 const MORTAR_SPLASH_DAMAGE_MULT: f32 = 0.5;
 const ROCKET_ACQUISITION_RANGE: f32 = 1200.0;
@@ -44,6 +46,7 @@ pub fn step_projectiles_system(
     spatial_index: Res<SpatialIndex>,
     mut hit_msgs: CombatHitMessages,
     mut mortar_messages: MessageWriter<MortarExplodedMessage>,
+    mut quest: QuestTracker,
     mut proj_q: Query<(Entity, &mut Position2D, &mut LaserProjectile)>,
     mut combatants_q: CombatantHitQuery,
     mut scratch: Local<ProjectileStepScratch>,
@@ -103,8 +106,8 @@ pub fn step_projectiles_system(
         }
 
         let expired = proj.traveled >= proj.max_range;
-        if let Some(target_entity) = hit_target {
-            apply_combat_hit(
+        if let Some(target_entity) = hit_target
+            && apply_combat_hit(
                 proj.faction,
                 proj.owner_entity,
                 target_entity,
@@ -117,7 +120,11 @@ pub fn step_projectiles_system(
                 &spatial_index,
                 &mut combatants_q,
                 &mut hit_msgs,
-            );
+            )
+            && proj.faction == Faction::Player
+            && proj.ammo_type != LaserAmmoType::Plasma
+        {
+            quest.complete(QuestId::ElementalAmmo);
         }
 
         if proj.is_mortar && (hit_target.is_some() || expired) {
@@ -159,7 +166,7 @@ pub fn step_projectiles_system(
             }
 
             for &splash_entity in &scratch.splash_targets {
-                apply_combat_hit(
+                if apply_combat_hit(
                     proj.faction,
                     proj.owner_entity,
                     splash_entity,
@@ -172,7 +179,11 @@ pub fn step_projectiles_system(
                     &spatial_index,
                     &mut combatants_q,
                     &mut hit_msgs,
-                );
+                ) && proj.faction == Faction::Player
+                    && proj.ammo_type != LaserAmmoType::Plasma
+                {
+                    quest.complete(QuestId::ElementalAmmo);
+                }
             }
 
             mortar_messages.write(MortarExplodedMessage {

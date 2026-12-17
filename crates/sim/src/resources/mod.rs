@@ -3,6 +3,7 @@
 mod conquest;
 mod empire;
 mod player;
+mod quests;
 mod world;
 
 pub use conquest::{
@@ -14,6 +15,7 @@ pub use empire::{
     PersistentSectorData, SectorRegistry,
 };
 pub use player::{AmmoStock, PlayerInput, PlayerLoadout, PlayerProgression, SimPaused};
+pub use quests::{PendingQuestToasts, QuestState};
 pub use world::{
     ActiveSector, NextAlienId, NextSquadId, PendingAlienRespawns, PendingBonusBoxRespawns,
     SimClockTimers, SimRng, SimTickCounter, SpatialIndex, WorldConfig,

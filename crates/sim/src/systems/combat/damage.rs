@@ -83,7 +83,7 @@ pub(crate) fn apply_combat_hit(
     spatial_index: &SpatialIndex,
     combatants_q: &mut CombatantHitQuery,
     msgs: &mut CombatHitMessages,
-) {
+) -> bool {
     let (target_pos, target_faction, is_player, hit_id_opt, had_shield) = {
         let Ok((
             _,
@@ -102,7 +102,7 @@ pub(crate) fn apply_combat_hit(
             (sh_core, sh_pylon, sh_turret),
         )) = combatants_q.get(target_entity)
         else {
-            return;
+            return false;
         };
         if !combatant.is_targetable
             || is_destroyed(health.current)
@@ -110,13 +110,13 @@ pub(crate) fn apply_combat_hit(
             || boss.is_some_and(Boss::is_invulnerable)
             || sh_core.is_some_and(StrongholdCore::is_invulnerable)
         {
-            return;
+            return false;
         }
         if dash.is_some_and(DashState::is_dashing) {
-            return;
+            return false;
         }
         if combatant.faction == Faction::Player && config.is_in_safe_zone(from_bevy_vec2(pos.0)) {
-            return;
+            return false;
         }
         let hit_id = alien
             .map(|a| a.id)
@@ -210,7 +210,7 @@ pub(crate) fn apply_combat_hit(
             _,
         )) = combatants_q.get_mut(target_entity)
         else {
-            return;
+            return false;
         };
 
         let result = if ammo_stats.shield_drain {
@@ -507,4 +507,6 @@ pub(crate) fn apply_combat_hit(
             }
         }
     }
+
+    true
 }

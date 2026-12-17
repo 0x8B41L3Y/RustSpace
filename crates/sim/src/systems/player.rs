@@ -7,12 +7,15 @@ use domain::movement::{
     AUTOPILOT_ARRIVAL_RADIUS, calculate_dash_endpoint, calculate_keyboard_movement,
     calculate_movement, can_use_dash, clamp_to_world_bounds, is_facing_left,
 };
+use domain::quests::QuestId;
 use domain::repair::{apply_repair, calculate_repair_tick, should_start_repair};
 
 use crate::components::{AimState, DashState, Health, LastHitTime, Player, Position2D, Shield};
 use crate::messages::PlayerDashMessage;
 use crate::resources::{PlayerInput, PlayerLoadout, WorldConfig};
 use crate::{from_bevy_vec2, to_bevy_vec2};
+
+use super::quests::QuestTracker;
 
 /// Handles WASD keyboard movement and Micro-Warp Dash (300px, 120ms travel, 3s cooldown).
 pub fn player_movement_and_dash_system(
@@ -21,6 +24,7 @@ pub fn player_movement_and_dash_system(
     loadout: Res<PlayerLoadout>,
     mut input: ResMut<PlayerInput>,
     mut dash_messages: MessageWriter<PlayerDashMessage>,
+    mut quest: QuestTracker,
     mut player_q: Query<(&mut Position2D, &mut DashState, &AimState), With<Player>>,
 ) {
     let Ok((mut pos, mut dash, aim)) = player_q.single_mut() else {
@@ -78,6 +82,7 @@ pub fn player_movement_and_dash_system(
             pos.0 = start.lerp(end, progress);
 
             dash_messages.write(PlayerDashMessage { start, end });
+            quest.mark_sub_step(QuestId::FlightCheck, 2);
             return;
         }
     }

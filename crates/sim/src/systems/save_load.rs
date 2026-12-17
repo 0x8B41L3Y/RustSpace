@@ -9,7 +9,7 @@ use domain::fleet::{
     EmpireReservePool, FleetAssignment, FleetStance, TransitSquad, calculate_escort_slot_position,
     fleet_unit_stats, hull_command_capacity,
 };
-use domain::industry::{SavedOffscreenRaid, SavedSectorRaidState, SavedSectorState};
+use domain::industry::{SavedOffscreenRaid, SavedSectorRaidState, SavedSectorState, StructureKind};
 use domain::models::LaserAmmoType;
 use domain::movement::clamp_to_world_bounds;
 use domain::progression::ShipHullId;
@@ -26,8 +26,9 @@ use crate::messages::{
 use crate::resources::{
     ActiveSector, AmmoStock, ConquestState, DefenseWaveState, EmpireOverviewCache,
     EmpireReserveState, FleetCommandState, FleetTransitRegistry, NextAlienId, NextSquadId,
-    PendingAlienRespawns, PendingBonusBoxRespawns, PlayerInput, PlayerLoadout, PlayerProgression,
-    SectorRaidState, SectorRegistry, SimClockTimers, SimRng, SimTickCounter, WorldConfig,
+    PendingAlienRespawns, PendingBonusBoxRespawns, PendingQuestToasts, PlayerInput, PlayerLoadout,
+    PlayerProgression, QuestState, SectorRaidState, SectorRegistry, SimClockTimers, SimRng,
+    SimTickCounter, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -36,6 +37,7 @@ use super::industry::{
     collect_offscreen_raids_for_save, collect_sector_outposts_for_save,
     promote_offscreen_raid_to_live,
 };
+use super::quests::{RetroactiveQuestSnapshot, sync_retroactive_quests};
 use super::sectors::{despawn_sector_scoped, populate_sector_entities};
 
 /// Grouped snapshot inputs for [`extract_save_data`].
@@ -118,6 +120,7 @@ pub fn extract_save_data(input: SaveSnapshotInput<'_>) -> SaveData {
         selected_ammo: input.selected_ammo,
         offscreen_raids: input.offscreen_raids,
         liberated_sectors: input.liberated_sectors,
+        quest_state: Default::default(),
     }
 }
 
@@ -190,6 +193,7 @@ pub fn extract_save_data_from_world(world: &mut World) -> Option<SaveData> {
     let fleet_state = world.resource::<FleetCommandState>();
     let conquest_state = world.resource::<ConquestState>();
     let player_input = world.resource::<PlayerInput>();
+    let quest_state = world.resource::<QuestState>();
     let sector_outposts = collect_sector_outposts_for_save(
         active_sector.current,
         clock_timers.sim_elapsed_secs,
@@ -208,7 +212,7 @@ pub fn extract_save_data_from_world(world: &mut World) -> Option<SaveData> {
         live_raiders.iter().map(|(a, r, hp)| (a, r, hp)),
     );
     let transit_squads = transit_registry.squads.clone();
-    Some(extract_save_data(SaveSnapshotInput {
+    let mut save = extract_save_data(SaveSnapshotInput {
         active_sector,
         player_pos,
         player_hp: &player_hp,
@@ -228,7 +232,9 @@ pub fn extract_save_data_from_world(world: &mut World) -> Option<SaveData> {
         selected_ammo: player_input.selected_ammo,
         offscreen_raids,
         liberated_sectors: conquest_state.liberated_sectors.clone(),
-    }))
+    });
+    save.quest_state = quest_state.data.clone();
+    Some(save)
 }
 
 #[derive(SystemParam)]
@@ -256,6 +262,8 @@ pub struct SectorWorldResources<'w> {
     reserve_state: ResMut<'w, EmpireReserveState>,
     empire_cache: ResMut<'w, EmpireOverviewCache>,
     conquest_state: ResMut<'w, ConquestState>,
+    quest_state: ResMut<'w, QuestState>,
+    quest_toasts: ResMut<'w, PendingQuestToasts>,
 }
 
 type PlayerRestoreQuery<'w, 's> = Query<
@@ -322,6 +330,8 @@ pub fn save_load_system(
         *sector_res.reserve_state = EmpireReserveState::default();
         *sector_res.empire_cache = EmpireOverviewCache::default();
         *sector_res.conquest_state = ConquestState::default();
+        *sector_res.quest_state = QuestState::default();
+        sector_res.quest_toasts.queue.clear();
 
         let prev_sector = sector_res.active_sector.current;
         sector_res.active_sector.current = SectorId::FrontierBay;
@@ -384,6 +394,8 @@ pub fn save_load_system(
         return;
     };
     let data = load_msg.data;
+    sector_res.quest_state.data = data.quest_state;
+    sector_res.quest_toasts.queue.clear();
 
     // 1. Restore progression
     progression.xp = data.xp;
@@ -579,6 +591,37 @@ pub fn save_load_system(
         );
         slot += 1;
     }
+
+    let has_live_fleet = slot > 0;
+    let (has_live_hub, has_live_factory) = sector_res
+        .sector_registry
+        .sectors
+        .get(&data.sector)
+        .map_or((false, false), |s| {
+            (
+                s.structures
+                    .iter()
+                    .any(|st| matches!(st.kind, StructureKind::MiningHub)),
+                s.structures
+                    .iter()
+                    .any(|st| matches!(st.kind, StructureKind::Factory(_))),
+            )
+        });
+    sync_retroactive_quests(
+        &mut sector_res.quest_state,
+        None,
+        RetroactiveQuestSnapshot {
+            active_sector: data.sector,
+            loadout: &loadout,
+            defense_state: &defense_state,
+            conquest_state: &sector_res.conquest_state,
+            sector_registry: &sector_res.sector_registry,
+            reserve_state: &sector_res.reserve_state,
+            has_live_fleet,
+            has_live_hub,
+            has_live_factory,
+        },
+    );
 
     msgs.sector_changed.write(SectorChangedMessage {
         from: prev_sector,

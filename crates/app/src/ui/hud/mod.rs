@@ -8,6 +8,7 @@
 mod bars;
 mod boss_bar;
 mod inspectors;
+mod quests_hud;
 mod spawn;
 mod spawn_bars;
 mod spawn_panels;
@@ -27,6 +28,7 @@ pub(super) use boss_bar::update_boss_hud_bar_system;
 pub(super) use inspectors::{
     update_factory_inspector_and_raid_banner_system, update_hub_inspector_system,
 };
+pub(super) use quests_hud::update_quest_hud_system;
 pub(super) use spawn::spawn_main_hud;
 pub(super) use telemetry::{
     update_hud_action_bar_system, update_hud_telemetry_bars_system, update_jump_gate_prompt_system,
@@ -281,3 +283,24 @@ pub(super) struct FactoryOutputModeButtonText;
 
 #[derive(Component)]
 pub(super) struct RaidAlertBanner;
+
+#[derive(Component)]
+pub(super) struct QuestsNavButton;
+
+#[derive(Component)]
+pub(super) struct QuestsNavLabel;
+
+#[derive(Component)]
+pub(super) struct PinnedQuestCard;
+
+#[derive(Component)]
+pub(super) struct PinnedQuestBody;
+
+#[derive(Component)]
+pub(super) struct PinnedQuestCollapseText;
+
+#[derive(Component)]
+pub(super) struct PinnedQuestTitleText;
+
+#[derive(Component)]
+pub(super) struct PinnedQuestStatusText;

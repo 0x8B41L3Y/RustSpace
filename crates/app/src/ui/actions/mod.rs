@@ -3,36 +3,36 @@
 //! hub/factory inspectors (`outpost.rs`), and empire logistics/sweeps (`empire.rs`).
 
 mod empire;
+mod fleet_defense;
 mod outpost;
+mod quests;
 mod shop_hangar;
 
 use bevy::ecs::system::SystemParam;
 use bevy::picking::events::PointerClick;
 use bevy::prelude::*;
-use domain::combat::is_destroyed;
 use domain::config::weapon_emitter_def;
-use domain::defense::turret_stats;
 use domain::equipment::next_unlocked_weapon_emitter;
-use domain::fleet::{dismiss_credit_refund, fleet_unit_stats};
-use domain::industry::structure_stats;
+use domain::quests::UiMilestoneKind;
 use sim::{
     ActiveSector, AmmoStock, AssignFleetToGarrisonMessage, AssignUnitsToSweepMessage,
-    CancelSectorSweepMessage, ConquestState, ContinueDefenseEndlessMessage,
-    CycleWeaponEmitterMessage, DeployFromReserveMessage, DevCommandMessage,
-    DismissFleetUnitMessage, DispatchCrossSectorTransitMessage, EmpireOverviewCache,
-    EmpireReserveState, ExtractDefenseGateMessage, FleetOrderCommand, FleetStance,
-    FleetTransitRegistry, FleetUnit, Health, IssueFleetOrderMessage, LastHitTime,
-    LaunchReplaySiegeMessage, LaunchSectorSweepMessage, MiningHub, OutpostFactory, PlayerInput,
-    PlayerLoadout, PlayerProgression, PurchaseAmmoPackMessage, PurchaseAutoRocketCpuMessage,
-    PurchaseItemMessage, PurchaseReactorMessage, PurchaseShieldModulatorMessage,
-    PurchaseShipHullMessage, PurchaseSystemUpgradeMessage, PurchaseWeaponEmitterMessage,
-    RecallGarrisonToWingMessage, RecallToReserveMessage, RecruitFleetUnitMessage,
-    RepairOutpostAllMessage, RepairStructureMessage, SectorRegistry, SelectShieldModulatorMessage,
-    SelectShipHullMessage, SelectWeaponEmitterMessage, SellOutpostStructureMessage,
-    SetFactoryPausedMessage, SetFactoryRecipeMessage, SetFleetStanceMessage,
-    SetGlobalShipyardPauseMessage, SetShipyardOutputModeMessage, StartDefenseWaveEarlyMessage,
-    ToggleAutoRocketCpuMessage, ToggleEquipMessage, ToggleSectorAutoReinforceMessage,
-    UpgradeItemMessage, UpgradeMiningHubMessage, WorldConfig,
+    CancelSectorSweepMessage, ClaimAllQuestsMessage, ClaimQuestMessage, ConquestState,
+    ContinueDefenseEndlessMessage, CycleWeaponEmitterMessage, DeployFromReserveMessage,
+    DevCommandMessage, DismissFleetUnitMessage, DispatchCrossSectorTransitMessage,
+    EmpireOverviewCache, EmpireReserveState, ExtractDefenseGateMessage, FleetTransitRegistry,
+    FleetUnit, Health, IssueFleetOrderMessage, LastHitTime, LaunchReplaySiegeMessage,
+    LaunchSectorSweepMessage, MarkHintSeenMessage, MiningHub, OutpostFactory, PinQuestMessage,
+    PlayerInput, PlayerLoadout, PlayerProgression, PurchaseAmmoPackMessage,
+    PurchaseAutoRocketCpuMessage, PurchaseItemMessage, PurchaseReactorMessage,
+    PurchaseShieldModulatorMessage, PurchaseShipHullMessage, PurchaseSystemUpgradeMessage,
+    PurchaseWeaponEmitterMessage, RecallGarrisonToWingMessage, RecallToReserveMessage,
+    RecruitFleetUnitMessage, RepairOutpostAllMessage, RepairStructureMessage, ResetHintsMessage,
+    SectorRegistry, SelectShieldModulatorMessage, SelectShipHullMessage,
+    SelectWeaponEmitterMessage, SellOutpostStructureMessage, SetFactoryPausedMessage,
+    SetFactoryRecipeMessage, SetFleetStanceMessage, SetGlobalShipyardPauseMessage,
+    SetShipyardOutputModeMessage, StartDefenseWaveEarlyMessage, ToggleAutoRocketCpuMessage,
+    ToggleEquipMessage, ToggleSectorAutoReinforceMessage, UiMilestoneMessage, UpgradeItemMessage,
+    UpgradeMiningHubMessage, WorldConfig,
 };
 
 use crate::audio::UiSoundEvent;
@@ -43,12 +43,9 @@ use crate::settings::AppSettings;
 
 use super::alerts::HudAlertFeed;
 use super::minimap::MinimapPanState;
-use super::theme::{FLASH_AMBER, FLASH_CYAN, FLASH_GREEN, FLASH_RED, UiClickFlash};
+use super::theme::{FLASH_AMBER, FLASH_CYAN, FLASH_GREEN, UiClickFlash};
 use super::toast::{ToastKind, UiToastMessage};
-use super::{
-    ActiveModal, EmpireTab, UiAction, UiState, compute_live_empire_supply, flagship_wing_used_cmd,
-    player_can_swap_loadout,
-};
+use super::{ActiveModal, EmpireTab, UiAction, UiState, player_can_swap_loadout};
 
 type ClickResult = Option<(Color, Option<UiSoundEvent>)>;
 
@@ -104,6 +101,12 @@ pub(super) struct UiActionMessages<'w> {
     upgrade_item: MessageWriter<'w, UpgradeItemMessage>,
     dev_cmd: MessageWriter<'w, DevCommandMessage>,
     save_cmd: MessageWriter<'w, SaveUiCommand>,
+    claim_quest: MessageWriter<'w, ClaimQuestMessage>,
+    claim_all_quests: MessageWriter<'w, ClaimAllQuestsMessage>,
+    pin_quest: MessageWriter<'w, PinQuestMessage>,
+    mark_hint_seen: MessageWriter<'w, MarkHintSeenMessage>,
+    reset_hints: MessageWriter<'w, ResetHintsMessage>,
+    ui_milestone: MessageWriter<'w, UiMilestoneMessage>,
     toasts: MessageWriter<'w, UiToastMessage>,
     ui_sound: MessageWriter<'w, UiSoundEvent>,
 }
@@ -189,6 +192,16 @@ pub(super) fn handle_ui_button_clicks(
         | UiAction::ToggleOutpostBar
         | UiAction::Dev(_) => handle_navigation_and_misc(action, &mut res, &mut msgs, &queries),
 
+        UiAction::OpenQuests
+        | UiAction::TogglePinnedTracker
+        | UiAction::DismissHint
+        | UiAction::SelectQuestsTab(_)
+        | UiAction::QuestsPagePrev
+        | UiAction::QuestsPageNext
+        | UiAction::ClaimQuest(_)
+        | UiAction::ClaimAllQuests
+        | UiAction::PinQuest(_) => quests::handle_quests(action, &mut res, &mut msgs),
+
         UiAction::BuyItem(_)
         | UiAction::BuyReactor(_)
         | UiAction::BuyAmmo(_)
@@ -216,7 +229,7 @@ pub(super) fn handle_ui_button_clicks(
         | UiAction::StartDefenseWaveEarly
         | UiAction::ExtractDefenseGate
         | UiAction::ContinueDefenseEndless => {
-            handle_fleet_and_defense(action, &mut res, &mut msgs, &queries)
+            fleet_defense::handle_fleet_and_defense(action, &mut res, &mut msgs, &queries)
         }
 
         UiAction::UpgradeSelectedHub
@@ -257,6 +270,9 @@ pub(super) fn handle_ui_button_clicks(
         | UiAction::SetScreenShake(_)
         | UiAction::SetShowFpsOverlay(_)
         | UiAction::SetShowDamageNumbers(_)
+        | UiAction::SetShowTooltips(_)
+        | UiAction::SetShowHints(_)
+        | UiAction::ResetHints
         | UiAction::SetMinimapSize(_)
         | UiAction::ShrinkMinimap
         | UiAction::GrowMinimap
@@ -308,6 +324,8 @@ fn handle_navigation_and_misc(
                 &mut msgs.toasts,
             );
             let flash = if *res.control_mode == ControlMode::TacticalCommand {
+                msgs.ui_milestone
+                    .write(UiMilestoneMessage(UiMilestoneKind::TacticalViewOpened));
                 FLASH_AMBER
             } else {
                 FLASH_CYAN
@@ -332,6 +350,8 @@ fn handle_navigation_and_misc(
             }
             res.ui_state.active_modal = ActiveModal::Shop;
             res.ui_state.modal_dirty = true;
+            msgs.ui_milestone
+                .write(UiMilestoneMessage(UiMilestoneKind::ShopOpened));
             (FLASH_GREEN, Some(UiSoundEvent::Click))
         }
         UiAction::OpenHangar => {
@@ -340,6 +360,8 @@ fn handle_navigation_and_misc(
             }
             res.ui_state.active_modal = ActiveModal::Hangar;
             res.ui_state.modal_dirty = true;
+            msgs.ui_milestone
+                .write(UiMilestoneMessage(UiMilestoneKind::HangarOpened));
             (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::OpenSettings => {
@@ -363,6 +385,8 @@ fn handle_navigation_and_misc(
             res.ui_state.active_modal = if res.ui_state.active_modal == ActiveModal::Empire {
                 ActiveModal::None
             } else {
+                msgs.ui_milestone
+                    .write(UiMilestoneMessage(UiMilestoneKind::EmpireDashboardOpened));
                 ActiveModal::Empire
             };
             res.ui_state.modal_dirty = true;
@@ -386,6 +410,8 @@ fn handle_navigation_and_misc(
             res.ui_state.empire_highlight_hub = hub_id.map(|id| (*sector, id));
             res.ui_state.modal_dirty = true;
             res.alert_feed.dismiss(*alert_id);
+            msgs.ui_milestone
+                .write(UiMilestoneMessage(UiMilestoneKind::EmpireDashboardOpened));
             (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::DismissAlert(alert_id) => {
@@ -464,218 +490,4 @@ fn handle_navigation_and_misc(
         _ => return None,
     };
     Some(out)
-}
-
-fn handle_fleet_and_defense(
-    action: &UiAction,
-    res: &mut UiActionResources,
-    msgs: &mut UiActionMessages,
-    queries: &UiClickQueries,
-) -> ClickResult {
-    let out = match action {
-        UiAction::RecruitFleetUnit(kind) => {
-            let stats = fleet_unit_stats(*kind);
-            let used_cmd = flagship_wing_used_cmd(queries.fleet.iter());
-            let max_cmd = res.loadout.command_capacity();
-            let live_fleet_count = queries
-                .fleet
-                .iter()
-                .filter(|(_, hp)| !is_destroyed(hp.current))
-                .count();
-            let live_hub_count = queries
-                .hubs
-                .iter()
-                .filter(|(_, hp)| !is_destroyed(hp.current))
-                .count();
-            let (total_supply, global_supply_cap) = compute_live_empire_supply(
-                res.active_sector.current,
-                live_fleet_count,
-                live_hub_count,
-                &queries.sector_registry,
-                &queries.transit_registry,
-                &res.reserve_state,
-                &queries.conquest_state,
-            );
-            if total_supply >= global_supply_cap {
-                toast(
-                    &mut msgs.toasts,
-                    ToastKind::Error,
-                    format!(
-                        "Global Supply Cap Reached ({total_supply}/{global_supply_cap}) — Build Mining Hubs",
-                    ),
-                );
-                (FLASH_RED, Some(UiSoundEvent::Error))
-            } else if used_cmd.saturating_add(stats.command_cost) > max_cmd {
-                toast(
-                    &mut msgs.toasts,
-                    ToastKind::Error,
-                    format!(
-                        "Command Capacity Full ({used_cmd}/{max_cmd} CMD) for {}",
-                        stats.display_name
-                    ),
-                );
-                (FLASH_RED, Some(UiSoundEvent::Error))
-            } else if res.progression.credits < stats.credit_cost
-                || res.progression.scrap < stats.scrap_cost
-            {
-                toast(
-                    &mut msgs.toasts,
-                    ToastKind::Error,
-                    format!("Insufficient Credits or Scrap for {}", stats.display_name),
-                );
-                (FLASH_RED, Some(UiSoundEvent::Error))
-            } else {
-                msgs.recruit_fleet
-                    .write(RecruitFleetUnitMessage { kind: *kind });
-                res.ui_state.modal_dirty = true;
-                toast(
-                    &mut msgs.toasts,
-                    ToastKind::Success,
-                    format!(
-                        "Recruited {} ({} CMD)",
-                        stats.display_name, stats.command_cost
-                    ),
-                );
-                (FLASH_GREEN, Some(UiSoundEvent::Success))
-            }
-        }
-        UiAction::DismissFleetUnit(unit_id) => {
-            if let Some((unit, _)) = queries
-                .fleet
-                .iter()
-                .find(|(u, hp)| u.id == *unit_id && !is_destroyed(hp.current))
-            {
-                let refund = dismiss_credit_refund(unit.kind);
-                msgs.dismiss_fleet
-                    .write(DismissFleetUnitMessage { unit_id: *unit_id });
-                res.ui_state.modal_dirty = true;
-                toast(
-                    &mut msgs.toasts,
-                    ToastKind::Warning,
-                    format!(
-                        "Dismissed {} (+{} C)",
-                        fleet_unit_stats(unit.kind).display_name,
-                        refund
-                    ),
-                );
-                (FLASH_AMBER, Some(UiSoundEvent::Click))
-            } else {
-                (FLASH_RED, Some(UiSoundEvent::Error))
-            }
-        }
-        UiAction::SetFleetStance(stance) => {
-            msgs.set_fleet_stance
-                .write(SetFleetStanceMessage { stance: *stance });
-            let order_kind = match *stance {
-                FleetStance::Escort => FleetOrderCommand::EscortFlagship,
-                FleetStance::Engage => {
-                    let target = queries
-                        .player
-                        .single()
-                        .ok()
-                        .map_or(res.player_input.aim_world_pos, |(p, _)| p.0);
-                    FleetOrderCommand::AttackMove(target)
-                }
-                FleetStance::Hold => FleetOrderCommand::HoldPosition,
-            };
-            msgs.issue_fleet_order.write(IssueFleetOrderMessage {
-                unit_ids: Vec::new(),
-                order_kind,
-            });
-            let flash = match *stance {
-                FleetStance::Escort => FLASH_CYAN,
-                FleetStance::Engage => FLASH_AMBER,
-                FleetStance::Hold => FLASH_GREEN,
-            };
-            (flash, Some(UiSoundEvent::Click))
-        }
-        UiAction::ArmTurretPlacement(kind) => {
-            let stats = turret_stats(*kind);
-            if res.progression.credits < stats.credit_cost
-                || res.progression.scrap < stats.scrap_cost
-            {
-                toast(
-                    &mut msgs.toasts,
-                    ToastKind::Error,
-                    format!("Insufficient Credits/Scrap for {}", stats.display_name),
-                );
-                (FLASH_RED, Some(UiSoundEvent::Error))
-            } else {
-                ensure_tactical_mode(res, msgs, queries);
-                res.fleet_selection.pending_turret = Some(*kind);
-                res.fleet_selection.pending_outpost_structure = None;
-                res.fleet_selection.attack_move_armed = false;
-                (FLASH_GREEN, Some(UiSoundEvent::Click))
-            }
-        }
-        UiAction::ArmOutpostPlacement(kind) => {
-            let stats = structure_stats(*kind);
-            if res.progression.credits < stats.credit_cost
-                || res.progression.scrap < stats.scrap_cost
-                || res.progression.ore < stats.ore_cost
-            {
-                toast(
-                    &mut msgs.toasts,
-                    ToastKind::Error,
-                    format!("Insufficient Resources for {}", stats.display_name),
-                );
-                (FLASH_RED, Some(UiSoundEvent::Error))
-            } else {
-                ensure_tactical_mode(res, msgs, queries);
-                res.fleet_selection.pending_outpost_structure = Some(*kind);
-                res.fleet_selection.pending_turret = None;
-                res.fleet_selection.attack_move_armed = false;
-                (FLASH_GREEN, Some(UiSoundEvent::Click))
-            }
-        }
-        UiAction::StartDefenseWaveEarly => {
-            msgs.start_defense_wave.write(StartDefenseWaveEarlyMessage);
-            (FLASH_AMBER, Some(UiSoundEvent::Success))
-        }
-        UiAction::ExtractDefenseGate => {
-            msgs.extract_defense.write(ExtractDefenseGateMessage);
-            res.ui_state.active_modal = ActiveModal::None;
-            res.ui_state.defense_victory_summary = None;
-            res.ui_state.modal_dirty = true;
-            toast(
-                &mut msgs.toasts,
-                ToastKind::Success,
-                "Extracted safely to Frontier Bay with full rewards!",
-            );
-            (FLASH_CYAN, Some(UiSoundEvent::Success))
-        }
-        UiAction::ContinueDefenseEndless => {
-            msgs.continue_endless.write(ContinueDefenseEndlessMessage);
-            res.ui_state.active_modal = ActiveModal::None;
-            res.ui_state.defense_victory_summary = None;
-            res.ui_state.modal_dirty = true;
-            toast(
-                &mut msgs.toasts,
-                ToastKind::Warning,
-                "Endless Mode Engaged — Prepare for Wave 11!",
-            );
-            (FLASH_AMBER, Some(UiSoundEvent::Success))
-        }
-        _ => return None,
-    };
-    Some(out)
-}
-
-fn ensure_tactical_mode(
-    res: &mut UiActionResources,
-    msgs: &mut UiActionMessages,
-    queries: &UiClickQueries,
-) {
-    if *res.control_mode != ControlMode::TacticalCommand {
-        let player_pos = queries.player.single().ok().map(|(p, _)| p.0);
-        toggle_control_mode(
-            &mut res.control_mode,
-            &mut res.live_cam,
-            &mut res.minimap_pan,
-            &mut res.ui_state,
-            player_pos,
-            &mut msgs.ui_sound,
-            &mut msgs.toasts,
-        );
-    }
 }

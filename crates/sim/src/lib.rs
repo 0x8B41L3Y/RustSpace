@@ -25,21 +25,22 @@ pub use messages::{
     AlienDestroyedMessage, AlienHitMessage, AssignFleetToGarrisonMessage,
     AssignUnitsToSweepMessage, BossDefeatedMessage, BossLockdownBrokenMessage,
     BossPhaseChangedMessage, BossPylonDestroyedMessage, CancelSectorSweepMessage,
-    ChainLightningMessage, ContinueDefenseEndlessMessage, CycleWeaponEmitterMessage,
-    DefenseCoreDestroyedMessage, DefenseGateVictoryMessage, DefenseWaveClearedMessage,
-    DefenseWaveStartedMessage, DeployFromReserveMessage, DevCommandMessage,
-    DismissFleetUnitMessage, DispatchCrossSectorTransitMessage, EmpBurstMessage,
+    ChainLightningMessage, ClaimAllQuestsMessage, ClaimQuestMessage, ContinueDefenseEndlessMessage,
+    CycleWeaponEmitterMessage, DefenseCoreDestroyedMessage, DefenseGateVictoryMessage,
+    DefenseWaveClearedMessage, DefenseWaveStartedMessage, DeployFromReserveMessage,
+    DevCommandMessage, DismissFleetUnitMessage, DispatchCrossSectorTransitMessage, EmpBurstMessage,
     EmpireAlertMessage, ExtractDefenseGateMessage, FactoryCycleCompletedMessage, FleetOrderCommand,
     FleetOrderIssuedMessage, FleetUnitDestroyedMessage, IssueFleetOrderMessage,
     LaunchReplaySiegeMessage, LaunchSectorSweepMessage, LoadSaveDataMessage, LootCollectedMessage,
-    MineDetonatedMessage, MortarExplodedMessage, OreDepositedMessage, OutpostRaidStartedMessage,
-    OutpostStructureDestroyedMessage, OutpostStructurePlacedMessage, PlaceOutpostStructureMessage,
-    PlaceTurretMessage, PlayerDashMessage, PlayerDestroyedMessage, PlayerHitMessage,
-    PlayerShotMessage, PurchaseAmmoPackMessage, PurchaseAutoRocketCpuMessage, PurchaseItemMessage,
-    PurchaseReactorMessage, PurchaseShieldModulatorMessage, PurchaseShipHullMessage,
-    PurchaseSystemUpgradeMessage, PurchaseWeaponEmitterMessage, RailgunFiredMessage,
-    RecallGarrisonToWingMessage, RecallToReserveMessage, RecruitFleetUnitMessage,
-    RepairOutpostAllMessage, RepairStructureMessage, ResetProgressMessage, RocketExplodedMessage,
+    MarkHintSeenMessage, MineDetonatedMessage, MortarExplodedMessage, OreDepositedMessage,
+    OutpostRaidStartedMessage, OutpostStructureDestroyedMessage, OutpostStructurePlacedMessage,
+    PinQuestMessage, PlaceOutpostStructureMessage, PlaceTurretMessage, PlayerDashMessage,
+    PlayerDestroyedMessage, PlayerHitMessage, PlayerShotMessage, PurchaseAmmoPackMessage,
+    PurchaseAutoRocketCpuMessage, PurchaseItemMessage, PurchaseReactorMessage,
+    PurchaseShieldModulatorMessage, PurchaseShipHullMessage, PurchaseSystemUpgradeMessage,
+    PurchaseWeaponEmitterMessage, RailgunFiredMessage, RecallGarrisonToWingMessage,
+    RecallToReserveMessage, RecruitFleetUnitMessage, RepairOutpostAllMessage,
+    RepairStructureMessage, ResetHintsMessage, ResetProgressMessage, RocketExplodedMessage,
     SectorChangedMessage, SectorLiberatedMessage, SelectShieldModulatorMessage,
     SelectShipHullMessage, SelectWeaponEmitterMessage, SellOutpostStructureMessage,
     SellTurretMessage, SetFactoryPausedMessage, SetFactoryRecipeMessage, SetFleetStanceMessage,
@@ -47,16 +48,16 @@ pub use messages::{
     ShipHullChangedMessage, StartDefenseWaveEarlyMessage, StrongholdBarrierBrokenMessage,
     StrongholdCoreDestroyedMessage, StrongholdPylonDestroyedMessage, TelegraphCueKind,
     TelegraphCueMessage, ThornsArcMessage, ToggleAutoRocketCpuMessage, ToggleEquipMessage,
-    ToggleSectorAutoReinforceMessage, TransitSquadArrivedMessage, UpgradeItemMessage,
-    UpgradeMiningHubMessage,
+    ToggleSectorAutoReinforceMessage, TransitSquadArrivedMessage, UiMilestoneMessage,
+    UpgradeItemMessage, UpgradeMiningHubMessage,
 };
 pub use resources::{
     ActiveOffscreenRaid, ActiveSector, ActiveStrongholdBoss, AmmoStock, ConquestState,
     DefensePhase, DefenseWaveState, EmpireOverviewCache, EmpireReserveState, FleetCommandState,
     FleetTransitRegistry, NextAlienId, NextSquadId, PendingAlienRespawns, PendingBonusBoxRespawns,
-    PersistentSectorData, PlayerInput, PlayerLoadout, PlayerProgression, SectorRaidEntry,
-    SectorRaidState, SectorRegistry, SimClockTimers, SimPaused, SimRng, SimTickCounter,
-    SpatialIndex, WorldConfig,
+    PendingQuestToasts, PersistentSectorData, PlayerInput, PlayerLoadout, PlayerProgression,
+    QuestState, SectorRaidEntry, SectorRaidState, SectorRegistry, SimClockTimers, SimPaused,
+    SimRng, SimTickCounter, SpatialIndex, WorldConfig,
 };
 pub use systems::{
     SaveSnapshotInput, SimSet, SimUpdateSet, collect_offscreen_raids_for_save,
@@ -95,6 +96,8 @@ impl Plugin for SimPlugin {
             .init_resource::<EmpireOverviewCache>()
             .init_resource::<SimClockTimers>()
             .init_resource::<ConquestState>()
+            .init_resource::<QuestState>()
+            .init_resource::<PendingQuestToasts>()
             // Register reflected types for Bevy Remote Protocol (BRP) inspection
             .register_type::<Player>()
             .register_type::<Combatant>()
@@ -123,6 +126,8 @@ impl Plugin for SimPlugin {
             .register_type::<StrongholdShieldPylon>()
             .register_type::<StrongholdGarrisonMember>()
             .register_type::<ConquestState>()
+            .register_type::<QuestState>()
+            .register_type::<PendingQuestToasts>()
             .register_type::<DefenseWaveState>()
             .register_type::<AsteroidNode>()
             .register_type::<MiningHub>()
@@ -251,6 +256,12 @@ impl Plugin for SimPlugin {
             .add_message::<StrongholdBarrierBrokenMessage>()
             .add_message::<StrongholdCoreDestroyedMessage>()
             .add_message::<SectorLiberatedMessage>()
+            .add_message::<UiMilestoneMessage>()
+            .add_message::<ClaimQuestMessage>()
+            .add_message::<ClaimAllQuestsMessage>()
+            .add_message::<PinQuestMessage>()
+            .add_message::<MarkHintSeenMessage>()
+            .add_message::<ResetHintsMessage>()
             // Explicit deterministic system set chain in FixedUpdate
             .configure_sets(
                 FixedUpdate,
@@ -277,6 +288,7 @@ impl Plugin for SimPlugin {
                     systems::process_defense_commands_system,
                     systems::process_outpost_commands_system,
                     systems::process_conquest_commands_system,
+                    systems::process_quest_commands_system,
                     systems::save_load_system,
                 )
                     .chain()

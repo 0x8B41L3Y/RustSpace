@@ -10,14 +10,15 @@ use bevy::ui_widgets::Button as UiButton;
 use domain::combat::is_destroyed;
 use domain::fleet::FleetAssignment;
 use domain::industry::structure_stats;
+use domain::quests::UiMilestoneKind;
 use domain::sector::sector_definition;
 use sim::{
     AmmoStock, ConquestState, DefenseCoreDestroyedMessage, DefenseGateVictoryMessage, DefensePhase,
     DefenseWaveClearedMessage, DefenseWaveStartedMessage, DefenseWaveState, EmpireOverviewCache,
     EmpireReserveState, FleetTransitRegistry, FleetUnit, Health, LastHitTime,
     OutpostRaidStartedMessage, OutpostStructureDestroyedMessage, OutpostStructurePlacedMessage,
-    Player, PlayerLoadout, PlayerProgression, Position2D, SectorLiberatedMessage, SectorRegistry,
-    Shield, SimPaused, StrongholdCore, WorldConfig,
+    Player, PlayerLoadout, PlayerProgression, Position2D, QuestState, SectorLiberatedMessage,
+    SectorRegistry, Shield, SimPaused, StrongholdCore, UiMilestoneMessage, WorldConfig,
 };
 
 use crate::audio::UiSoundEvent;
@@ -28,7 +29,7 @@ use super::theme::UiButtonStyle;
 use super::toast::{ToastKind, UiToastMessage};
 use super::{
     ActiveModal, EmpireTab, FleetRosterEntry, ModalRoot, UiState, dev_bar, empire_modal, hangar,
-    hud, settings_modal, shop, victory_modal,
+    hud, quests_modal, settings_modal, shop, victory_modal,
 };
 
 pub(super) fn handle_defense_victory_system(
@@ -71,6 +72,7 @@ pub(super) fn handle_ui_hotkeys(
     mut save_state: ResMut<SaveRuntimeState>,
     mut controls_q: Query<&mut Node, (With<hud::ControlsPanel>, Without<dev_bar::DevBarPanel>)>,
     mut dev_q: Query<&mut Node, (With<dev_bar::DevBarPanel>, Without<hud::ControlsPanel>)>,
+    mut milestone_msgs: MessageWriter<UiMilestoneMessage>,
 ) {
     // Modal Guard: Gate Cleared victory modal requires an explicit Extract or Continue Endless click.
     if ui_state.active_modal != ActiveModal::DefenseVictory {
@@ -84,6 +86,7 @@ pub(super) fn handle_ui_hotkeys(
             ui_state.active_modal = if ui_state.active_modal == ActiveModal::Shop {
                 ActiveModal::None
             } else {
+                milestone_msgs.write(UiMilestoneMessage(UiMilestoneKind::ShopOpened));
                 ActiveModal::Shop
             };
             ui_state.modal_dirty = true;
@@ -93,6 +96,7 @@ pub(super) fn handle_ui_hotkeys(
             ui_state.active_modal = if ui_state.active_modal == ActiveModal::Hangar {
                 ActiveModal::None
             } else {
+                milestone_msgs.write(UiMilestoneMessage(UiMilestoneKind::HangarOpened));
                 ActiveModal::Hangar
             };
             ui_state.modal_dirty = true;
@@ -113,7 +117,17 @@ pub(super) fn handle_ui_hotkeys(
             ui_state.active_modal = if ui_state.active_modal == ActiveModal::Empire {
                 ActiveModal::None
             } else {
+                milestone_msgs.write(UiMilestoneMessage(UiMilestoneKind::EmpireDashboardOpened));
                 ActiveModal::Empire
+            };
+            ui_state.modal_dirty = true;
+        }
+
+        if keys.just_pressed(KeyCode::KeyL) {
+            ui_state.active_modal = if ui_state.active_modal == ActiveModal::Quests {
+                ActiveModal::None
+            } else {
+                ActiveModal::Quests
             };
             ui_state.modal_dirty = true;
         }
@@ -171,6 +185,7 @@ pub(super) struct ModalRebuildTracker {
     last_wing_count: usize,
     last_empire_revision: u64,
     last_transit_sig: (usize, u64),
+    last_quest_data: Option<domain::quests::QuestStateData>,
 }
 
 /// Computes a quantized 1.0s signature of in-flight transit squads so the Empire Outposts tab
@@ -202,6 +217,7 @@ pub(super) struct ModalRebuildResources<'w> {
     reserve_state: Res<'w, EmpireReserveState>,
     sector_registry: Res<'w, SectorRegistry>,
     defense_state: Res<'w, DefenseWaveState>,
+    quest_state: Res<'w, QuestState>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -259,6 +275,12 @@ pub(super) fn rebuild_modal_if_dirty(
             {
                 tracker.last_empire_revision = res.empire_cache.revision;
                 tracker.last_transit_sig = transit_sig;
+                ui_state.modal_dirty = true;
+            }
+        }
+        ActiveModal::Quests => {
+            if tracker.last_quest_data.as_ref() != Some(&res.quest_state.data) {
+                tracker.last_quest_data = Some(res.quest_state.data.clone());
                 ui_state.modal_dirty = true;
             }
         }
@@ -359,6 +381,10 @@ pub(super) fn rebuild_modal_if_dirty(
                 &res.conquest_state,
                 live_siege_sector,
             );
+        }
+        ActiveModal::Quests => {
+            tracker.last_quest_data = Some(res.quest_state.data.clone());
+            quests_modal::spawn_quests_modal(&mut commands, &ui_state, &res.quest_state.data);
         }
         ActiveModal::DefenseVictory => {
             if let Some(summary) = ui_state.defense_victory_summary {

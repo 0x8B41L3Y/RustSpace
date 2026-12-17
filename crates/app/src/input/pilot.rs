@@ -5,9 +5,10 @@ use bevy::window::PrimaryWindow;
 use domain::config::weapon_emitter_def;
 use domain::equipment::next_unlocked_weapon_emitter;
 use domain::models::LaserAmmoType;
+use domain::quests::UiMilestoneKind;
 use sim::{
     CycleWeaponEmitterMessage, Player, PlayerInput, PlayerLoadout, Position2D,
-    ToggleAutoRocketCpuMessage,
+    ToggleAutoRocketCpuMessage, UiMilestoneMessage,
 };
 
 use crate::audio::UiSoundEvent;
@@ -28,6 +29,7 @@ pub fn toggle_control_mode_system(
     player_q: Query<&Position2D, With<Player>>,
     mut sound_msgs: MessageWriter<UiSoundEvent>,
     mut toast_msgs: MessageWriter<UiToastMessage>,
+    mut milestone_msgs: MessageWriter<UiMilestoneMessage>,
 ) {
     if ui_state.active_modal != ActiveModal::None {
         return;
@@ -44,6 +46,9 @@ pub fn toggle_control_mode_system(
             &mut sound_msgs,
             &mut toast_msgs,
         );
+        if *mode == ControlMode::TacticalCommand {
+            milestone_msgs.write(UiMilestoneMessage(UiMilestoneKind::TacticalViewOpened));
+        }
     }
 }
 
@@ -62,6 +67,7 @@ pub fn bridge_os_input(
     mut player_input: ResMut<PlayerInput>,
     mut cycle_emitter_msgs: MessageWriter<CycleWeaponEmitterMessage>,
     mut toggle_auto_rocket_msgs: MessageWriter<ToggleAutoRocketCpuMessage>,
+    mut milestone_msgs: MessageWriter<UiMilestoneMessage>,
     mut toast_msgs: MessageWriter<UiToastMessage>,
     mut sound_msgs: MessageWriter<UiSoundEvent>,
 ) {
@@ -181,5 +187,8 @@ pub fn bridge_os_input(
     // Jump Gate Activation: J
     if !blocked_by_ui && keys.just_pressed(KeyCode::KeyJ) {
         player_input.jump_gate_pressed = true;
+        milestone_msgs.write(UiMilestoneMessage(
+            UiMilestoneKind::JumpGateApproachedOrUsed,
+        ));
     }
 }

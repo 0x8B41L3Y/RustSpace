@@ -8,12 +8,16 @@ use bevy::text::FontSize;
 use bevy::ui_widgets::Button as UiButton;
 use domain::defense::{ALL_TURRET_KINDS, TurretKind, turret_stats};
 use domain::economy::format_credits_short;
+use domain::fleet::SUPPLY_CAP_PER_MINING_HUB;
+use domain::guide::{tooltip_for_factory, tooltip_for_turret};
 use domain::industry::{
-    ALL_FORGE_RECIPES, ALL_SHIPYARD_RECIPES, FactoryKind, StructureKind, structure_stats,
+    ALL_FORGE_RECIPES, ALL_SHIPYARD_RECIPES, FactoryKind, MINING_HUB_TETHER_RADIUS, StructureKind,
+    structure_stats,
 };
 use domain::settings::DisplaySettings;
 
 use super::super::theme::{EMERALD_BORDER, PANEL_BG, UiButtonStyle, panel_shadow};
+use super::super::tooltips::UiTooltip;
 use super::super::widgets::{spawn_label, spawn_styled_button_with};
 use super::super::{BlocksWorldInput, UiAction};
 use super::*;
@@ -62,7 +66,10 @@ pub(super) fn spawn_build_bars(commands: &mut Commands) {
                         );
                         spawn_marked_hud_btn(
                             bar,
-                            DefenseTurretButton(kind),
+                            (
+                                DefenseTurretButton(kind),
+                                UiTooltip::new(stats.display_name, tooltip_for_turret(kind)),
+                            ),
                             UiAction::ArmTurretPlacement(kind),
                             UiButtonStyle::primary(),
                             &label,
@@ -74,7 +81,13 @@ pub(super) fn spawn_build_bars(commands: &mut Commands) {
                     }
                     spawn_marked_hud_btn(
                         bar,
-                        StartWaveEarlyButton,
+                        (
+                            StartWaveEarlyButton,
+                            UiTooltip::new(
+                                "Start Wave Early",
+                                "Skips remaining prep countdown and launches the next Defense Gate wave immediately.",
+                            ),
+                        ),
                         UiAction::StartDefenseWaveEarly,
                         UiButtonStyle::amber(),
                         "START WAVE NOW",
@@ -179,9 +192,20 @@ pub(super) fn spawn_build_bars(commands: &mut Commands) {
                                 stats.scrap_cost
                             )
                         };
+                        let tip_body = match kind {
+                            StructureKind::MiningHub => format!(
+                                "Deploys Mining Bots within {:.0}px to harvest asteroids and raises Global Supply Cap by +{}.",
+                                MINING_HUB_TETHER_RADIUS, SUPPLY_CAP_PER_MINING_HUB
+                            ),
+                            StructureKind::Factory(f) => tooltip_for_factory(f),
+                            StructureKind::Turret(t) => tooltip_for_turret(t),
+                        };
                         spawn_marked_hud_btn(
                             bar,
-                            OutpostStructureButton(kind),
+                            (
+                                OutpostStructureButton(kind),
+                                UiTooltip::new(stats.display_name, tip_body),
+                            ),
                             UiAction::ArmOutpostPlacement(kind),
                             style,
                             &label,
@@ -559,9 +583,9 @@ pub(super) fn spawn_factory_inspector_card(commands: &mut Commands, settings: &D
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn spawn_marked_hud_btn<M: Component>(
+pub(super) fn spawn_marked_hud_btn(
     parent: &mut ChildSpawnerCommands,
-    marker: M,
+    marker: impl Bundle,
     action: UiAction,
     style: UiButtonStyle,
     label: &str,

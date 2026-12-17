@@ -16,6 +16,7 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
 - `math.rs` / `spatial.rs`: `f32` vector/angle utilities and uniform 2D `SpatialGrid` for `O(N)` broad-phase queries.
 - `config.rs` / `economy.rs`: Compact 12-item catalog (4 Lasers, 4 Shields, 4 Engines), 4 Weapon Emitters (`WeaponEmitterId`), 3 Shield Modulators (`ShieldModulatorId`), reactor cores, ammo packs; buy/sell/upgrade cost math.
 - `equipment.rs` / `progression.rs`: Slot & MW reactor grid validation, combat-lock & max-shield helpers (`can_switch_shield_modulator`, `calculate_effective_max_shield`, `next_unlocked_weapon_emitter`), `ShipHullId`s (`2L/2G`..`4L/5G`), permanent system upgrades, and Auto-Rocket CPU tech metadata (`auto_rocket_cpu_cost`).
+- `quests.rs`: Teaching quest catalog (`QuestId`, `UiMilestoneKind`, `ContextualHintId`), centralized `QuestReward` table, `QuestStateData`/`QuestProgress`, auto-sort, and pagination.
 - `combat.rs` / `projectile.rs`: Damage distribution, SAB drain, spread/homing/cone/EMP geometry.
 - `status_effects.rs` / `repair.rs`: Cryo Chill, Acid Corrode, Chain Lightning targeting, hull/shield regen.
 - `movement.rs` / `ai.rs` / `spawn.rs` / `loot.rs`: Dash kinematics, alien AI vectors, per-archetype attack cadences & telegraph constants, coordinated squad tables, safe-zone spawn validation, bonus-box & cargo tables + tractor pull.
@@ -23,9 +24,10 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
 - `sector.rs` / `defense.rs`: Multi-sector jump-gate topology (`SectorId`) and Galaxy Gate turret/wave formulas, Wave 10 Warden Boss flag, Gate Clear payout constants, and Galaxy Gate Mastery multipliers (`+15%` turret DMG/Shield & fleet DMG).
 - `stronghold.rs`: Fortified Alien Stronghold profiles (`AmberBelt`, `CrimsonRift`), hostile `AlienTurretKind` stats, garrison compositions, liberation & Replay Siege payouts, `+25%` liberated mining bonus, `+15%` Conqueror's Overclock damage buff, raid suppression, and outpost exclusion rules.
 - `fleet.rs`: Fleet unit stats, hull command caps, `MAX_SECTOR_FLEET_UNITS`, `MAX_BOID_NEIGHBORS`, boids, formations, sweeps, supply caps.
+- `guide.rs`: Programmatic guide sections, quest tips, contextual hints, and tooltips reading live `domain` constants.
 - `industry.rs`: Asteroids, Mining Hubs, Factories, placement validation (`can_place_outpost_structure_with_stronghold`), fractional off-screen ore carryover (`step_offscreen_ore_yield_with_bonus`), persistent sector snapshots.
 - `empire.rs`: Empire telemetry, unified defender counting (`count_outpost_defenders`), outpost defense ratings (liberation-aware), and off-screen raid resolution math.
-- `save.rs` / `settings.rs`: Checksummed `SaveData` + `decode_and_validate_save` (`SAVE_FORMAT_VERSION = 6`, including `liberated_sectors` and `ore_remainder`); display, HUD (`HudSettings`, `MinimapSize`, world/minimap coord helpers), and audio settings model.
+- `save/` (`mod.rs`, `validate.rs`) / `settings.rs`: Checksummed `SaveData` + `decode_and_validate_save` / `validate_and_normalize_save_data` (`SAVE_FORMAT_VERSION = 7`, including `liberated_sectors`, `ore_remainder`, and `quest_state`); display, HUD (`HudSettings`, `MinimapSize`, world/minimap coord helpers), tooltip/hint toggles, and audio settings model.
 
 ### `crates/sim/src/` & `crates/sim/tests/`
 - `lib.rs`: `SimPlugin` (`SIM_FIXED_HZ = 60.0`), resource/reflection/message setup, `FixedUpdate` + `Update` schedule wiring.
@@ -33,10 +35,11 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
 - `resources/`:
   - `mod.rs`: Submodule declarations and `pub` re-exports so all `sim::*` and `crate::resources::*` paths remain unchanged.
   - `player.rs`: Player input/loadout/progression (`PlayerInput`, `PlayerLoadout`, `PlayerProgression`, `AmmoStock`, `SimPaused`).
+  - `quests.rs`: Teaching quest state and toast queue (`QuestState`, `PendingQuestToasts`).
   - `world.rs`: Active sector, spatial index, RNG/ID counters, and sim clock/tick resources (`ActiveSector`, `SpatialIndex`, `SimRng`, `NextAlienId`, `NextSquadId`, `WorldConfig`, `SimClockTimers`, `SimTickCounter`, pending respawn queues).
   - `empire.rs`: Persistent sector registry, fleet command/transit/reserve state, and overview cache (`SectorRegistry`, `PersistentSectorData`, `FleetCommandState`, `FleetTransitRegistry`, `EmpireReserveState`, `EmpireOverviewCache`).
   - `conquest.rs`: Defense Gate waves, sector raids, and stronghold conquest state (`DefensePhase`, `DefenseWaveState`, `SectorRaidState`, `ActiveOffscreenRaid`, `ActiveStrongholdBoss`, `ConquestState`).
-- `messages.rs`: All buffered Bevy 0.20 `Message` types for combat, boss phase/pylon/defeat & attack telegraph cues, stronghold barrier/core/liberation & replay siege commands, economy, fleet, sweeps, defense, outposts, and save/load.
+- `messages.rs`: All buffered Bevy 0.20 `Message` types for combat, boss phase/pylon/defeat & attack telegraph cues, stronghold barrier/core/liberation & replay siege commands, economy, fleet, sweeps, defense, outposts, quests/hints (`UiMilestoneMessage`, `ClaimQuestMessage`, `ClaimAllQuestsMessage`, `PinQuestMessage`, `MarkHintSeenMessage`, `ResetHintsMessage`), and save/load.
 - `systems/mod.rs`: `SimSet`, `SimUpdateSet`, `sim_is_playing`, `increment_sim_tick`, `rebuild_spatial_index_system`, `spawn_initial_world`, `sync_position_to_transform_system`.
 - `systems/player.rs`: Player movement, Micro-Warp Dash, aiming, and auto-repair.
 - `systems/weapons.rs` / `projectiles.rs`: Player weapons & abilities; laser/homing rocket stepping.
@@ -64,6 +67,7 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
 - `systems/stronghold/`:
   - `mod.rs`: `spawn_sector_stronghold`, `process_conquest_commands_system`, `stronghold_director_system` (`StrongholdAiScratch` — Shield Pylon orbits, barrier unlock, garrison scramble & capped reinforcements), and `stronghold_destruction_and_liberation_system` (Core-to-Boss finale, Sector Liberation rewards, raid suppression, Replay Siege payouts).
   - `turrets.rs`: `alien_defense_turret_system` (`AlienTurretScratch` hostile Plasma Battery & Beam Pylon targeting/firing).
+- `systems/quests.rs`: `process_quest_commands_system`, `award_quest_reward`, `notify_quest_completed`, and `sync_retroactive_quests`.
 - `systems/save_load.rs`: `SaveSnapshotInput`, `extract_save_data`, `extract_save_data_from_world`, and `save_load_system`.
 - `systems/fleet/`:
   - `mod.rs`: Shared `FleetSpawnParams`, `spawn_fleet_unit`, `default_order_for_stance`.
@@ -79,7 +83,7 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
   - `raids.rs`: Contested-sector threat, live/off-screen raids, and seamless live-join promotion on warp.
   - `overview.rs`: 0.5s `EmpireOverviewCache` snapshot refresh & bottleneck alerts.
   - `spawns.rs`: Outpost/asteroid spawners and `SectorRegistry` snapshot/restore helpers.
-- `tests/common/mod.rs` + 23 integration test suites: Shared headless `App` harness (`build_headless_sim_app`, `step_ticks`, `warp_to_sector`), including `stronghold_conquest.rs`.
+- `tests/common/mod.rs` + 24 integration test suites: Shared headless `App` harness (`build_headless_sim_app`, `step_ticks`, `warp_to_sector`), including `stronghold_conquest.rs` and `quests_sim.rs`.
 
 ### `crates/app/src/`
 - `main.rs`: `AppSet`, `DefaultPlugins`, `RemotePlugin`, `Startup` + `Update` orchestration.
@@ -114,14 +118,14 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
   - `spawn.rs` / `spawn_panels.rs`: Main HUD layout, Defense/Outpost build bars, tactical Hub/Factory inspector shells.
   - `spawn_bars.rs`: Top-of-screen control-mode pill, defense wave & raid alert banners, Boss HUD bar shell, and reusable telemetry bar track builder.
   - `telemetry.rs`: Quantized `HudTelemetryCache` bars, action bar cooldowns/ammo, jump-gate prompt.
-  - `bars.rs` / `boss_bar.rs` / `inspectors.rs`: Mode/stance/defense/outpost bars; top-of-screen Boss HUD Bar (phase, shield lockdown pylon counter, HP/shield bars); Hub/Factory inspectors & raid banner.
+  - `bars.rs` / `boss_bar.rs` / `inspectors.rs` / `quests_hud.rs`: Mode/stance/defense/outpost bars; top-of-screen Boss HUD Bar (phase, shield lockdown pylon counter, HP/shield bars); Hub/Factory inspectors & raid banner; `QUESTS [L]` badge button & collapsible pinned quest tracker.
 - `ui/actions/`: `mod.rs` (pointer-click observer + nav/fleet/defense), `shop_hangar.rs`, `outpost.rs`, `empire.rs`.
-- `ui/shop.rs` / `hangar.rs` / `empire_modal/` (`mod.rs`, `outposts.rs`, `economy.rs`, `operations.rs`) / `victory_modal.rs` / `settings_modal/` (`mod.rs`, `display_hud.rs`, `audio_save.rs`): Tabbed modal UI builders (including Conquest status & `[REPLAY SIEGE]` controls) + Galaxy Defense Gate Cleared Victory modal (`Extract` vs `Continue Endless`, guarded hotkeys).
+- `ui/shop/` (`mod.rs`, `cards.rs`) / `hangar.rs` / `empire_modal/` (`mod.rs`, `outposts.rs`, `economy.rs`, `operations.rs`) / `quests_modal/` (`mod.rs`, `quests_tab.rs`, `guide_tab.rs`) / `victory_modal.rs` / `settings_modal/` (`mod.rs`, `display_hud.rs`, `audio_save.rs`): Tabbed modal UI builders (including `[L]` 2-tab `QUESTS` & `GUIDE` modal, Conquest status & `[REPLAY SIEGE]` controls, and Galaxy Defense Gate Cleared Victory modal).
 - `ui/minimap/`:
   - `mod.rs`: Minimap components/resources (`MinimapBlipPool`, `MinimapPanState`, blip query/system-param types) and `pub`/`pub(super)` re-exports.
   - `spawn.rs`: Minimap container/overlay spawning, resize/layout sync, and Tactical/Pilot click-to-pan input.
   - `blips.rs`: Pooled minimap blip positioning/visibility updates, camera viewport frame, player dot, and autopilot waypoint marker/line.
-- `ui/alerts.rs` / `toast.rs` / `dev_bar.rs`: Alert stack (`HudAlertFeed`), toasts, collapsible dev bar.
+- `ui/alerts.rs` / `toast.rs` / `tooltips.rs` / `hints.rs` / `dev_bar.rs`: Alert stack (`HudAlertFeed`), toasts (including combined quest-ready toasts), pooled `UiTooltip` hover overlay, one-shot `ContextualHintId` card (`show_hints`), collapsible dev bar.
 
 ## 3. Schedule & Ordering Pipeline
 
@@ -137,7 +141,7 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
   9. `SimSet::Cleanup`: `alien_respawn_system -> step_loot_and_tractor_system -> sync_position_to_transform_system`
 - **`Update` (deterministic cross-plugin chain):**
   1. `AppSet::Input`: `toggle_control_mode_system -> bridge_os_input -> tactical_rts_input_system`
-  2. `SimUpdateSet`: `process_economy_and_loadout_system -> process_fleet_commands_system -> process_sector_sweep_commands_system -> process_defense_commands_system -> process_outpost_commands_system -> process_conquest_commands_system -> handle_save_ui_commands_system -> save_load_system` (runs even while paused)
+  2. `SimUpdateSet`: `process_economy_and_loadout_system -> process_fleet_commands_system -> process_sector_sweep_commands_system -> process_defense_commands_system -> process_outpost_commands_system -> process_conquest_commands_system -> process_quest_commands_system -> handle_save_ui_commands_system -> save_load_system` (runs even while paused)
   3. `AppSet::Camera`: camera zoom/pan/follow + display camera sync
   4. `AppSet::VisualSync`: backdrop, mesh/material attach, animations, `NpcNameplate`, gizmos
   5. `AppSet::Vfx`: `CombatVfxPlugin`
@@ -155,7 +159,7 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
   - Guard HUD text updates with `set_text_if_changed` + quantized `Local<HudTelemetryCache>`.
   - Mutate RTS selection only through `FleetSelection` (`HashSet`-backed `is_selected`, `set_selected`, `add_selected`, `toggle_selected`, `clear_selected`, `prune_id`, `retain_live_ids`).
   - Reuse `VectorAssets` and `BackdropAssets` shared material/mesh handles (never `materials.add`/`meshes.add` in `Update`), `MinimapBlipPool` for minimap dots, `ViewportAabb`-culled `Gizmos` and `NpcNameplate`s (`NameplateCache` + `HasNameplate`), and `BlocksWorldInput` + `Hovered` on opaque HUD panels so clicks never leak into world fire/RTS selection.
-- **Persistence (Pre-Launch Policy):** `SAVE_FORMAT_VERSION = 6`. Breaking schema changes bump `SAVE_FORMAT_VERSION` cleanly without legacy migration shims until launch. Extract via `SaveSnapshotInput` -> `extract_save_data` / `extract_save_data_from_world`; validate via `decode_and_validate_save` / `validate_and_normalize_save_data`. Reset/import MUST clear both sim (`save_load_system`) and all app transient state (`clear_transient_client_state` in `save_io.rs`: `UiState`, `FleetSelection`, `HudAlertFeed`, `ControlMode::Pilot`, `MinimapPanState`, `HudAnimationState`, `LiveCameraState`).
+- **Persistence (Pre-Launch Policy):** `SAVE_FORMAT_VERSION = 7`. Breaking schema changes bump `SAVE_FORMAT_VERSION` cleanly without legacy migration shims until launch. Extract via `SaveSnapshotInput` -> `extract_save_data` / `extract_save_data_from_world`; validate via `decode_and_validate_save` / `validate_and_normalize_save_data`. Reset/import MUST clear both sim (`save_load_system`) and all app transient state (`clear_transient_client_state` in `save_io.rs`: `UiState`, `FleetSelection`, `HudAlertFeed`, `ControlMode::Pilot`, `MinimapPanState`, `HudAnimationState`, `LiveCameraState`).
 
 ## 5. Testing & Verification Gate
 

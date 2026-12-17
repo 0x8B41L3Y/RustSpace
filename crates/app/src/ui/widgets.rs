@@ -13,6 +13,7 @@ use super::theme::{
     BACKDROP_BG, CARD_BG, CYAN_BORDER, DIM_BORDER, MODAL_BG, UiButtonStyle, active_glow_shadow,
     modal_shadow,
 };
+use super::tooltips::UiTooltip;
 use super::{ModalRoot, UiAction};
 
 /// Layout configuration for [`spawn_modal_shell`].
@@ -178,46 +179,59 @@ pub(super) fn spawn_styled_button_with(
     style: UiButtonStyle,
     font_size: f32,
     padding: UiRect,
-    text_color: Option<Color>,
+    _text_color: Option<Color>,
     action: UiAction,
 ) {
-    let resolved_color = text_color.unwrap_or_else(|| {
-        if style.disabled {
-            Color::srgb(0.62, 0.66, 0.72)
-        } else {
-            Color::srgb(0.95, 0.96, 1.0)
-        }
-    });
-    parent
-        .spawn((
-            UiButton,
-            Hovered::default(),
-            action,
-            style,
-            UiTransform::IDENTITY,
-            Node {
-                padding,
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::all(Val::Px(4.0)),
-                align_self: AlignSelf::FlexStart,
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
+    spawn_styled_button_with_tooltip(parent, label, style, font_size, padding, action, None);
+}
+
+/// Spawns a styled button with an optional [`UiTooltip`] and `Pickable::IGNORE` on its label.
+pub(super) fn spawn_styled_button_with_tooltip(
+    parent: &mut ChildSpawnerCommands,
+    label: &str,
+    style: UiButtonStyle,
+    font_size: f32,
+    padding: UiRect,
+    action: UiAction,
+    tooltip: Option<UiTooltip>,
+) {
+    let resolved_color = if style.disabled {
+        Color::srgb(0.62, 0.66, 0.72)
+    } else {
+        Color::srgb(0.95, 0.96, 1.0)
+    };
+    let mut cmd = parent.spawn((
+        UiButton,
+        Hovered::default(),
+        action,
+        style,
+        UiTransform::IDENTITY,
+        Node {
+            padding,
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(4.0)),
+            align_self: AlignSelf::FlexStart,
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        BackgroundColor(style.normal_bg),
+        BorderColor::all(style.normal_border),
+    ));
+    if let Some(tt) = tooltip {
+        cmd.insert(tt);
+    }
+    cmd.with_children(|btn| {
+        btn.spawn((
+            Pickable::IGNORE,
+            Text::new(label),
+            TextFont {
+                font_size: FontSize::Px(font_size),
                 ..default()
             },
-            BackgroundColor(style.normal_bg),
-            BorderColor::all(style.normal_border),
-        ))
-        .with_children(|btn| {
-            btn.spawn((
-                Pickable::IGNORE,
-                Text::new(label),
-                TextFont {
-                    font_size: FontSize::Px(font_size),
-                    ..default()
-                },
-                TextColor(resolved_color),
-            ));
-        });
+            TextColor(resolved_color),
+        ));
+    });
 }
 
 /// Compact subtle-styled button helper used in modal headers, quick-actions, and HUD bars.
@@ -231,6 +245,17 @@ pub(super) fn spawn_tab_pill(
     label: &str,
     selected: bool,
     action: UiAction,
+) {
+    spawn_tab_pill_with_tooltip(parent, label, selected, action, None);
+}
+
+/// Spawns a tab pill with an optional hover tooltip (`UiTooltip`) and `Pickable::IGNORE` on its label.
+pub(super) fn spawn_tab_pill_with_tooltip(
+    parent: &mut ChildSpawnerCommands,
+    label: &str,
+    selected: bool,
+    action: UiAction,
+    tooltip: Option<UiTooltip>,
 ) {
     let style = if selected {
         UiButtonStyle::active()
@@ -252,6 +277,9 @@ pub(super) fn spawn_tab_pill(
         BackgroundColor(style.normal_bg),
         BorderColor::all(style.normal_border),
     ));
+    if let Some(tt) = tooltip {
+        cmd.insert(tt);
+    }
     if selected {
         cmd.insert(active_glow_shadow(CYAN_BORDER));
     }
@@ -281,21 +309,36 @@ pub(super) fn spawn_card(
     border_color: Color,
     build: impl FnOnce(&mut ChildSpawnerCommands),
 ) {
-    parent
-        .spawn((
-            Node {
-                width,
-                padding: UiRect::all(Val::Px(padding)),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(row_gap),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::all(Val::Px(6.0)),
-                ..default()
-            },
-            BackgroundColor(CARD_BG),
-            BorderColor::all(border_color),
-        ))
-        .with_children(build);
+    spawn_card_with_tooltip(parent, width, padding, row_gap, border_color, None, build);
+}
+
+/// Spawns a framed `CARD_BG` vertical container card with an optional hover [`UiTooltip`].
+pub(super) fn spawn_card_with_tooltip(
+    parent: &mut ChildSpawnerCommands,
+    width: Val,
+    padding: f32,
+    row_gap: f32,
+    border_color: Color,
+    tooltip: Option<UiTooltip>,
+    build: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    let mut cmd = parent.spawn((
+        Node {
+            width,
+            padding: UiRect::all(Val::Px(padding)),
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(row_gap),
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(6.0)),
+            ..default()
+        },
+        BackgroundColor(CARD_BG),
+        BorderColor::all(border_color),
+    ));
+    if let Some(tt) = tooltip {
+        cmd.insert((Hovered::default(), tt));
+    }
+    cmd.with_children(build);
 }
 
 /// Spawns a plain text label with explicit font size and color.

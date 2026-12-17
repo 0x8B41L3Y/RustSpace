@@ -647,7 +647,7 @@ fn permanent_mastery_active_and_offscreen_parity() {
 
 #[test]
 fn save_mastery_round_trip_rejects_older_version_and_reset_clears_mastery() {
-    assert_eq!(SAVE_FORMAT_VERSION, 6);
+    assert_eq!(SAVE_FORMAT_VERSION, 7);
 
     let mut app = build_headless_sim_app(0x5A1E_0004);
     {

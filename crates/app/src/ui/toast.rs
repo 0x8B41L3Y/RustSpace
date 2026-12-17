@@ -4,9 +4,11 @@ use bevy::picking::Pickable;
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use domain::config::laser_ammo_stats;
+use domain::quests::quest_definition;
 use domain::sector::sector_definition;
 use sim::{
-    LootCollectedMessage, PlayerDestroyedMessage, SectorChangedMessage, TransitSquadArrivedMessage,
+    LootCollectedMessage, PendingQuestToasts, PlayerDestroyedMessage, SectorChangedMessage,
+    TransitSquadArrivedMessage,
 };
 
 use super::theme::{FLASH_AMBER, FLASH_CYAN, FLASH_GREEN, FLASH_RED, PANEL_BG};
@@ -86,6 +88,7 @@ pub(super) fn handle_toast_messages_system(
     mut sector_msgs: MessageReader<SectorChangedMessage>,
     mut loot_msgs: MessageReader<LootCollectedMessage>,
     mut transit_msgs: MessageReader<TransitSquadArrivedMessage>,
+    mut pending_quest_toasts: ResMut<PendingQuestToasts>,
     container_q: Query<Entity, With<ToastContainer>>,
     existing_q: Query<(Entity, &ToastItem)>,
 ) {
@@ -97,6 +100,18 @@ pub(super) fn handle_toast_messages_system(
         .read()
         .map(|m| (m.kind, m.text.clone()))
         .collect();
+
+    if !pending_quest_toasts.queue.is_empty() {
+        let count = pending_quest_toasts.queue.len();
+        let text = if count == 1 {
+            let title = quest_definition(pending_quest_toasts.queue[0]).title;
+            format!("Quest Ready: {title}")
+        } else {
+            format!("{count} Quests Ready to Claim")
+        };
+        pending_quest_toasts.queue.clear();
+        incoming.push((ToastKind::Success, text));
+    }
 
     for _ in destroyed_msgs.read() {
         incoming.push((

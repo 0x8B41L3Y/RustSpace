@@ -16,12 +16,15 @@ use domain::progression::{
 };
 use sim::{AmmoStock, PlayerLoadout, PlayerProgression};
 
+mod cards;
+
 use super::theme::{CARD_BG, CYAN_BORDER, DIM_BORDER, UiButtonStyle};
+use super::tooltips::UiTooltip;
 use super::widgets::{
-    ModalShellConfig, spawn_card, spawn_label, spawn_modal_shell, spawn_small_button,
-    spawn_styled_button_with, spawn_tab_pill,
+    ModalShellConfig, spawn_modal_shell, spawn_small_button, spawn_tab_pill_with_tooltip,
 };
 use super::{FleetRosterEntry, ShopTab, UiAction, fleet_roster_used_cmd, format_item_stat_line};
+use cards::{spawn_section_header, spawn_shop_card, spawn_wide_shop_card};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_shop_modal(
@@ -56,18 +59,60 @@ pub(super) fn spawn_shop_modal(
             })
             .with_children(|tabs| {
                 let list = [
-                    (ShopTab::All, "ALL"),
-                    (ShopTab::Ships, "SHIPS"),
-                    (ShopTab::Fleet, "FLEET"),
-                    (ShopTab::Systems, "SYSTEMS"),
-                    (ShopTab::Lasers, "LASERS"),
-                    (ShopTab::Shields, "SHIELDS"),
-                    (ShopTab::Engines, "ENGINES"),
-                    (ShopTab::Reactors, "REACTORS"),
-                    (ShopTab::Ammo, "AMMO"),
+                    (
+                        ShopTab::All,
+                        "ALL",
+                        "Browse all shop hardware, ships, fleet, and ammo.",
+                    ),
+                    (
+                        ShopTab::Ships,
+                        "SHIPS",
+                        "Unlock and equip stronger Ship Hulls with more slots and perks.",
+                    ),
+                    (
+                        ShopTab::Fleet,
+                        "FLEET",
+                        "Recruit Personal Fleet wingmen up to Command & Supply caps.",
+                    ),
+                    (
+                        ShopTab::Systems,
+                        "SYSTEMS",
+                        "Permanent ship system upgrades and Auto-Rocket CPU.",
+                    ),
+                    (
+                        ShopTab::Lasers,
+                        "LASERS",
+                        "Primary laser cannons and Weapon Emitters.",
+                    ),
+                    (
+                        ShopTab::Shields,
+                        "SHIELDS",
+                        "Shield Generators and Shield Modulators.",
+                    ),
+                    (
+                        ShopTab::Engines,
+                        "ENGINES",
+                        "Speed Generators that boost flagship thrust.",
+                    ),
+                    (
+                        ShopTab::Reactors,
+                        "REACTORS",
+                        "Expand your Reactor MW capacity for heavier gear.",
+                    ),
+                    (
+                        ShopTab::Ammo,
+                        "AMMO",
+                        "Stock up on elemental X1-X5 laser ammo and Homing Rockets.",
+                    ),
                 ];
-                for (tab, label) in list {
-                    spawn_tab_pill(tabs, label, tab == active_tab, UiAction::SelectShopTab(tab));
+                for (tab, label, tip) in list {
+                    spawn_tab_pill_with_tooltip(
+                        tabs,
+                        label,
+                        tab == active_tab,
+                        UiAction::SelectShopTab(tab),
+                        Some(UiTooltip::new(label, tip)),
+                    );
                 }
             });
 
@@ -588,68 +633,4 @@ pub(super) fn spawn_shop_modal(
                     });
         },
     );
-}
-
-fn spawn_section_header(parent: &mut ChildSpawnerCommands, text: &str) {
-    parent
-        .spawn(Node {
-            width: Val::Percent(100.0),
-            padding: UiRect::top(Val::Px(4.0)),
-            ..default()
-        })
-        .with_children(|row| {
-            spawn_label(row, text, 11.5, Color::srgb(0.45, 0.96, 1.0));
-        });
-}
-
-fn spawn_wide_shop_card(
-    parent: &mut ChildSpawnerCommands,
-    title: &str,
-    subtitle: &str,
-    btn_label: &str,
-    style: UiButtonStyle,
-    highlight_border: bool,
-    action: UiAction,
-) {
-    let border = if highlight_border {
-        CYAN_BORDER
-    } else {
-        DIM_BORDER
-    };
-    spawn_card(parent, Val::Px(340.0), 10.0, 6.0, border, |card| {
-        spawn_label(card, title, 12.5, Color::WHITE);
-        spawn_label(card, subtitle, 11.0, Color::srgb(0.68, 0.86, 0.96));
-        spawn_styled_button_with(
-            card,
-            btn_label,
-            style,
-            11.0,
-            UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
-            Some(Color::WHITE),
-            action,
-        );
-    });
-}
-
-fn spawn_shop_card(
-    parent: &mut ChildSpawnerCommands,
-    title: &str,
-    stats: &str,
-    btn_label: &str,
-    btn_style: UiButtonStyle,
-    action: UiAction,
-) {
-    spawn_card(parent, Val::Px(215.0), 8.0, 5.0, DIM_BORDER, |card| {
-        spawn_label(card, title, 12.0, Color::srgb(0.92, 0.97, 1.0));
-        spawn_label(card, stats, 11.0, Color::srgb(0.65, 0.85, 0.95));
-        spawn_styled_button_with(
-            card,
-            btn_label,
-            btn_style,
-            11.0,
-            UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
-            None,
-            action,
-        );
-    });
 }

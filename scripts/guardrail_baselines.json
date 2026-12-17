@@ -6,7 +6,6 @@
     "crates/app/src/vfx.rs": 1279,
     "crates/domain/src/config.rs": 708,
     "crates/domain/src/industry.rs": 1291,
-    "crates/domain/src/save.rs": 747,
     "crates/sim/src/resources.rs": 1119,
     "crates/sim/src/systems/defense/mod.rs": 705
   },
@@ -31,7 +30,7 @@
     "crates/app/src/ui/minimap/spawn.rs": 1,
     "crates/app/src/ui/mod.rs": 2,
     "crates/app/src/ui/modals.rs": 2,
-    "crates/app/src/ui/shop.rs": 1,
+    "crates/app/src/ui/shop/mod.rs": 1,
     "crates/app/src/ui/theme.rs": 1,
     "crates/app/src/ui/toast.rs": 2,
     "crates/app/src/vfx.rs": 3,
