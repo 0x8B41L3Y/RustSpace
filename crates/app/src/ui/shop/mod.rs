@@ -8,7 +8,11 @@ use domain::config::{
 };
 use domain::economy::format_credits_short;
 use domain::fleet::{ALL_FLEET_UNIT_KINDS, dismiss_credit_refund, fleet_unit_stats};
-use domain::models::ItemType;
+use domain::guide::{
+    tooltip_for_ammo, tooltip_for_fleet_unit, tooltip_for_shield_modulator,
+    tooltip_for_weapon_emitter,
+};
+use domain::models::{AmmoPack, AmmoPackKind, ItemType, LaserAmmoType};
 use domain::progression::{
     AUTO_ROCKET_CPU_DESCRIPTION, AUTO_ROCKET_CPU_NAME, MAX_SHIP_UPGRADE_TIER, ShipUpgradeKind,
     auto_rocket_cpu_cost, ship_hull_catalog, ship_upgrade_cost, ship_upgrade_effect_text,
@@ -24,7 +28,22 @@ use super::widgets::{
     ModalShellConfig, spawn_modal_shell, spawn_small_button, spawn_tab_pill_with_tooltip,
 };
 use super::{FleetRosterEntry, ShopTab, UiAction, fleet_roster_used_cmd, format_item_stat_line};
-use cards::{spawn_section_header, spawn_shop_card, spawn_wide_shop_card};
+use cards::{ShopCardAction, spawn_section_header, spawn_shop_card, spawn_wide_shop_card};
+
+fn ammo_pack_tooltip(pack: AmmoPack) -> UiTooltip {
+    let body = match pack.kind {
+        AmmoPackKind::Plasma => tooltip_for_ammo(LaserAmmoType::Plasma),
+        AmmoPackKind::Cryo => tooltip_for_ammo(LaserAmmoType::Cryo),
+        AmmoPackKind::Acid => tooltip_for_ammo(LaserAmmoType::Acid),
+        AmmoPackKind::Arc => tooltip_for_ammo(LaserAmmoType::Arc),
+        AmmoPackKind::Sab => tooltip_for_ammo(LaserAmmoType::Sab),
+        AmmoPackKind::Rockets => format!(
+            "Homing Rockets: +{} secondary rockets per pack.",
+            pack.amount
+        ),
+    };
+    UiTooltip::new(pack.name, body)
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_shop_modal(
@@ -169,10 +188,13 @@ pub(super) fn spawn_shop_modal(
                                     grid,
                                     &format!("{}  •  {}", hull.name, hull.class_label),
                                     &subtitle,
-                                    &btn_label,
-                                    style,
-                                    is_active,
-                                    action,
+                                    ShopCardAction {
+                                        label: &btn_label,
+                                        style,
+                                        highlight_border: is_active,
+                                        action,
+                                    },
+                                    None,
                                 );
                             }
                         }
@@ -254,10 +276,16 @@ pub(super) fn spawn_shop_modal(
                                     grid,
                                     &format!("{}  •  {} CMD", stats.display_name, stats.command_cost),
                                     &role_line,
-                                    &btn_label,
-                                    btn_style,
-                                    false,
-                                    UiAction::RecruitFleetUnit(kind),
+                                    ShopCardAction {
+                                        label: &btn_label,
+                                        style: btn_style,
+                                        highlight_border: false,
+                                        action: UiAction::RecruitFleetUnit(kind),
+                                    },
+                                    Some(UiTooltip::new(
+                                        stats.display_name,
+                                        tooltip_for_fleet_unit(kind),
+                                    )),
                                 );
                             }
 
@@ -364,10 +392,13 @@ pub(super) fn spawn_shop_modal(
                                     grid,
                                     &format!("{name}   [TIER {cur_tier} / {MAX_SHIP_UPGRADE_TIER}]"),
                                     &subtitle,
-                                    &btn_label,
-                                    style,
-                                    cur_tier >= MAX_SHIP_UPGRADE_TIER,
-                                    UiAction::BuySystemUpgrade(kind),
+                                    ShopCardAction {
+                                        label: &btn_label,
+                                        style,
+                                        highlight_border: cur_tier >= MAX_SHIP_UPGRADE_TIER,
+                                        action: UiAction::BuySystemUpgrade(kind),
+                                    },
+                                    None,
                                 );
                             }
 
@@ -401,10 +432,13 @@ pub(super) fn spawn_shop_modal(
                                 grid,
                                 &cpu_title,
                                 AUTO_ROCKET_CPU_DESCRIPTION,
-                                &cpu_btn,
-                                cpu_style,
-                                cpu_installed,
-                                UiAction::BuyAutoRocketCpu,
+                                ShopCardAction {
+                                    label: &cpu_btn,
+                                    style: cpu_style,
+                                    highlight_border: cpu_installed,
+                                    action: UiAction::BuyAutoRocketCpu,
+                                },
+                                None,
                             );
                         }
                         ShopTab::Reactors => {
@@ -431,6 +465,7 @@ pub(super) fn spawn_shop_modal(
                                     &btn_label,
                                     style,
                                     UiAction::BuyReactor(core.id),
+                                    None,
                                 );
                             }
                         }
@@ -459,6 +494,7 @@ pub(super) fn spawn_shop_modal(
                                     &btn_label,
                                     style,
                                     UiAction::BuyAmmo(pack.kind),
+                                    Some(ammo_pack_tooltip(pack)),
                                 );
                             }
                         }
@@ -504,6 +540,10 @@ pub(super) fn spawn_shop_modal(
                                         &btn_label,
                                         style,
                                         action,
+                                        Some(UiTooltip::new(
+                                            def.name,
+                                            tooltip_for_weapon_emitter(def.id),
+                                        )),
                                     );
                                 }
                                 spawn_section_header(
@@ -561,6 +601,10 @@ pub(super) fn spawn_shop_modal(
                                         &btn_label,
                                         style,
                                         action,
+                                        Some(UiTooltip::new(
+                                            def.name,
+                                            tooltip_for_shield_modulator(def.id),
+                                        )),
                                     );
                                 }
                                 spawn_section_header(
@@ -626,7 +670,13 @@ pub(super) fn spawn_shop_modal(
                                 };
 
                                 spawn_shop_card(
-                                    grid, &item.name, &stat_line, &btn_label, style, action,
+                                    grid,
+                                    &item.name,
+                                    &stat_line,
+                                    &btn_label,
+                                    style,
+                                    action,
+                                    None,
                                 );
                             }
                         }

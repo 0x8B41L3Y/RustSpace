@@ -10,7 +10,7 @@ use sim::QuestState;
 
 use super::super::theme::{AMBER_BORDER, PANEL_BG, UiButtonStyle, panel_shadow};
 use super::super::tooltips::UiTooltip;
-use super::super::widgets::{spawn_label, spawn_small_button};
+use super::super::widgets::spawn_small_button;
 use super::super::{BlocksWorldInput, UiAction, UiState};
 use super::{
     PinnedQuestBody, PinnedQuestCard, PinnedQuestCollapseText, PinnedQuestStatusText,
@@ -79,23 +79,37 @@ pub(super) fn spawn_pinned_quest_card(col: &mut ChildSpawnerCommands) {
         panel_shadow(),
     ))
     .with_children(|card| {
-        card.spawn(Node {
-            width: Val::Percent(100.0),
-            flex_direction: FlexDirection::Row,
-            justify_content: JustifyContent::SpaceBetween,
-            align_items: AlignItems::Center,
-            column_gap: Val::Px(6.0),
-            ..default()
-        })
-        .with_children(|hdr| {
-            spawn_label(hdr, "TRACKED QUEST", 11.0, Color::srgb(1.0, 0.80, 0.25));
-
-            hdr.spawn(Node {
+        card.spawn((
+            Pickable::IGNORE,
+            Node {
+                width: Val::Percent(100.0),
                 flex_direction: FlexDirection::Row,
+                justify_content: JustifyContent::SpaceBetween,
                 align_items: AlignItems::Center,
-                column_gap: Val::Px(4.0),
+                column_gap: Val::Px(6.0),
                 ..default()
-            })
+            },
+        ))
+        .with_children(|hdr| {
+            hdr.spawn((
+                Pickable::IGNORE,
+                Text::new("TRACKED QUEST"),
+                TextFont {
+                    font_size: FontSize::Px(11.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(1.0, 0.80, 0.25)),
+            ));
+
+            hdr.spawn((
+                Pickable::IGNORE,
+                Node {
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(4.0),
+                    ..default()
+                },
+            ))
             .with_children(|btns| {
                 spawn_small_button(btns, "OPEN [L]", UiAction::OpenQuests);
 
@@ -133,6 +147,7 @@ pub(super) fn spawn_pinned_quest_card(col: &mut ChildSpawnerCommands) {
 
         card.spawn((
             PinnedQuestBody,
+            Pickable::IGNORE,
             Node {
                 width: Val::Percent(100.0),
                 flex_direction: FlexDirection::Row,
@@ -145,6 +160,7 @@ pub(super) fn spawn_pinned_quest_card(col: &mut ChildSpawnerCommands) {
         .with_children(|body| {
             body.spawn((
                 PinnedQuestTitleText,
+                Pickable::IGNORE,
                 Text::new(""),
                 TextFont {
                     font_size: FontSize::Px(12.0),
@@ -154,6 +170,7 @@ pub(super) fn spawn_pinned_quest_card(col: &mut ChildSpawnerCommands) {
             ));
             body.spawn((
                 PinnedQuestStatusText,
+                Pickable::IGNORE,
                 Text::new(""),
                 TextFont {
                     font_size: FontSize::Px(11.5),

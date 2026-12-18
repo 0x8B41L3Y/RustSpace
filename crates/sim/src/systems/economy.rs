@@ -21,10 +21,7 @@ use domain::fleet::{
     FleetAssignment, FleetUnitKind, MAX_SECTOR_FLEET_UNITS, calculate_escort_slot_position,
     calculate_garrison_patrol_position, fleet_unit_stats, hull_command_capacity,
 };
-use domain::models::{
-    AlienType, AmmoPackKind, InventoryItem, ItemType, LaserAmmoType, Position, ShieldModulatorId,
-    WeaponEmitterId,
-};
+use domain::models::{AlienType, AmmoPackKind, InventoryItem, ItemType, LaserAmmoType, Position};
 use domain::movement::clamp_to_world_bounds;
 use domain::progression::{
     MAX_SHIP_UPGRADE_TIER, auto_rocket_cpu_cost, ship_hull_def, ship_upgrade_cost,
@@ -430,10 +427,6 @@ pub fn process_economy_and_loadout_system(
             &loadout.unlocked_weapon_emitters,
         );
     }
-    if loadout.active_weapon_emitter != WeaponEmitterId::default() {
-        quest.mark_sub_step(QuestId::CombatModes, 0);
-    }
-
     // 4c. Purchase / Select Shield Modulators (switching locked while in combat)
     for msg in tech_msgs.purchase_modulator.read() {
         if loadout.owns_shield_modulator(msg.modulator) {
@@ -460,10 +453,6 @@ pub fn process_economy_and_loadout_system(
         loadout.active_shield_modulator = msg.modulator;
         modulator_changed = true;
     }
-    if loadout.active_shield_modulator != ShieldModulatorId::default() {
-        quest.mark_sub_step(QuestId::CombatModes, 1);
-    }
-
     // 4d. Purchase & Toggle Auto-Rocket CPU tech module
     for _ in tech_msgs.purchase_auto_rocket.read() {
         if loadout.auto_rocket_cpu_unlocked {
@@ -608,7 +597,6 @@ pub fn process_economy_and_loadout_system(
         msgs.hull_changed
             .write(ShipHullChangedMessage { hull: msg.hull });
         hardware_changed = true;
-        quest.mark_sub_step(QuestId::OutfittingAndGrid, 0);
     }
 
     // 9. Purchase Permanent Ship System Upgrades (Tier 0 -> Max Tier 4)

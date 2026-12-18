@@ -67,16 +67,18 @@ pub fn quest_tip(id: QuestId) -> String {
         ),
         QuestId::ElementalAmmo => {
             let cryo = laser_ammo_stats(LaserAmmoType::Cryo);
+            let acid = laser_ammo_stats(LaserAmmoType::Acid);
             let arc = laser_ammo_stats(LaserAmmoType::Arc);
             format!(
-                "Hotkeys 1-5 swap ammo on the fly: Cryo ({:.0}% slow) and Acid ({} DPS) control tough packs, while {} deals {}x damage and chains {}x.",
+                "Hotkeys 1-5 swap ammo on the fly: Cryo {} ({:.0}% slow) and Acid {} ({} DPS) control tough packs, while {} deals {}x damage and chains {}x.",
+                cryo.code,
                 CHILL_SLOW_FACTOR * 100.0,
+                acid.code,
                 CORRODE_DPS as u32,
                 arc.code,
                 arc.damage_multiplier as u32,
                 CHAIN_LIGHTNING_MAX_JUMPS
             )
-            .replace("Cryo (", &format!("{} (", cryo.code))
         }
         QuestId::EmpShockwave => format!(
             "EMP Shockwave strips {}% of enemy shields within {}px on a {:.0}s cooldown. Trigger it before firing rockets or heavy ammo to crack shielded elites fast.",
@@ -113,7 +115,7 @@ pub fn quest_tip(id: QuestId) -> String {
         QuestId::IntoAmberBelt => {
             let amber = sector_definition(SectorId::AmberBelt);
             format!(
-                "{} hosts rich asteroids and an Alien Stronghold. Liberating it boosts mining yields by +{}% across your empire.",
+                "{} hosts rich asteroids and a fortified Alien Stronghold. Warp in to scout the sector; liberation requires destroying the Stronghold Core and Boss and grants +{}% Mining Hub Ore output in that sector.",
                 amber.name,
                 (STRONGHOLD_MINING_BONUS * 100.0).round() as u32
             )
@@ -128,7 +130,7 @@ pub fn quest_tip(id: QuestId) -> String {
         QuestId::IndustrialLoop => {
             let smelter = factory_stats(FactoryKind::ScrapSmelter);
             format!(
-                "Factories refine {} Ore per cycle into credits, scrap, ammo, or ships—even off-screen up to {:.0}m catch-up.",
+                "Factories refine {} Ore per cycle into credits, scrap, ammo, or ships—even off-screen up to {:.0} minutes of catch-up.",
                 smelter.ore_per_cycle,
                 OFFSCREEN_CATCHUP_MAX_SECS / 60.0
             )
@@ -145,10 +147,10 @@ pub fn quest_tip(id: QuestId) -> String {
             )
         }
         QuestId::SectorLiberation => format!(
-            "Destroying a Stronghold Core and its Boss permanently grants +{}% mining yield, +{}% weapon DMG, +{} Supply Cap, and stops raids there.",
+            "Destroying a Stronghold Core and its Boss permanently liberates that sector: +{}% Mining Hub Ore output in that sector, +{} Supply Cap, and raids stop there. Liberating Crimson Rift also grants +{}% Flagship primary weapon DMG (Conqueror's Overclock).",
             (STRONGHOLD_MINING_BONUS * 100.0).round() as u32,
-            (CONQUEROR_WEAPON_DAMAGE_BONUS * 100.0).round() as u32,
-            SUPPLY_CAP_PER_STRONGHOLD
+            SUPPLY_CAP_PER_STRONGHOLD,
+            (CONQUEROR_WEAPON_DAMAGE_BONUS * 100.0).round() as u32
         ),
     }
 }
@@ -175,13 +177,13 @@ pub fn guide_sections() -> Vec<GuideSection> {
             title: "1. Combat, Controls & Elemental Ammo (1-5)".to_string(),
             lines: vec![
                 format!(
-                    "WASD/Arrows move; Mouse aims & fires; Space/E launches Homing Rockets ({} dmg, {:.1}s CD, max {}).",
+                    "WASD/Arrows move; Mouse aims & fires; Space / RMB / F launches Homing Rockets ({} dmg, {:.1}s CD, max {}).",
                     ROCKET_DAMAGE as u32,
                     ROCKET_COOLDOWN_MS / 1_000.0,
                     ROCKET_MAX_CAPACITY
                 ),
                 format!(
-                    "Shift/Q triggers Micro-Warp Dash ({}px, {:.0}s CD); F triggers EMP Shockwave ({}px radius, strips {}% shields, {:.0}s CD).",
+                    "Shift triggers Micro-Warp Dash ({}px, {:.0}s CD); E triggers EMP Shockwave ({}px radius, strips {}% shields, {:.0}s CD); Q cycles Weapon Emitter (Pilot) or assigns Sector Sweep (Tactical).",
                     MICRO_WARP_DASH_DISTANCE as u32,
                     MICRO_WARP_DASH_COOLDOWN_MS / 1_000.0,
                     EMP_RADIUS as u32,
@@ -243,7 +245,7 @@ pub fn guide_sections() -> Vec<GuideSection> {
                     "Press Tab to toggle Tactical RTS View: box-select ships, bind Ctrl+1-4 groups, and issue Move/Attack/Garrison orders (max {} units/sector).",
                     MAX_SECTOR_FLEET_UNITS
                 ),
-                "Fleet Stances (Aggressive, Defensive, Hold) control engagement behavior when escorting or defending outposts.".to_string(),
+                "Fleet Stances — Escort [Z], Engage [X], Hold [V] — control engagement behavior when escorting or defending outposts.".to_string(),
                 "Dispatch Sector Sweep task forces from the Empire modal to patrol contested sectors and auto-reinforce from Reserve.".to_string(),
             ],
         },
@@ -258,11 +260,15 @@ pub fn guide_sections() -> Vec<GuideSection> {
                     MAX_MINING_HUB_TIER
                 ),
                 format!(
-                    "Build Factories & Defense Turrets within {}px of a Hub; {} refines {} Ore every {:.0}s.",
-                    MINING_HUB_TURRET_PERIMETER_RADIUS as u32,
+                    "Build Factories within {}px of a Hub; {} refines {} Ore every {:.0}s.",
+                    MINING_HUB_TETHER_RADIUS as u32,
                     smelter.display_name,
                     smelter.ore_per_cycle,
                     smelter.cycle_secs
+                ),
+                format!(
+                    "Build Defense Turrets within {}px of a Hub.",
+                    MINING_HUB_TURRET_PERIMETER_RADIUS as u32
                 ),
                 format!(
                     "Global Supply Cap = {} base + {} per Mining Hub + {} per liberated Stronghold.",
@@ -292,11 +298,11 @@ pub fn guide_sections() -> Vec<GuideSection> {
                     STRONGHOLD_EXCLUSION_RADIUS as u32
                 ),
                 format!(
-                    "Liberating a Stronghold grants +{}% mining yield, +{}% weapon DMG, +{} Supply Cap, and Replay Siege at {}% payout.",
+                    "Liberating a Stronghold permanently grants +{}% Mining Hub Ore output in that sector, +{} Supply Cap, stops raids there, and unlocks Replay Siege at {}% payout. Liberating Crimson Rift also grants +{}% Flagship primary weapon DMG (Conqueror's Overclock).",
                     (STRONGHOLD_MINING_BONUS * 100.0).round() as u32,
-                    (CONQUEROR_WEAPON_DAMAGE_BONUS * 100.0).round() as u32,
                     SUPPLY_CAP_PER_STRONGHOLD,
-                    (STRONGHOLD_REPLAY_PAYOUT_RATIO * 100.0).round() as u32
+                    (STRONGHOLD_REPLAY_PAYOUT_RATIO * 100.0).round() as u32,
+                    (CONQUEROR_WEAPON_DAMAGE_BONUS * 100.0).round() as u32
                 ),
             ],
         },

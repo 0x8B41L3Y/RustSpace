@@ -4,10 +4,11 @@ use domain::combat::is_destroyed;
 use domain::defense::turret_stats;
 use domain::fleet::{dismiss_credit_refund, fleet_unit_stats};
 use domain::industry::structure_stats;
+use domain::quests::UiMilestoneKind;
 use sim::{
     ContinueDefenseEndlessMessage, DismissFleetUnitMessage, ExtractDefenseGateMessage,
-    FleetOrderCommand, FleetStance, IssueFleetOrderMessage, RecruitFleetUnitMessage,
-    SetFleetStanceMessage, StartDefenseWaveEarlyMessage,
+    FleetOrderCommand, FleetStance, IssueStanceOrderMessage, RecruitFleetUnitMessage,
+    SetFleetStanceMessage, StartDefenseWaveEarlyMessage, UiMilestoneMessage,
 };
 
 use super::super::theme::{FLASH_AMBER, FLASH_CYAN, FLASH_GREEN, FLASH_RED};
@@ -110,33 +111,31 @@ pub(super) fn handle_fleet_and_defense(
                 );
                 (FLASH_AMBER, Some(UiSoundEvent::Click))
             } else {
-                return None;
+                (FLASH_RED, Some(UiSoundEvent::Error))
             }
         }
         UiAction::SetFleetStance(stance) => {
             msgs.set_fleet_stance
                 .write(SetFleetStanceMessage { stance: *stance });
-            let (label, flash) = match stance {
-                FleetStance::Engage => ("ENGAGE", FLASH_AMBER),
-                FleetStance::Hold => ("HOLD", FLASH_CYAN),
-                FleetStance::Escort => ("ESCORT", FLASH_GREEN),
+            let order_kind = match stance {
+                FleetStance::Escort => FleetOrderCommand::EscortFlagship,
+                FleetStance::Engage => {
+                    let target = queries
+                        .player
+                        .single()
+                        .ok()
+                        .map_or(res.player_input.aim_world_pos, |(p, _)| p.0);
+                    FleetOrderCommand::AttackMove(target)
+                }
+                FleetStance::Hold => FleetOrderCommand::HoldPosition,
             };
-            let selected_ids: Vec<u64> = res.fleet_selection.selected_unit_ids.to_vec();
-            if !selected_ids.is_empty() {
-                let order_kind = match stance {
-                    FleetStance::Hold => FleetOrderCommand::HoldPosition,
-                    FleetStance::Escort | FleetStance::Engage => FleetOrderCommand::EscortFlagship,
-                };
-                msgs.issue_fleet_order.write(IssueFleetOrderMessage {
-                    unit_ids: selected_ids,
-                    order_kind,
-                });
-            }
-            toast(
-                &mut msgs.toasts,
-                ToastKind::Info,
-                format!("Fleet Stance: {label}"),
-            );
+            msgs.issue_stance_order
+                .write(IssueStanceOrderMessage { order_kind });
+            let flash = match stance {
+                FleetStance::Escort => FLASH_CYAN,
+                FleetStance::Engage => FLASH_AMBER,
+                FleetStance::Hold => FLASH_GREEN,
+            };
             (flash, Some(UiSoundEvent::Click))
         }
         UiAction::ArmTurretPlacement(kind) => {
@@ -227,5 +226,7 @@ fn ensure_tactical_mode(
             &mut msgs.ui_sound,
             &mut msgs.toasts,
         );
+        msgs.ui_milestone
+            .write(UiMilestoneMessage(UiMilestoneKind::TacticalViewOpened));
     }
 }

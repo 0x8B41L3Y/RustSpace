@@ -22,7 +22,7 @@ use super::super::theme::{
     CARD_BG, CYAN_BORDER, DIM_BORDER, PANEL_BG, UiButtonStyle, UiTileBaseColors, panel_shadow,
 };
 use super::super::tooltips::UiTooltip;
-use super::super::widgets::{spawn_label, spawn_styled_button_with_tooltip};
+use super::super::widgets::{ButtonLayout, spawn_label, spawn_styled_button_with_tooltip};
 use super::super::{BlocksWorldInput, UiAction, dev_bar, hex_to_ui_color, minimap};
 use super::bars::spawn_fleet_stance_strip;
 use super::quests_hud::{spawn_pinned_quest_card, spawn_quests_nav_button};
@@ -258,8 +258,8 @@ fn spawn_telemetry_panel(commands: &mut Commands, settings: &DisplaySettings) {
                         wrap,
                         "[? CONTROLS]",
                         UiButtonStyle::primary(),
-                        12.0,
-                        UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                        ButtonLayout::new(12.0, UiRect::axes(Val::Px(10.0), Val::Px(4.0))),
+                        Some(Color::srgb(0.4, 0.95, 1.0)),
                         UiAction::ToggleControls,
                         Some(UiTooltip::new(
                             "Controls Reference",

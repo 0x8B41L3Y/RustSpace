@@ -20,7 +20,7 @@ use domain::sector::{SectorId, sector_definition};
 
 use crate::components::{FleetUnit, Health, MiningBot, MiningHub, OutpostFactory, Position2D};
 use crate::messages::{
-    EmpireAlertMessage, FactoryCycleCompletedMessage, OreDepositedMessage,
+    EmpireAlertMessage, FactoryCycleCompletedMessage, OffscreenOreDepositedMessage,
     OutpostStructureDestroyedMessage,
 };
 use crate::resources::{
@@ -64,7 +64,7 @@ pub struct BackgroundProdResources<'w> {
 
 #[derive(SystemParam)]
 pub struct BackgroundProdMessages<'w> {
-    ore_msgs: MessageWriter<'w, OreDepositedMessage>,
+    offscreen_ore_msgs: MessageWriter<'w, OffscreenOreDepositedMessage>,
     factory_msgs: MessageWriter<'w, FactoryCycleCompletedMessage>,
 }
 
@@ -226,10 +226,9 @@ pub fn background_sector_production_system(
                     st.ore_remainder = next_remainder;
                     if ore > 0 {
                         res.progression.ore = res.progression.ore.saturating_add(ore);
-                        msgs.ore_msgs.write(OreDepositedMessage {
-                            hub_pos: to_bevy_vec2(st.position),
+                        msgs.offscreen_ore_msgs.write(OffscreenOreDepositedMessage {
+                            sector: sector_id,
                             amount: ore,
-                            from_offscreen: true,
                         });
                     }
                 }

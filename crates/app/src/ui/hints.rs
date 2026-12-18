@@ -33,6 +33,7 @@ pub(super) struct HintBodyText;
 pub(super) struct HintCardCache {
     active: Option<Option<ContextualHintId>>,
     last_seen_suppress: Option<ContextualHintId>,
+    candidates: Vec<ContextualHintId>,
 }
 
 pub(super) fn spawn_hint_card_overlay(mut commands: Commands) {
@@ -43,8 +44,8 @@ pub(super) fn spawn_hint_card_overlay(mut commands: Commands) {
             Hovered::default(),
             Node {
                 position_type: PositionType::Absolute,
-                right: Val::Px(20.0),
-                bottom: Val::Px(84.0),
+                left: Val::Px(12.0),
+                bottom: Val::Px(160.0),
                 width: Val::Px(330.0),
                 padding: UiRect::all(Val::Px(12.0)),
                 flex_direction: FlexDirection::Column,
@@ -57,17 +58,20 @@ pub(super) fn spawn_hint_card_overlay(mut commands: Commands) {
             BackgroundColor(PANEL_BG),
             BorderColor::all(AMBER_BORDER),
             panel_shadow(),
-            GlobalZIndex(35),
+            GlobalZIndex(55),
         ))
         .with_children(|card| {
-            card.spawn(Node {
-                width: Val::Percent(100.0),
-                flex_direction: FlexDirection::Row,
-                justify_content: JustifyContent::SpaceBetween,
-                align_items: AlignItems::Center,
-                column_gap: Val::Px(8.0),
-                ..default()
-            })
+            card.spawn((
+                Pickable::IGNORE,
+                Node {
+                    width: Val::Percent(100.0),
+                    flex_direction: FlexDirection::Row,
+                    justify_content: JustifyContent::SpaceBetween,
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(8.0),
+                    ..default()
+                },
+            ))
             .with_children(|hdr| {
                 hdr.spawn((
                     HintTitleText,
@@ -124,9 +128,10 @@ pub(super) fn update_contextual_hints_system(
         let _ = events.milestone_msgs.read().count();
         let _ = events.sector_msgs.read().count();
         ui_state.active_hint = None;
+        ui_state.pending_hints.clear();
         cache.last_seen_suppress = None;
     } else {
-        let mut candidate: Option<ContextualHintId> = None;
+        cache.candidates.clear();
         for msg in events.milestone_msgs.read() {
             let mapped = match msg.0 {
                 UiMilestoneKind::ShopOpened => Some(ContextualHintId::Shop),
@@ -136,28 +141,48 @@ pub(super) fn update_contextual_hints_system(
                 UiMilestoneKind::DefenseGateEntered => Some(ContextualHintId::DefenseGate),
                 UiMilestoneKind::EmpireDashboardOpened => Some(ContextualHintId::EmpireCommand),
             };
-            if mapped.is_some() {
-                candidate = mapped;
+            if let Some(hint_id) = mapped {
+                cache.candidates.push(hint_id);
             }
         }
         for msg in events.sector_msgs.read() {
             if msg.to == SectorId::DefenseGate {
-                candidate = Some(ContextualHintId::DefenseGate);
+                cache.candidates.push(ContextualHintId::DefenseGate);
             }
         }
 
-        if let Some(hint_id) = candidate
-            && ui_state.active_hint.is_none()
-            && !quest_state.data.has_seen_hint(hint_id)
-            && cache.last_seen_suppress != Some(hint_id)
-        {
-            ui_state.active_hint = Some(hint_id);
+        if quest_state.data.seen_hints.is_empty() {
+            cache.last_seen_suppress = None;
         }
 
         if let Some(active_id) = ui_state.active_hint
             && quest_state.data.has_seen_hint(active_id)
         {
             ui_state.active_hint = None;
+        }
+
+        for idx in 0..cache.candidates.len() {
+            let hint_id = cache.candidates[idx];
+            if quest_state.data.has_seen_hint(hint_id)
+                || cache.last_seen_suppress == Some(hint_id)
+                || ui_state.active_hint == Some(hint_id)
+                || ui_state.pending_hints.contains(&hint_id)
+            {
+                continue;
+            }
+            if ui_state.active_hint.is_none() {
+                ui_state.active_hint = Some(hint_id);
+            } else {
+                ui_state.pending_hints.push(hint_id);
+            }
+        }
+
+        while ui_state.active_hint.is_none() && !ui_state.pending_hints.is_empty() {
+            let next = ui_state.pending_hints.remove(0);
+            if quest_state.data.has_seen_hint(next) || cache.last_seen_suppress == Some(next) {
+                continue;
+            }
+            ui_state.active_hint = Some(next);
         }
     }
 
@@ -177,6 +202,9 @@ pub(super) fn update_contextual_hints_system(
         cache.last_seen_suppress = Some(prev);
     }
     cache.active = Some(current_active);
+    if quest_state.data.seen_hints.is_empty() {
+        cache.last_seen_suppress = None;
+    }
 
     let Ok(mut root_node) = root_q.single_mut() else {
         return;

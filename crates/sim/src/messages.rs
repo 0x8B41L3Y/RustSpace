@@ -299,6 +299,12 @@ pub struct IssueFleetOrderMessage {
     pub order_kind: FleetOrderCommand,
 }
 
+/// Request to issue a non-RTS order (e.g. stance order) to the full Flagship Wing.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct IssueStanceOrderMessage {
+    pub order_kind: FleetOrderCommand,
+}
+
 /// Emitted whenever a tactical fleet order is successfully applied to one or more units.
 #[derive(Message, Debug, Clone, Copy, PartialEq)]
 pub struct FleetOrderIssuedMessage {
@@ -445,6 +451,13 @@ pub struct OreDepositedMessage {
     pub hub_pos: Vec2,
     pub amount: u32,
     pub from_offscreen: bool,
+}
+
+/// Emitted when off-screen catch-up production deposits Ore into player reserves.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OffscreenOreDepositedMessage {
+    pub sector: SectorId,
+    pub amount: u32,
 }
 
 /// Request to switch the active production recipe on an [`crate::OutpostFactory`].

@@ -11,8 +11,9 @@ use domain::sector::SectorId;
 use crate::components::{FleetUnit, MiningHub, OutpostFactory};
 use crate::messages::{
     ClaimAllQuestsMessage, ClaimQuestMessage, DefenseGateVictoryMessage, DefenseWaveClearedMessage,
-    MarkHintSeenMessage, OreDepositedMessage, OutpostStructurePlacedMessage, PinQuestMessage,
-    ResetHintsMessage, SectorChangedMessage, SectorLiberatedMessage, UiMilestoneMessage,
+    MarkHintSeenMessage, OffscreenOreDepositedMessage, OreDepositedMessage,
+    OutpostStructurePlacedMessage, PinQuestMessage, ResetHintsMessage, SectorChangedMessage,
+    SectorLiberatedMessage, UiMilestoneMessage,
 };
 use crate::resources::{
     ActiveSector, AmmoStock, ConquestState, DefenseWaveState, EmpireReserveState,
@@ -127,6 +128,7 @@ pub struct QuestWorldEventMessages<'w, 's> {
     pub sector_changed: MessageReader<'w, 's, SectorChangedMessage>,
     pub structure_placed: MessageReader<'w, 's, OutpostStructurePlacedMessage>,
     pub ore_deposited: MessageReader<'w, 's, OreDepositedMessage>,
+    pub offscreen_ore: MessageReader<'w, 's, OffscreenOreDepositedMessage>,
     pub wave_cleared: MessageReader<'w, 's, DefenseWaveClearedMessage>,
     pub gate_victory: MessageReader<'w, 's, DefenseGateVictoryMessage>,
     pub sector_liberated: MessageReader<'w, 's, SectorLiberatedMessage>,
@@ -406,6 +408,12 @@ pub fn process_quest_commands_system(
 
     for _ in world_events.ore_deposited.read() {
         mark_sub_step_and_notify(&mut quest_state, &mut toasts, QuestId::FirstMiningHub, 1);
+    }
+
+    for msg in world_events.offscreen_ore.read() {
+        if msg.amount > 0 {
+            mark_sub_step_and_notify(&mut quest_state, &mut toasts, QuestId::FirstMiningHub, 1);
+        }
     }
 
     for msg in world_events.wave_cleared.read() {

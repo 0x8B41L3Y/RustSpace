@@ -1,18 +1,23 @@
 mod common;
 
 use bevy::prelude::*;
+use domain::defense::{TurretKind, WARP_CORE_POSITION};
 use domain::fleet::FleetUnitKind;
+use domain::industry::{StructureKind, sector_asteroid_nodes};
 use domain::models::{Faction, LaserAmmoType, ShieldModulatorId, WeaponEmitterId};
 use domain::quests::{ContextualHintId, QuestId, UiMilestoneKind, quest_definition};
 use domain::save::{decode_and_validate_save, encode_save};
 use domain::sector::SectorId;
 use sim::{
-    AbilityCooldowns, Alien, ClaimAllQuestsMessage, ClaimQuestMessage, Combatant, FireCooldown,
-    FleetOrderCommand, FleetStance, Health, IssueFleetOrderMessage, LoadSaveDataMessage,
-    MarkHintSeenMessage, PendingQuestToasts, PinQuestMessage, Player, PlayerInput, PlayerLoadout,
-    PlayerProgression, Position2D, PurchaseWeaponEmitterMessage, QuestState,
-    RecruitFleetUnitMessage, ResetHintsMessage, ResetProgressMessage, SectorLiberatedMessage,
-    SetFleetStanceMessage, Shield, UiMilestoneMessage, extract_save_data_from_world,
+    AbilityCooldowns, Alien, ClaimAllQuestsMessage, ClaimQuestMessage, Combatant, DefenseTurret,
+    FireCooldown, FleetOrder, FleetOrderCommand, FleetStance, FleetUnit, Health,
+    IssueFleetOrderMessage, IssueStanceOrderMessage, LoadSaveDataMessage, MarkHintSeenMessage,
+    OffscreenOreDepositedMessage, PendingQuestToasts, PinQuestMessage,
+    PlaceOutpostStructureMessage, PlaceTurretMessage, Player, PlayerInput, PlayerLoadout,
+    PlayerProgression, Position2D, PurchaseShieldModulatorMessage, PurchaseWeaponEmitterMessage,
+    QuestState, RecruitFleetUnitMessage, ResetHintsMessage, ResetProgressMessage,
+    SectorLiberatedMessage, SetFleetStanceMessage, Shield, UiMilestoneMessage,
+    extract_save_data_from_world,
 };
 
 use common::{build_headless_sim_app, step_ticks, warp_to_sector};
@@ -59,7 +64,7 @@ fn player_pos_and_reset_cooldowns(app: &mut App) -> Vec2 {
 #[test]
 fn elemental_ammo_requires_direct_player_non_plasma_hit() {
     let mut app = build_headless_sim_app(0x5157_0001);
-    let p_pos = player_pos_and_reset_cooldowns(&mut app);
+    player_pos_and_reset_cooldowns(&mut app);
 
     // Place a shielded alien directly to the right of the player, outside safe zone?
     // Move player & alien to open space (e.g. 2000, 2000) so combat isn't safe-zone blocked.
@@ -70,7 +75,6 @@ fn elemental_ammo_requires_direct_player_non_plasma_hit() {
             .query_filtered::<&mut Position2D, With<Player>>();
         q.single_mut(app.world_mut()).unwrap().0 = arena_pos;
     }
-    let _ = p_pos;
     let alien_pos = arena_pos + Vec2::new(150.0, 0.0);
     let alien = spawn_test_alien(&mut app, alien_pos, 50_000.0, 5_000.0);
 
@@ -206,6 +210,24 @@ fn combat_modes_requires_both_emitter_and_modulator() {
             .active_shield_modulator,
         ShieldModulatorId::Deflector
     );
+
+    // Purchase & activate a non-default Shield Modulator (Reactive) to complete both steps.
+    app.world_mut()
+        .write_message(PurchaseShieldModulatorMessage {
+            modulator: ShieldModulatorId::Reactive,
+        });
+    step_ticks(&mut app, 2);
+
+    let state = app.world().resource::<QuestState>();
+    let entry = state.data.entry(QuestId::CombatModes);
+    assert_eq!(entry.sub_steps_mask, 0b11);
+    assert!(entry.completed);
+    assert_eq!(
+        app.world()
+            .resource::<PlayerLoadout>()
+            .active_shield_modulator,
+        ShieldModulatorId::Reactive
+    );
 }
 
 #[test]
@@ -260,6 +282,154 @@ fn fleet_command_ignores_stance_toggle_and_requires_tactical_plus_rts_order() {
         .entry(QuestId::FleetCommand);
     assert!(entry.completed);
     assert!(!entry.claimed);
+}
+
+#[test]
+fn stance_order_applies_attack_move_without_completing_rts_quest_step() {
+    let mut app = build_headless_sim_app(0x5157_0007);
+    app.world_mut().resource_mut::<PlayerProgression>().credits = 100_000;
+    app.world_mut().resource_mut::<PlayerProgression>().scrap = 1_000;
+
+    app.world_mut().write_message(RecruitFleetUnitMessage {
+        kind: FleetUnitKind::VanguardInterceptor,
+    });
+    step_ticks(&mut app, 2);
+
+    app.world_mut().write_message(IssueStanceOrderMessage {
+        order_kind: FleetOrderCommand::AttackMove(Vec2::new(900.0, 900.0)),
+    });
+    step_ticks(&mut app, 1);
+
+    {
+        let entry = app
+            .world()
+            .resource::<QuestState>()
+            .data
+            .entry(QuestId::FleetCommand);
+        assert_eq!(
+            entry.sub_steps_mask & 0b10,
+            0,
+            "non-RTS stance order must not mark the RTS order sub-step"
+        );
+    }
+
+    let mut fleet_q = app.world_mut().query::<&FleetUnit>();
+    let unit = fleet_q
+        .iter(app.world())
+        .next()
+        .expect("wingman must exist");
+    assert!(
+        matches!(unit.order, FleetOrder::AttackMove(_)),
+        "stance order must apply AttackMove to the Flagship Wing"
+    );
+}
+
+#[test]
+fn defense_gate_turret_placement_marks_galaxy_defense_gate_step_one() {
+    let mut app = build_headless_sim_app(0x5157_0008);
+    warp_to_sector(&mut app, SectorId::DefenseGate);
+    {
+        let mut prog = app.world_mut().resource_mut::<PlayerProgression>();
+        prog.credits = 50_000;
+        prog.scrap = 500;
+    }
+
+    let turret_pos = Vec2::new(WARP_CORE_POSITION.x + 200.0, WARP_CORE_POSITION.y);
+    app.world_mut().write_message(PlaceTurretMessage {
+        kind: TurretKind::FlakBattery,
+        position: turret_pos,
+    });
+    step_ticks(&mut app, 2);
+
+    let mask = app
+        .world()
+        .resource::<QuestState>()
+        .data
+        .entry(QuestId::GalaxyDefenseGate)
+        .sub_steps_mask;
+    assert_eq!(
+        mask & 0b10,
+        0b10,
+        "Defense Gate turret placement must mark GalaxyDefenseGate sub-step 1"
+    );
+    let turret_count = {
+        let mut turret_q = app.world_mut().query::<&DefenseTurret>();
+        turret_q.iter(app.world()).count()
+    };
+    assert_eq!(turret_count, 1, "turret must be placed in Defense Gate");
+}
+
+#[test]
+fn offscreen_ore_delivery_marks_first_mining_hub_step_one() {
+    let mut app = build_headless_sim_app(0x5157_0009);
+    {
+        let mut prog = app.world_mut().resource_mut::<PlayerProgression>();
+        prog.credits = 100_000;
+        prog.scrap = 200;
+        prog.ore = 0;
+    }
+
+    warp_to_sector(&mut app, SectorId::AmberBelt);
+    let asteroid = sector_asteroid_nodes(SectorId::AmberBelt)[0].position;
+    let hub_pos = Vec2::new(asteroid.x + 150.0, asteroid.y);
+    app.world_mut().write_message(PlaceOutpostStructureMessage {
+        kind: StructureKind::MiningHub,
+        position: hub_pos,
+    });
+    step_ticks(&mut app, 2);
+    {
+        let entry = app
+            .world()
+            .resource::<QuestState>()
+            .data
+            .entry(QuestId::FirstMiningHub);
+        assert_eq!(entry.sub_steps_mask & 0b01, 0b01);
+        assert_eq!(entry.sub_steps_mask & 0b10, 0);
+    }
+
+    warp_to_sector(&mut app, SectorId::FrontierBay);
+    let mut saw_offscreen_deposit = false;
+    for _ in 0..360 {
+        app.update();
+        {
+            let msgs = app
+                .world()
+                .resource::<Messages<OffscreenOreDepositedMessage>>();
+            let mut cursor = msgs.get_cursor();
+            if cursor
+                .read(msgs)
+                .any(|m| m.sector == SectorId::AmberBelt && m.amount > 0)
+            {
+                saw_offscreen_deposit = true;
+            }
+        }
+        if saw_offscreen_deposit
+            && app
+                .world()
+                .resource::<QuestState>()
+                .data
+                .entry(QuestId::FirstMiningHub)
+                .completed
+        {
+            break;
+        }
+    }
+
+    assert!(
+        saw_offscreen_deposit,
+        "off-screen MiningHub catch-up must emit OffscreenOreDepositedMessage"
+    );
+    let mask = app
+        .world()
+        .resource::<QuestState>()
+        .data
+        .entry(QuestId::FirstMiningHub)
+        .sub_steps_mask;
+    assert_eq!(
+        mask, 0b11,
+        "OffscreenOreDepositedMessage must mark FirstMiningHub sub-step 1"
+    );
+    assert!(app.world().resource::<PlayerProgression>().ore > 0);
 }
 
 #[test]

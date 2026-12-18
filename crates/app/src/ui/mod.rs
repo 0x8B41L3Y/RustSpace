@@ -214,6 +214,7 @@ pub struct UiState {
     pub show_outpost_bar: bool,
     pub pinned_tracker_collapsed: bool,
     pub active_hint: Option<ContextualHintId>,
+    pub pending_hints: Vec<ContextualHintId>,
     pub modal_dirty: bool,
     pub defense_victory_summary: Option<sim::DefenseGateVictoryMessage>,
 }
@@ -230,6 +231,7 @@ impl UiState {
         self.show_outpost_bar = false;
         self.pinned_tracker_collapsed = false;
         self.active_hint = None;
+        self.pending_hints.clear();
         self.defense_victory_summary = None;
         self.modal_dirty = true;
     }

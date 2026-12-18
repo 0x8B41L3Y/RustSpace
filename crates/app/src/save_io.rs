@@ -5,19 +5,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bevy::ecs::system::SystemParam;
+use bevy::ecs::system::SystemState;
 use bevy::prelude::*;
-use domain::combat::is_destroyed;
-use domain::fleet::FleetAssignment;
-use domain::save::{SaveData, SavedFleetUnit, decode_and_validate_save, encode_save};
+use domain::save::{SaveData, decode_and_validate_save, encode_save};
 use sim::{
-    ActiveSector, Alien, AmmoStock, ConquestState, DefenseTurret, DefenseWaveState,
-    EmpireReserveState, FleetCommandState, FleetTransitRegistry, FleetUnit, Health,
-    LoadSaveDataMessage, MiningHub, OutpostFactory, Player, PlayerInput, PlayerLoadout,
-    PlayerProgression, Position2D, RaiderTarget, ResetProgressMessage, SaveSnapshotInput,
-    SectorChangedMessage, SectorRaidState, SectorRegistry, Shield, ShipHullChangedMessage,
-    SimClockTimers, SimPaused, SimUpdateSet, collect_offscreen_raids_for_save,
-    collect_sector_outposts_for_save, extract_save_data,
+    AmmoStock, LoadSaveDataMessage, PlayerLoadout, PlayerProgression, ResetProgressMessage,
+    SectorChangedMessage, ShipHullChangedMessage, SimPaused, SimUpdateSet,
+    extract_save_data_from_world,
 };
 
 use crate::AppSet;
@@ -220,194 +214,51 @@ fn startup_autoload_system(
     }
 }
 
-type HubSaveQuery<'w, 's> = Query<
-    'w,
-    's,
-    (
-        &'static MiningHub,
-        &'static Position2D,
-        &'static Health,
-        &'static Shield,
-    ),
-    (Without<Player>, Without<FleetUnit>),
->;
+type AutosaveState = SystemState<(
+    Res<'static, Time>,
+    Res<'static, SimPaused>,
+    Res<'static, UiState>,
+    Res<'static, PlayerProgression>,
+    Res<'static, PlayerLoadout>,
+    Res<'static, AmmoStock>,
+    MessageReader<'static, 'static, SectorChangedMessage>,
+    MessageReader<'static, 'static, ShipHullChangedMessage>,
+)>;
 
-type TurretSaveQuery<'w, 's> = Query<
-    'w,
-    's,
-    (
-        &'static DefenseTurret,
-        &'static Position2D,
-        &'static Health,
-        &'static Shield,
-    ),
-    (
-        Without<Player>,
-        Without<FleetUnit>,
-        Without<MiningHub>,
-        Without<OutpostFactory>,
-    ),
->;
-
-type FactorySaveQuery<'w, 's> = Query<
-    'w,
-    's,
-    (
-        &'static OutpostFactory,
-        &'static Position2D,
-        &'static Health,
-        &'static Shield,
-    ),
-    (
-        Without<Player>,
-        Without<FleetUnit>,
-        Without<MiningHub>,
-        Without<DefenseTurret>,
-    ),
->;
-
-type RaiderSaveQuery<'w, 's> = Query<
-    'w,
-    's,
-    (&'static Alien, &'static RaiderTarget, &'static Health),
-    (
-        Without<Player>,
-        Without<FleetUnit>,
-        Without<MiningHub>,
-        Without<DefenseTurret>,
-        Without<OutpostFactory>,
-    ),
->;
-
-#[derive(SystemParam)]
-struct SaveSnapshotQueries<'w, 's> {
-    active_sector: Res<'w, ActiveSector>,
-    progression: Res<'w, PlayerProgression>,
-    loadout: Res<'w, PlayerLoadout>,
-    ammo: Res<'w, AmmoStock>,
-    defense_state: Res<'w, DefenseWaveState>,
-    conquest_state: Res<'w, ConquestState>,
-    sector_registry: Res<'w, SectorRegistry>,
-    clock_timers: Res<'w, SimClockTimers>,
-    raid_state: Res<'w, SectorRaidState>,
-    transit_registry: Res<'w, FleetTransitRegistry>,
-    reserve_state: Res<'w, EmpireReserveState>,
-    fleet_state: Res<'w, FleetCommandState>,
-    player_input: Res<'w, PlayerInput>,
-    player_q: Query<'w, 's, (&'static Position2D, &'static Health, &'static Shield), With<Player>>,
-    fleet_q: Query<'w, 's, (&'static FleetUnit, &'static Health, &'static Shield), Without<Player>>,
-    hubs_q: HubSaveQuery<'w, 's>,
-    turrets_q: TurretSaveQuery<'w, 's>,
-    factories_q: FactorySaveQuery<'w, 's>,
-    raiders_q: RaiderSaveQuery<'w, 's>,
+fn push_toast(world: &mut World, kind: ToastKind, text: String) {
+    world.write_message(UiToastMessage { kind, text });
 }
 
-impl SaveSnapshotQueries<'_, '_> {
-    fn capture(&self) -> Option<SaveData> {
-        let (pos, hp, sh) = self.player_q.single().ok()?;
-        let mut fleet_items: Vec<(usize, u64, SavedFleetUnit)> = self
-            .fleet_q
-            .iter()
-            .filter(|(u, fhp, _)| {
-                !is_destroyed(fhp.current) && u.assignment == FleetAssignment::FlagshipWing
-            })
-            .map(|(u, fhp, fsh)| {
-                (
-                    u.slot_index,
-                    u.id,
-                    SavedFleetUnit {
-                        kind: u.kind,
-                        hp: fhp.current.max(0.0),
-                        shield: fsh.current.max(0.0),
-                    },
-                )
-            })
-            .collect();
-        fleet_items.sort_by_key(|(slot, id, _)| (*slot, *id));
-        let fleet_units = fleet_items.into_iter().map(|(_, _, s)| s).collect();
-        let sector_outposts = collect_sector_outposts_for_save(
-            self.active_sector.current,
-            self.clock_timers.sim_elapsed_secs,
-            &self.sector_registry,
-            self.hubs_q.iter(),
-            self.turrets_q.iter(),
-            self.factories_q.iter(),
-            self.fleet_q.iter(),
-        );
-        let raid_states = self.raid_state.to_saved_raid_states();
-        let offscreen_raids = collect_offscreen_raids_for_save(
-            self.active_sector.current,
-            &self.raid_state,
-            &self.conquest_state,
-            self.hubs_q.iter().map(|(h, p, hp, _)| (h, p, hp)),
-            self.raiders_q.iter(),
-        );
-        let transit_squads = self.transit_registry.squads.clone();
-        Some(extract_save_data(SaveSnapshotInput {
-            active_sector: &self.active_sector,
-            player_pos: pos.0,
-            player_hp: hp,
-            player_shield: sh,
-            progression: &self.progression,
-            loadout: &self.loadout,
-            ammo: &self.ammo,
-            fleet_units,
-            highest_defense_wave: self.defense_state.highest_wave_cleared,
-            defense_gate_clears: self.defense_state.defense_gate_clears,
-            sector_outposts,
-            raid_states,
-            transit_squads,
-            reserve_pool: self.reserve_state.pool,
-            shipyards_globally_paused: self.reserve_state.shipyards_globally_paused,
-            default_stance: self.fleet_state.default_stance,
-            selected_ammo: self.player_input.selected_ammo,
-            offscreen_raids,
-            liberated_sectors: self.conquest_state.liberated_sectors.clone(),
-        }))
-    }
+fn push_ui_sound(world: &mut World, event: UiSoundEvent) {
+    world.write_message(event);
 }
 
-#[derive(SystemParam)]
-struct ClientResetState<'w> {
-    ui_state: ResMut<'w, UiState>,
-    alert_feed: ResMut<'w, HudAlertFeed>,
-    fleet_selection: ResMut<'w, FleetSelection>,
-    control_mode: ResMut<'w, ControlMode>,
-    minimap_pan: ResMut<'w, MinimapPanState>,
-    hud_anim: ResMut<'w, HudAnimationState>,
-    live_cam: ResMut<'w, LiveCameraState>,
-    settings: Res<'w, AppSettings>,
+fn clear_transient_client_state(world: &mut World) {
+    world.resource_mut::<HudAlertFeed>().clear();
+    *world.resource_mut::<FleetSelection>() = FleetSelection::default();
+    world.resource_mut::<UiState>().clear_transient_state();
+    *world.resource_mut::<ControlMode>() = ControlMode::Pilot;
+    world.resource_mut::<MinimapPanState>().cancel();
+    *world.resource_mut::<HudAnimationState>() = HudAnimationState::default();
+    let camera_zoom = world.resource::<AppSettings>().camera_zoom;
+    *world.resource_mut::<LiveCameraState>() = LiveCameraState::from_pilot_zoom(camera_zoom);
 }
 
-impl ClientResetState<'_> {
-    fn clear_transient_client_state(&mut self) {
-        self.alert_feed.clear();
-        *self.fleet_selection = FleetSelection::default();
-        self.ui_state.clear_transient_state();
-        *self.control_mode = ControlMode::Pilot;
-        self.minimap_pan.cancel();
-        *self.hud_anim = HudAnimationState::default();
-        *self.live_cam = LiveCameraState::from_pilot_zoom(self.settings.camera_zoom);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
 fn handle_save_ui_commands_system(
-    mut commands_reader: MessageReader<SaveUiCommand>,
-    mut save_state: ResMut<SaveRuntimeState>,
-    mut client_state: ClientResetState,
-    snap_q: SaveSnapshotQueries,
-    mut load_msgs: MessageWriter<LoadSaveDataMessage>,
-    mut reset_msgs: MessageWriter<ResetProgressMessage>,
-    mut toasts: MessageWriter<UiToastMessage>,
-    mut ui_sound: MessageWriter<UiSoundEvent>,
+    world: &mut World,
+    command_reader: &mut SystemState<MessageReader<SaveUiCommand>>,
 ) {
-    let cmds: Vec<SaveUiCommand> = commands_reader.read().cloned().collect();
+    let cmds: Vec<SaveUiCommand> = {
+        let Ok(mut reader) = command_reader.get_mut(world) else {
+            return;
+        };
+        reader.read().cloned().collect()
+    };
     if cmds.is_empty() {
         return;
     }
 
-    let snapshot = snap_q.capture();
+    let snapshot = extract_save_data_from_world(world);
 
     for cmd in cmds {
         match cmd {
@@ -415,21 +266,18 @@ fn handle_save_ui_commands_system(
                 if let Some(ref data) = snapshot {
                     match write_autosave(data) {
                         Ok(()) => {
-                            save_state.autosave_timer = 0.0;
-                            save_state.cached_save_files = list_save_files();
-                            client_state.ui_state.modal_dirty = true;
-                            toasts.write(UiToastMessage {
-                                kind: ToastKind::Success,
-                                text: "Game Saved".to_string(),
-                            });
-                            ui_sound.write(UiSoundEvent::Success);
+                            {
+                                let mut save_state = world.resource_mut::<SaveRuntimeState>();
+                                save_state.autosave_timer = 0.0;
+                                save_state.cached_save_files = list_save_files();
+                            }
+                            world.resource_mut::<UiState>().modal_dirty = true;
+                            push_toast(world, ToastKind::Success, "Game Saved".to_string());
+                            push_ui_sound(world, UiSoundEvent::Success);
                         }
                         Err(err) => {
-                            toasts.write(UiToastMessage {
-                                kind: ToastKind::Error,
-                                text: format!("Save Failed: {err}"),
-                            });
-                            ui_sound.write(UiSoundEvent::Error);
+                            push_toast(world, ToastKind::Error, format!("Save Failed: {err}"));
+                            push_ui_sound(world, UiSoundEvent::Error);
                         }
                     }
                 }
@@ -438,20 +286,17 @@ fn handle_save_ui_commands_system(
                 if let Some(ref data) = snapshot {
                     match export_save_snapshot(data) {
                         Ok(path) => {
-                            save_state.cached_save_files = list_save_files();
-                            client_state.ui_state.modal_dirty = true;
-                            toasts.write(UiToastMessage {
-                                kind: ToastKind::Success,
-                                text: format!("Exported: {path}"),
-                            });
-                            ui_sound.write(UiSoundEvent::Success);
+                            {
+                                let mut save_state = world.resource_mut::<SaveRuntimeState>();
+                                save_state.cached_save_files = list_save_files();
+                            }
+                            world.resource_mut::<UiState>().modal_dirty = true;
+                            push_toast(world, ToastKind::Success, format!("Exported: {path}"));
+                            push_ui_sound(world, UiSoundEvent::Success);
                         }
                         Err(err) => {
-                            toasts.write(UiToastMessage {
-                                kind: ToastKind::Error,
-                                text: format!("Export Failed: {err}"),
-                            });
-                            ui_sound.write(UiSoundEvent::Error);
+                            push_toast(world, ToastKind::Error, format!("Export Failed: {err}"));
+                            push_ui_sound(world, UiSoundEvent::Error);
                         }
                     }
                 }
@@ -460,111 +305,114 @@ fn handle_save_ui_commands_system(
                 let path = Path::new(SAVES_DIR).join(&filename);
                 match load_and_validate_from_path(&path) {
                     Ok(data) => {
-                        save_state.suppress_next_autosave = true;
-                        save_state.reset_confirm_armed = false;
-                        client_state.clear_transient_client_state();
-                        load_msgs.write(LoadSaveDataMessage { data });
-                        toasts.write(UiToastMessage {
-                            kind: ToastKind::Info,
-                            text: format!("Imported: {filename}"),
-                        });
-                        ui_sound.write(UiSoundEvent::Success);
+                        {
+                            let mut save_state = world.resource_mut::<SaveRuntimeState>();
+                            save_state.suppress_next_autosave = true;
+                            save_state.reset_confirm_armed = false;
+                        }
+                        clear_transient_client_state(world);
+                        world.write_message(LoadSaveDataMessage { data });
+                        push_toast(world, ToastKind::Info, format!("Imported: {filename}"));
+                        push_ui_sound(world, UiSoundEvent::Success);
                     }
                     Err(err) => {
-                        toasts.write(UiToastMessage {
-                            kind: ToastKind::Error,
-                            text: format!("Import Rejected: {err}"),
-                        });
-                        ui_sound.write(UiSoundEvent::Error);
+                        push_toast(world, ToastKind::Error, format!("Import Rejected: {err}"));
+                        push_ui_sound(world, UiSoundEvent::Error);
                     }
                 }
             }
             SaveUiCommand::RefreshList => {
-                save_state.cached_save_files = list_save_files();
-                client_state.ui_state.modal_dirty = true;
+                world.resource_mut::<SaveRuntimeState>().cached_save_files = list_save_files();
+                world.resource_mut::<UiState>().modal_dirty = true;
             }
             SaveUiCommand::ConfirmResetProgress => {
-                save_state.reset_confirm_armed = false;
-                save_state.autosave_after_reset = true;
-                save_state.suppress_next_autosave = false;
-                client_state.clear_transient_client_state();
-                reset_msgs.write(ResetProgressMessage);
-                toasts.write(UiToastMessage {
-                    kind: ToastKind::Warning,
-                    text: "Progress Reset — Starting Fresh in Frontier Bay".to_string(),
-                });
+                {
+                    let mut save_state = world.resource_mut::<SaveRuntimeState>();
+                    save_state.reset_confirm_armed = false;
+                    save_state.autosave_after_reset = true;
+                    save_state.suppress_next_autosave = false;
+                }
+                clear_transient_client_state(world);
+                world.write_message(ResetProgressMessage);
+                push_toast(
+                    world,
+                    ToastKind::Warning,
+                    "Progress Reset — Starting Fresh in Frontier Bay".to_string(),
+                );
             }
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn autosave_system(
-    time: Res<Time>,
-    paused: Res<SimPaused>,
-    ui_state: Res<UiState>,
-    mut save_state: ResMut<SaveRuntimeState>,
-    snap_q: SaveSnapshotQueries,
-    mut sector_msgs: MessageReader<SectorChangedMessage>,
-    mut hull_msgs: MessageReader<ShipHullChangedMessage>,
-) {
-    let sector_changed = sector_msgs.read().next().is_some();
-    let hull_changed = hull_msgs.read().next().is_some();
+fn autosave_system(world: &mut World, autosave_state: &mut AutosaveState) {
+    let (delta_secs, paused, active_modal, modal_resources_changed, sector_changed, hull_changed) = {
+        let Ok((
+            time,
+            paused,
+            ui_state,
+            progression,
+            loadout,
+            ammo,
+            mut sector_msgs,
+            mut hull_msgs,
+        )) = autosave_state.get_mut(world)
+        else {
+            return;
+        };
+        (
+            time.delta_secs(),
+            paused.0,
+            ui_state.active_modal,
+            progression.is_changed() || loadout.is_changed() || ammo.is_changed(),
+            sector_msgs.read().next().is_some(),
+            hull_msgs.read().next().is_some(),
+        )
+    };
 
-    // Track whether Shop or Hangar made changes while open
-    if matches!(
-        ui_state.active_modal,
-        ActiveModal::Shop | ActiveModal::Hangar
-    ) && (snap_q.progression.is_changed()
-        || snap_q.loadout.is_changed()
-        || snap_q.ammo.is_changed())
     {
-        save_state.modal_had_changes = true;
-    }
+        let mut save_state = world.resource_mut::<SaveRuntimeState>();
+        if matches!(active_modal, ActiveModal::Shop | ActiveModal::Hangar)
+            && modal_resources_changed
+        {
+            save_state.modal_had_changes = true;
+        }
+        let closed_shop_or_hangar_with_changes = matches!(
+            save_state.prev_modal,
+            ActiveModal::Shop | ActiveModal::Hangar
+        ) && active_modal == ActiveModal::None
+            && save_state.modal_had_changes;
+        if active_modal != ActiveModal::Settings && save_state.reset_confirm_armed {
+            save_state.reset_confirm_armed = false;
+        }
+        save_state.prev_modal = active_modal;
 
-    let closed_shop_or_hangar_with_changes = matches!(
-        save_state.prev_modal,
-        ActiveModal::Shop | ActiveModal::Hangar
-    ) && ui_state.active_modal == ActiveModal::None
-        && save_state.modal_had_changes;
-
-    if ui_state.active_modal != ActiveModal::Settings && save_state.reset_confirm_armed {
-        save_state.reset_confirm_armed = false;
-    }
-    save_state.prev_modal = ui_state.active_modal;
-
-    // Suppress redundant write on the frame a save was just loaded
-    if save_state.suppress_next_autosave {
-        save_state.suppress_next_autosave = false;
+        if save_state.suppress_next_autosave {
+            save_state.suppress_next_autosave = false;
+            save_state.modal_had_changes = false;
+            return;
+        }
+        if !paused {
+            save_state.autosave_timer += delta_secs;
+        }
+        let periodic_due = !paused && save_state.autosave_timer >= AUTOSAVE_INTERVAL_SECS;
+        let should_save = save_state.autosave_after_reset
+            || sector_changed
+            || hull_changed
+            || closed_shop_or_hangar_with_changes
+            || periodic_due;
+        if !should_save {
+            return;
+        }
+        save_state.autosave_after_reset = false;
         save_state.modal_had_changes = false;
-        return;
+        save_state.autosave_timer = 0.0;
     }
 
-    // Periodic 60s timer only advances while actively playing
-    if !paused.0 {
-        save_state.autosave_timer += time.delta_secs();
-    }
-
-    let periodic_due = !paused.0 && save_state.autosave_timer >= AUTOSAVE_INTERVAL_SECS;
-    let should_save = save_state.autosave_after_reset
-        || sector_changed
-        || hull_changed
-        || closed_shop_or_hangar_with_changes
-        || periodic_due;
-
-    if !should_save {
-        return;
-    }
-
-    save_state.autosave_after_reset = false;
-    save_state.modal_had_changes = false;
-    save_state.autosave_timer = 0.0;
-
-    if let Some(data) = snap_q.capture() {
+    if let Some(data) = extract_save_data_from_world(world) {
         if let Err(err) = write_autosave(&data) {
             warn!("Auto-save failed: {err}");
         } else {
-            save_state.cached_save_files = list_save_files();
+            world.resource_mut::<SaveRuntimeState>().cached_save_files = list_save_files();
         }
     }
 }

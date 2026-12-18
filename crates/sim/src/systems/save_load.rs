@@ -68,6 +68,12 @@ pub struct SaveSnapshotInput<'a> {
 /// Safe `DefenseGate` save policy: if the player is currently inside `SectorId::DefenseGate`,
 /// saves a clean return state at `SectorId::FrontierBay`'s Base Safe Zone while preserving all
 /// earned progression, loadout, ammo, fleet, outposts, and `highest_defense_wave`.
+///
+/// # Quest state caveat
+/// [`SaveSnapshotInput`] does not carry quest progression, so this function always leaves
+/// [`SaveData::quest_state`] empty. Callers saving a live world must use
+/// [`extract_save_data_from_world`] (which copies [`QuestState::data`](crate::QuestState)) or
+/// assign [`SaveData::quest_state`] themselves before persisting.
 #[must_use]
 pub fn extract_save_data(input: SaveSnapshotInput<'_>) -> SaveData {
     let (saved_sector, saved_pos) = if input.active_sector.current == SectorId::DefenseGate {

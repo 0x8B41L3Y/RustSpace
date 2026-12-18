@@ -20,12 +20,12 @@ use sim::{
     ContinueDefenseEndlessMessage, CycleWeaponEmitterMessage, DeployFromReserveMessage,
     DevCommandMessage, DismissFleetUnitMessage, DispatchCrossSectorTransitMessage,
     EmpireOverviewCache, EmpireReserveState, ExtractDefenseGateMessage, FleetTransitRegistry,
-    FleetUnit, Health, IssueFleetOrderMessage, LastHitTime, LaunchReplaySiegeMessage,
+    FleetUnit, Health, IssueStanceOrderMessage, LastHitTime, LaunchReplaySiegeMessage,
     LaunchSectorSweepMessage, MarkHintSeenMessage, MiningHub, OutpostFactory, PinQuestMessage,
     PlayerInput, PlayerLoadout, PlayerProgression, PurchaseAmmoPackMessage,
     PurchaseAutoRocketCpuMessage, PurchaseItemMessage, PurchaseReactorMessage,
     PurchaseShieldModulatorMessage, PurchaseShipHullMessage, PurchaseSystemUpgradeMessage,
-    PurchaseWeaponEmitterMessage, RecallGarrisonToWingMessage, RecallToReserveMessage,
+    PurchaseWeaponEmitterMessage, QuestState, RecallGarrisonToWingMessage, RecallToReserveMessage,
     RecruitFleetUnitMessage, RepairOutpostAllMessage, RepairStructureMessage, ResetHintsMessage,
     SectorRegistry, SelectShieldModulatorMessage, SelectShipHullMessage,
     SelectWeaponEmitterMessage, SellOutpostStructureMessage, SetFactoryPausedMessage,
@@ -75,7 +75,7 @@ pub(super) struct UiActionMessages<'w> {
     recruit_fleet: MessageWriter<'w, RecruitFleetUnitMessage>,
     dismiss_fleet: MessageWriter<'w, DismissFleetUnitMessage>,
     set_fleet_stance: MessageWriter<'w, SetFleetStanceMessage>,
-    issue_fleet_order: MessageWriter<'w, IssueFleetOrderMessage>,
+    issue_stance_order: MessageWriter<'w, IssueStanceOrderMessage>,
     assign_garrison: MessageWriter<'w, AssignFleetToGarrisonMessage>,
     recall_garrison: MessageWriter<'w, RecallGarrisonToWingMessage>,
     dispatch_transit: MessageWriter<'w, DispatchCrossSectorTransitMessage>,
@@ -129,6 +129,7 @@ pub(super) struct UiActionResources<'w> {
     progression: Res<'w, PlayerProgression>,
     loadout: Res<'w, PlayerLoadout>,
     ammo: Res<'w, AmmoStock>,
+    quest_state: Res<'w, QuestState>,
 }
 
 type HubClickQuery<'w, 's> = Query<

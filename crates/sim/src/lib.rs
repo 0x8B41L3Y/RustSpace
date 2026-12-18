@@ -31,8 +31,9 @@ pub use messages::{
     DevCommandMessage, DismissFleetUnitMessage, DispatchCrossSectorTransitMessage, EmpBurstMessage,
     EmpireAlertMessage, ExtractDefenseGateMessage, FactoryCycleCompletedMessage, FleetOrderCommand,
     FleetOrderIssuedMessage, FleetUnitDestroyedMessage, IssueFleetOrderMessage,
-    LaunchReplaySiegeMessage, LaunchSectorSweepMessage, LoadSaveDataMessage, LootCollectedMessage,
-    MarkHintSeenMessage, MineDetonatedMessage, MortarExplodedMessage, OreDepositedMessage,
+    IssueStanceOrderMessage, LaunchReplaySiegeMessage, LaunchSectorSweepMessage,
+    LoadSaveDataMessage, LootCollectedMessage, MarkHintSeenMessage, MineDetonatedMessage,
+    MortarExplodedMessage, OffscreenOreDepositedMessage, OreDepositedMessage,
     OutpostRaidStartedMessage, OutpostStructureDestroyedMessage, OutpostStructurePlacedMessage,
     PinQuestMessage, PlaceOutpostStructureMessage, PlaceTurretMessage, PlayerDashMessage,
     PlayerDestroyedMessage, PlayerHitMessage, PlayerShotMessage, PurchaseAmmoPackMessage,
@@ -211,6 +212,7 @@ impl Plugin for SimPlugin {
             .add_message::<SetFleetStanceMessage>()
             .add_message::<FleetUnitDestroyedMessage>()
             .add_message::<IssueFleetOrderMessage>()
+            .add_message::<IssueStanceOrderMessage>()
             .add_message::<FleetOrderIssuedMessage>()
             .add_message::<PlaceTurretMessage>()
             .add_message::<SellTurretMessage>()
@@ -227,6 +229,7 @@ impl Plugin for SimPlugin {
             .add_message::<OutpostStructureDestroyedMessage>()
             .add_message::<UpgradeMiningHubMessage>()
             .add_message::<OreDepositedMessage>()
+            .add_message::<OffscreenOreDepositedMessage>()
             .add_message::<SetFactoryRecipeMessage>()
             .add_message::<FactoryCycleCompletedMessage>()
             .add_message::<OutpostRaidStartedMessage>()

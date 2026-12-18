@@ -16,6 +16,20 @@ use super::theme::{
 use super::tooltips::UiTooltip;
 use super::{ModalRoot, UiAction};
 
+/// Font size and padding configuration for styled buttons.
+#[derive(Clone, Copy)]
+pub(super) struct ButtonLayout {
+    pub font_size: f32,
+    pub padding: UiRect,
+}
+
+impl ButtonLayout {
+    #[must_use]
+    pub const fn new(font_size: f32, padding: UiRect) -> Self {
+        Self { font_size, padding }
+    }
+}
+
 /// Layout configuration for [`spawn_modal_shell`].
 pub(super) struct ModalShellConfig<'a> {
     pub title: &'a str,
@@ -179,10 +193,18 @@ pub(super) fn spawn_styled_button_with(
     style: UiButtonStyle,
     font_size: f32,
     padding: UiRect,
-    _text_color: Option<Color>,
+    text_color: Option<Color>,
     action: UiAction,
 ) {
-    spawn_styled_button_with_tooltip(parent, label, style, font_size, padding, action, None);
+    spawn_styled_button_with_tooltip(
+        parent,
+        label,
+        style,
+        ButtonLayout::new(font_size, padding),
+        text_color,
+        action,
+        None,
+    );
 }
 
 /// Spawns a styled button with an optional [`UiTooltip`] and `Pickable::IGNORE` on its label.
@@ -190,16 +212,18 @@ pub(super) fn spawn_styled_button_with_tooltip(
     parent: &mut ChildSpawnerCommands,
     label: &str,
     style: UiButtonStyle,
-    font_size: f32,
-    padding: UiRect,
+    layout: ButtonLayout,
+    text_color: Option<Color>,
     action: UiAction,
     tooltip: Option<UiTooltip>,
 ) {
-    let resolved_color = if style.disabled {
-        Color::srgb(0.62, 0.66, 0.72)
-    } else {
-        Color::srgb(0.95, 0.96, 1.0)
-    };
+    let resolved_color = text_color.unwrap_or_else(|| {
+        if style.disabled {
+            Color::srgb(0.62, 0.66, 0.72)
+        } else {
+            Color::srgb(0.95, 0.96, 1.0)
+        }
+    });
     let mut cmd = parent.spawn((
         UiButton,
         Hovered::default(),
@@ -207,7 +231,7 @@ pub(super) fn spawn_styled_button_with_tooltip(
         style,
         UiTransform::IDENTITY,
         Node {
-            padding,
+            padding: layout.padding,
             border: UiRect::all(Val::Px(1.0)),
             border_radius: BorderRadius::all(Val::Px(4.0)),
             align_self: AlignSelf::FlexStart,
@@ -226,7 +250,7 @@ pub(super) fn spawn_styled_button_with_tooltip(
             Pickable::IGNORE,
             Text::new(label),
             TextFont {
-                font_size: FontSize::Px(font_size),
+                font_size: FontSize::Px(layout.font_size),
                 ..default()
             },
             TextColor(resolved_color),

@@ -240,6 +240,11 @@ pub struct QuestEntryState {
 /// Persistent state for all teaching quests, pinned tracker, and seen hints.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct QuestStateData {
+    /// Per-quest progress entries indexed by [`QuestId::index`].
+    ///
+    /// Serde deserialization of a fixed-size array requires exactly [`QUEST_COUNT`]
+    /// elements, so adding or removing a quest requires bumping
+    /// `SAVE_FORMAT_VERSION`.
     #[serde(default)]
     pub entries: [QuestEntryState; QUEST_COUNT],
     #[serde(default)]
@@ -583,5 +588,28 @@ mod tests {
         let json = serde_json::to_string(&state).expect("serialize");
         let decoded: QuestStateData = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(decoded, state);
+    }
+
+    #[test]
+    fn validate_and_normalize_promotes_full_valid_mask_and_preserves_claimed() {
+        let id = QuestId::FlightCheck;
+        let valid_mask = valid_step_mask(quest_definition(id).step_count);
+        let mut state = QuestStateData::default();
+        state.entries[id.index()] = QuestEntryState {
+            sub_steps_mask: valid_mask,
+            completed: false,
+            claimed: true,
+        };
+
+        state.validate_and_normalize();
+
+        assert_eq!(
+            state.entry(id),
+            &QuestEntryState {
+                sub_steps_mask: valid_mask,
+                completed: true,
+                claimed: true,
+            }
+        );
     }
 }

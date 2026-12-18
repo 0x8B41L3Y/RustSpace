@@ -1,5 +1,6 @@
 //! Quest & Guide modal UI action handlers.
 
+use domain::quests::{QUEST_COUNT, QUESTS_PER_PAGE};
 use sim::{ClaimAllQuestsMessage, ClaimQuestMessage, MarkHintSeenMessage, PinQuestMessage};
 
 use super::super::theme::{FLASH_AMBER, FLASH_CYAN, FLASH_GREEN};
@@ -41,12 +42,19 @@ pub(super) fn handle_quests(
             (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::QuestsPagePrev => {
-            res.ui_state.quests_page = res.ui_state.quests_page.saturating_sub(1);
+            if res.ui_state.quests_page == 0 {
+                return None;
+            }
+            res.ui_state.quests_page -= 1;
             res.ui_state.modal_dirty = true;
             (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::QuestsPageNext => {
-            res.ui_state.quests_page = (res.ui_state.quests_page + 1).min(2);
+            let max_page = QUEST_COUNT.div_ceil(QUESTS_PER_PAGE).saturating_sub(1);
+            if res.ui_state.quests_page >= max_page {
+                return None;
+            }
+            res.ui_state.quests_page += 1;
             res.ui_state.modal_dirty = true;
             (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
@@ -56,6 +64,9 @@ pub(super) fn handle_quests(
             (FLASH_GREEN, Some(UiSoundEvent::Success))
         }
         UiAction::ClaimAllQuests => {
+            if res.quest_state.data.ready_to_claim_count() == 0 {
+                return None;
+            }
             msgs.claim_all_quests.write(ClaimAllQuestsMessage);
             res.ui_state.modal_dirty = true;
             (FLASH_GREEN, Some(UiSoundEvent::Success))

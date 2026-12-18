@@ -21,7 +21,8 @@ use crate::components::{
 use crate::messages::{
     AssignFleetToGarrisonMessage, DismissFleetUnitMessage, DispatchCrossSectorTransitMessage,
     FleetOrderCommand, FleetOrderIssuedMessage, FleetUnitDestroyedMessage, IssueFleetOrderMessage,
-    RecallGarrisonToWingMessage, RecruitFleetUnitMessage, SetFleetStanceMessage,
+    IssueStanceOrderMessage, RecallGarrisonToWingMessage, RecruitFleetUnitMessage,
+    SetFleetStanceMessage,
 };
 use crate::resources::{
     ActiveSector, ConquestState, EmpireReserveState, FleetCommandState, FleetTransitRegistry,
@@ -41,6 +42,7 @@ pub struct FleetCommandMessages<'w, 's> {
     dismiss: MessageReader<'w, 's, DismissFleetUnitMessage>,
     stance: MessageReader<'w, 's, SetFleetStanceMessage>,
     order: MessageReader<'w, 's, IssueFleetOrderMessage>,
+    stance_order: MessageReader<'w, 's, IssueStanceOrderMessage>,
     assign_garrison: MessageReader<'w, 's, AssignFleetToGarrisonMessage>,
     recall_garrison: MessageReader<'w, 's, RecallGarrisonToWingMessage>,
     dispatch_transit: MessageReader<'w, 's, DispatchCrossSectorTransitMessage>,
@@ -215,6 +217,16 @@ pub fn process_fleet_commands_system(
             1,
         );
     }
+
+    process_stance_orders(
+        &mut msgs.stance_order,
+        &mut msgs.order_issued,
+        flagship_pos,
+        bounds,
+        &removed_ids,
+        &target_pos_q,
+        &mut fleet_q,
+    );
 }
 
 fn apply_stance_changes(
@@ -446,6 +458,103 @@ fn process_dispatch_transit(
     }
 }
 
+fn collect_matching_units(
+    unit_ids: &[u64],
+    removed_ids: &[u64],
+    fleet_q: &FleetCommandQuery,
+) -> Vec<(Entity, usize, u64, Vec2)> {
+    fleet_q
+        .iter()
+        .filter(|(_, u, _, hp, _)| {
+            !is_destroyed(hp.current)
+                && !removed_ids.contains(&u.id)
+                && if unit_ids.is_empty() {
+                    u.assignment == FleetAssignment::FlagshipWing
+                } else {
+                    unit_ids.contains(&u.id)
+                }
+        })
+        .map(|(e, u, pos, _, _)| (e, u.slot_index, u.id, pos.0))
+        .collect()
+}
+
+fn apply_order_to_matched(
+    order_kind: FleetOrderCommand,
+    mut matched: Vec<(Entity, usize, u64, Vec2)>,
+    flagship_pos: Vec2,
+    bounds: domain::models::WorldBounds,
+    target_pos_q: &TargetPosQuery,
+    order_issued: &mut MessageWriter<FleetOrderIssuedMessage>,
+    fleet_q: &mut FleetCommandQuery,
+) {
+    matched.sort_by_key(|(_, slot, id, _)| (*slot, *id));
+
+    let offsets = calculate_grid_formation_offsets(matched.len(), FLEET_FORMATION_SPACING);
+    let unit_count = matched.len();
+
+    let (marker_pos, is_attack) = match order_kind {
+        FleetOrderCommand::MoveTo(dest) => {
+            for ((entity, _, _, _), offset) in matched.iter().zip(offsets.iter()) {
+                if let Ok((_, mut unit, _, _, _)) = fleet_q.get_mut(*entity) {
+                    let slot_dest = to_bevy_vec2(clamp_to_world_bounds(
+                        Position::new(dest.x + offset.x, dest.y + offset.y),
+                        bounds,
+                    ));
+                    unit.order = FleetOrder::MoveTo(slot_dest);
+                }
+            }
+            (dest, false)
+        }
+        FleetOrderCommand::AttackMove(dest) => {
+            for ((entity, _, _, _), offset) in matched.iter().zip(offsets.iter()) {
+                if let Ok((_, mut unit, _, _, _)) = fleet_q.get_mut(*entity) {
+                    let slot_dest = to_bevy_vec2(clamp_to_world_bounds(
+                        Position::new(dest.x + offset.x, dest.y + offset.y),
+                        bounds,
+                    ));
+                    unit.order = FleetOrder::AttackMove(slot_dest);
+                }
+            }
+            (dest, true)
+        }
+        FleetOrderCommand::FocusTarget(target_entity) => {
+            for (entity, _, _, _) in &matched {
+                if let Ok((_, mut unit, _, _, _)) = fleet_q.get_mut(*entity) {
+                    unit.order = FleetOrder::FocusTarget(target_entity);
+                }
+            }
+            let t_pos = target_pos_q
+                .get(target_entity)
+                .map_or(matched[0].3, |p| p.0);
+            (t_pos, true)
+        }
+        FleetOrderCommand::HoldPosition => {
+            let mut centroid = Vec2::ZERO;
+            for (entity, _, _, pos) in &matched {
+                centroid += *pos;
+                if let Ok((_, mut unit, _, _, _)) = fleet_q.get_mut(*entity) {
+                    unit.order = FleetOrder::HoldPosition(*pos);
+                }
+            }
+            (centroid / (unit_count as f32), false)
+        }
+        FleetOrderCommand::EscortFlagship => {
+            for (entity, _, _, _) in &matched {
+                if let Ok((_, mut unit, _, _, _)) = fleet_q.get_mut(*entity) {
+                    unit.order = FleetOrder::EscortFlagship;
+                }
+            }
+            (flagship_pos, false)
+        }
+    };
+
+    order_issued.write(FleetOrderIssuedMessage {
+        target_pos: marker_pos,
+        is_attack,
+        unit_count,
+    });
+}
+
 fn process_tactical_orders(
     order_msgs: &mut MessageReader<IssueFleetOrderMessage>,
     order_issued: &mut MessageWriter<FleetOrderIssuedMessage>,
@@ -457,89 +566,19 @@ fn process_tactical_orders(
 ) -> bool {
     let mut issued_rts_order = false;
     for msg in order_msgs.read() {
-        let mut matched: Vec<(Entity, usize, u64, Vec2)> = fleet_q
-            .iter()
-            .filter(|(_, u, _, hp, _)| {
-                !is_destroyed(hp.current)
-                    && !removed_ids.contains(&u.id)
-                    && if msg.unit_ids.is_empty() {
-                        u.assignment == FleetAssignment::FlagshipWing
-                    } else {
-                        msg.unit_ids.contains(&u.id)
-                    }
-            })
-            .map(|(e, u, pos, _, _)| (e, u.slot_index, u.id, pos.0))
-            .collect();
-
+        let matched = collect_matching_units(&msg.unit_ids, removed_ids, fleet_q);
         if matched.is_empty() {
             continue;
         }
-        matched.sort_by_key(|(_, slot, id, _)| (*slot, *id));
-
-        let offsets = calculate_grid_formation_offsets(matched.len(), FLEET_FORMATION_SPACING);
-        let unit_count = matched.len();
-
-        let (marker_pos, is_attack) = match msg.order_kind {
-            FleetOrderCommand::MoveTo(dest) => {
-                for ((entity, _, _, _), offset) in matched.iter().zip(offsets.iter()) {
-                    if let Ok((_, mut unit, _, _, _)) = fleet_q.get_mut(*entity) {
-                        let slot_dest = to_bevy_vec2(clamp_to_world_bounds(
-                            Position::new(dest.x + offset.x, dest.y + offset.y),
-                            bounds,
-                        ));
-                        unit.order = FleetOrder::MoveTo(slot_dest);
-                    }
-                }
-                (dest, false)
-            }
-            FleetOrderCommand::AttackMove(dest) => {
-                for ((entity, _, _, _), offset) in matched.iter().zip(offsets.iter()) {
-                    if let Ok((_, mut unit, _, _, _)) = fleet_q.get_mut(*entity) {
-                        let slot_dest = to_bevy_vec2(clamp_to_world_bounds(
-                            Position::new(dest.x + offset.x, dest.y + offset.y),
-                            bounds,
-                        ));
-                        unit.order = FleetOrder::AttackMove(slot_dest);
-                    }
-                }
-                (dest, true)
-            }
-            FleetOrderCommand::FocusTarget(target_entity) => {
-                for (entity, _, _, _) in &matched {
-                    if let Ok((_, mut unit, _, _, _)) = fleet_q.get_mut(*entity) {
-                        unit.order = FleetOrder::FocusTarget(target_entity);
-                    }
-                }
-                let t_pos = target_pos_q
-                    .get(target_entity)
-                    .map_or(matched[0].3, |p| p.0);
-                (t_pos, true)
-            }
-            FleetOrderCommand::HoldPosition => {
-                let mut centroid = Vec2::ZERO;
-                for (entity, _, _, pos) in &matched {
-                    centroid += *pos;
-                    if let Ok((_, mut unit, _, _, _)) = fleet_q.get_mut(*entity) {
-                        unit.order = FleetOrder::HoldPosition(*pos);
-                    }
-                }
-                (centroid / (unit_count as f32), false)
-            }
-            FleetOrderCommand::EscortFlagship => {
-                for (entity, _, _, _) in &matched {
-                    if let Ok((_, mut unit, _, _, _)) = fleet_q.get_mut(*entity) {
-                        unit.order = FleetOrder::EscortFlagship;
-                    }
-                }
-                (flagship_pos, false)
-            }
-        };
-
-        order_issued.write(FleetOrderIssuedMessage {
-            target_pos: marker_pos,
-            is_attack,
-            unit_count,
-        });
+        apply_order_to_matched(
+            msg.order_kind,
+            matched,
+            flagship_pos,
+            bounds,
+            target_pos_q,
+            order_issued,
+            fleet_q,
+        );
         if matches!(
             msg.order_kind,
             FleetOrderCommand::MoveTo(_)
@@ -550,6 +589,32 @@ fn process_tactical_orders(
         }
     }
     issued_rts_order
+}
+
+fn process_stance_orders(
+    stance_order_msgs: &mut MessageReader<IssueStanceOrderMessage>,
+    order_issued: &mut MessageWriter<FleetOrderIssuedMessage>,
+    flagship_pos: Vec2,
+    bounds: domain::models::WorldBounds,
+    removed_ids: &[u64],
+    target_pos_q: &TargetPosQuery,
+    fleet_q: &mut FleetCommandQuery,
+) {
+    for msg in stance_order_msgs.read() {
+        let matched = collect_matching_units(&[], removed_ids, fleet_q);
+        if matched.is_empty() {
+            continue;
+        }
+        apply_order_to_matched(
+            msg.order_kind,
+            matched,
+            flagship_pos,
+            bounds,
+            target_pos_q,
+            order_issued,
+            fleet_q,
+        );
+    }
 }
 
 /// Emits [`FleetUnitDestroyedMessage`] and despawns destroyed [`FleetUnit`] entities.
