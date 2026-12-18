@@ -23,9 +23,10 @@ pub(crate) use alerts::HudAlertFeed;
 pub(crate) use hud::HudAnimationState;
 pub(crate) use minimap::MinimapPanState;
 
+use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
-use bevy::ui::Pressed;
+use bevy::ui::{ComputedNode, Pressed, ScrollPosition};
 use bevy::ui_widgets::Button as UiButton;
 use domain::combat::is_destroyed;
 use domain::defense::TurretKind;
@@ -395,6 +396,59 @@ pub(super) struct ModalRoot;
 #[derive(Component)]
 pub struct BlocksWorldInput;
 
+/// Marker on vertically scrollable modal list containers driven by [`scroll_ui_containers_system`].
+#[derive(Component)]
+pub(super) struct UiScrollable;
+
+/// Scrolls hovered [`UiScrollable`] containers with the mouse wheel, falling back to the active
+/// modal's scrollable list so wheel input never leaks into camera zoom.
+fn scroll_ui_containers_system(
+    mut wheel_msgs: MessageReader<MouseWheel>,
+    ui_state: Res<UiState>,
+    mut scroll_q: Query<(Entity, &Hovered, &ComputedNode, &mut ScrollPosition), With<UiScrollable>>,
+) {
+    let mut delta_y = 0.0_f32;
+    for msg in wheel_msgs.read() {
+        let step = match msg.unit {
+            MouseScrollUnit::Line => -msg.y * 28.0,
+            MouseScrollUnit::Pixel => -msg.y,
+        };
+        delta_y += step;
+    }
+    if delta_y.abs() <= f32::EPSILON {
+        return;
+    }
+
+    let mut hovered_target = None;
+    let mut modal_target = None;
+    for (entity, hovered, _, _) in &mut scroll_q {
+        if hovered.get() {
+            hovered_target = Some(entity);
+            break;
+        }
+        if modal_target.is_none() {
+            modal_target = Some(entity);
+        }
+    }
+    let target = hovered_target.or_else(|| {
+        if ui_state.active_modal != ActiveModal::None {
+            modal_target
+        } else {
+            None
+        }
+    });
+    let Some(target) = target else {
+        return;
+    };
+    let Ok((_, _, computed, mut scroll_pos)) = scroll_q.get_mut(target) else {
+        return;
+    };
+    let inv_scale = computed.inverse_scale_factor();
+    let max_scroll =
+        (computed.content_size().y * inv_scale - computed.size().y * inv_scale).max(0.0);
+    scroll_pos.y = (scroll_pos.y + delta_y).clamp(0.0, max_scroll);
+}
+
 /// Shared query type used by [`ui_blocks_world_input`] across `input.rs` and UI systems.
 #[allow(clippy::type_complexity)]
 pub type UiBlockQuery<'w, 's> =
@@ -422,6 +476,7 @@ impl Plugin for GameUiPlugin {
             .init_resource::<minimap::MinimapBlipPool>()
             .init_resource::<MinimapPanState>()
             .add_message::<UiToastMessage>()
+            .add_message::<MouseWheel>()
             .add_observer(actions::handle_ui_button_clicks)
             .add_systems(
                 Startup,
@@ -466,6 +521,7 @@ impl Plugin for GameUiPlugin {
                         alerts::update_hud_alert_stack_system,
                         minimap::update_minimap,
                         modals::rebuild_modal_if_dirty,
+                        scroll_ui_containers_system,
                         handle_toast_messages_system,
                         animate_toasts_system,
                         animate_ui_buttons_system,

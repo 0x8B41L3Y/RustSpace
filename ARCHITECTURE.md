@@ -112,7 +112,7 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
   - `mod.rs`: `ProceduralAudioPlugin` (44.1 kHz PCM WAV synth startup init with full `drain_any` message draining), `AudioCategory`, `SoundId`, `UiSoundEvent`, `SynthAudioAssets`, and `AudioCooldowns`.
   - `systems.rs`: Polyphony-throttled combat/world, boss/telegraph, raid-alert, and UI audio routing systems.
   - `synth/mod.rs` + `weapons.rs` / `explosions.rs` / `abilities.rs` / `feedback.rs` / `boss.rs`: Pure procedural PCM synthesis, RIFF/WAVE encoding, DSP helpers, and WAV validity tests.
-- `ui/mod.rs` / `theme.rs` / `widgets.rs` / `modals.rs`: `GameUiPlugin`, `UiState`, `UiAction`, `BlocksWorldInput` + `UiBlockQuery` / `ui_blocks_world_input`, `player_can_swap_loadout`, `compute_live_empire_supply`, shared builders, dirty-flag modal lifecycle (quantized transit signature) & guarded hotkeys.
+- `ui/mod.rs` / `theme.rs` / `widgets.rs` / `modals.rs`: `GameUiPlugin`, `UiState`, `UiAction`, `BlocksWorldInput` + `UiBlockQuery` / `ui_blocks_world_input`, `UiScrollable` + `scroll_ui_containers_system` (mouse-wheel modal list scrolling), `player_can_swap_loadout`, `compute_live_empire_supply`, shared builders, dirty-flag modal lifecycle (quantized transit signature) & guarded hotkeys.
 - `ui/hud/`:
   - `mod.rs`: `HudAnimationState`, `set_text_if_changed`.
   - `spawn.rs` / `spawn_panels.rs`: Main HUD layout, Defense/Outpost build bars, tactical Hub/Factory inspector shells.

@@ -1,9 +1,12 @@
 //! `QUESTS` tab content: pagination, bulk Claim All, and 5-per-page quest cards.
 
+use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
+use bevy::ui::ScrollPosition;
 use domain::guide::quest_tip;
 use domain::quests::{QuestReward, QuestStateData, quest_definition};
 
+use super::super::UiScrollable;
 use super::super::theme::{AMBER_BORDER, CYAN_BORDER, DIM_BORDER, EMERALD_BORDER, UiButtonStyle};
 use super::super::widgets::{spawn_card, spawn_label, spawn_small_button, spawn_styled_button};
 use super::UiAction;
@@ -103,15 +106,20 @@ pub(super) fn spawn_quests_tab(
 
     // Scrollable 5-card list
     parent
-        .spawn(Node {
-            flex_direction: FlexDirection::Column,
-            flex_grow: 1.0,
-            min_height: Val::Px(0.0),
-            row_gap: Val::Px(8.0),
-            overflow: Overflow::scroll_y(),
-            padding: UiRect::right(Val::Px(4.0)),
-            ..default()
-        })
+        .spawn((
+            UiScrollable,
+            ScrollPosition::default(),
+            Hovered::default(),
+            Node {
+                flex_direction: FlexDirection::Column,
+                flex_grow: 1.0,
+                min_height: Val::Px(0.0),
+                row_gap: Val::Px(8.0),
+                overflow: Overflow::scroll_y(),
+                padding: UiRect::right(Val::Px(4.0)),
+                ..default()
+            },
+        ))
         .with_children(|list| {
             for id in page_ids {
                 let def = quest_definition(id);

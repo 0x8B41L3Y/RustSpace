@@ -130,7 +130,7 @@ pub fn quest_tip(id: QuestId) -> String {
         QuestId::IndustrialLoop => {
             let smelter = factory_stats(FactoryKind::ScrapSmelter);
             format!(
-                "Factories refine {} Ore per cycle into credits, scrap, ammo, or ships—even off-screen up to {:.0} minutes of catch-up.",
+                "Factories refine {} Ore per cycle into credits, scrap, ammo, or ships - even off-screen up to {:.0} minutes of catch-up.",
                 smelter.ore_per_cycle,
                 OFFSCREEN_CATCHUP_MAX_SECS / 60.0
             )
@@ -225,11 +225,11 @@ pub fn guide_sections() -> Vec<GuideSection> {
                     MAX_UPGRADE_TIER
                 ),
                 format!(
-                    "Weapon Emitters: {}, {}, {}, {} — switch anytime in the Hangar or via emitter hotkeys.",
+                    "Weapon Emitters: {}, {}, {}, {} - switch anytime in the Hangar or via emitter hotkeys.",
                     pulse.name, flak.name, mortar.name, railgun.name
                 ),
                 format!(
-                    "Shield Modulators: {}, {}, {} — swap after {:.0}s out of combat.",
+                    "Shield Modulators: {}, {}, {} - swap after {:.0}s out of combat.",
                     deflector.name, reactive.name, bulwark.name, SHIELD_MODULATOR_COMBAT_LOCK_SECS
                 ),
             ],
@@ -245,7 +245,7 @@ pub fn guide_sections() -> Vec<GuideSection> {
                     "Press Tab to toggle Tactical RTS View: box-select ships, bind Ctrl+1-4 groups, and issue Move/Attack/Garrison orders (max {} units/sector).",
                     MAX_SECTOR_FLEET_UNITS
                 ),
-                "Fleet Stances — Escort [Z], Engage [X], Hold [V] — control engagement behavior when escorting or defending outposts.".to_string(),
+                "Fleet Stances - Escort [Z], Engage [X], Hold [V] - control engagement behavior when escorting or defending outposts.".to_string(),
                 "Dispatch Sector Sweep task forces from the Empire modal to patrol contested sectors and auto-reinforce from Reserve.".to_string(),
             ],
         },
@@ -485,9 +485,15 @@ mod tests {
         assert_eq!(sections.len(), 5);
         for section in &sections {
             assert!(!section.title.trim().is_empty());
+            assert!(
+                section.title.is_ascii(),
+                "non-ASCII guide title: {}",
+                section.title
+            );
             assert!(!section.lines.is_empty());
             for line in &section.lines {
                 assert!(!line.trim().is_empty());
+                assert!(line.is_ascii(), "non-ASCII guide line: {line}");
             }
         }
         assert!(sections[0].lines[0].contains(&ROCKET_MAX_CAPACITY.to_string()));

@@ -6,7 +6,9 @@ mod quests_tab;
 use bevy::prelude::*;
 use domain::quests::QuestStateData;
 
-use super::widgets::{ModalShellConfig, spawn_modal_shell, spawn_small_button, spawn_tab_pill};
+use super::widgets::{
+    ModalShellConfig, spawn_label, spawn_modal_shell, spawn_small_button, spawn_tab_pill,
+};
 use super::{QuestsTab, UiAction, UiState};
 
 pub(super) fn spawn_quests_modal(
@@ -18,6 +20,12 @@ pub(super) fn spawn_quests_modal(
         commands,
         ModalShellConfig::large("QUESTS & GUIDE"),
         |hdr| {
+            spawn_label(
+                hdr,
+                "Scroll with mouse wheel",
+                10.5,
+                Color::srgb(0.60, 0.70, 0.80),
+            );
             spawn_small_button(hdr, "CLOSE [ESC / L]", UiAction::CloseModal);
         },
         |root| {
