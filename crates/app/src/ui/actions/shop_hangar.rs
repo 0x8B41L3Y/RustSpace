@@ -25,7 +25,7 @@ use crate::save_io::{SaveUiCommand, list_save_files};
 
 use super::super::theme::{FLASH_AMBER, FLASH_CYAN, FLASH_GREEN, FLASH_RED};
 use super::super::toast::ToastKind;
-use super::super::{SettingsTab, UiAction};
+use super::super::{ActiveModal, SettingsTab, UiAction};
 use super::{ClickResult, UiActionMessages, UiActionResources, toast};
 
 pub(super) fn handle_shop_and_hangar(
@@ -471,6 +471,61 @@ pub(super) fn handle_settings_and_save(
             res.ui_state.modal_dirty = true;
             (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
+        UiAction::ChooseFirstBootGraphicsPreset(preset) => {
+            res.settings.0.apply_graphics_preset(*preset);
+            res.ui_state.active_modal = ActiveModal::None;
+            res.ui_state.modal_dirty = true;
+            toast(
+                &mut msgs.toasts,
+                ToastKind::Info,
+                format!(
+                    "Graphics Preset: {} (adjustable anytime in Settings [O])",
+                    preset.label()
+                ),
+            );
+            (FLASH_CYAN, Some(UiSoundEvent::Success))
+        }
+        UiAction::ApplyGraphicsPreset(preset) => {
+            res.settings.0.apply_graphics_preset(*preset);
+            res.ui_state.modal_dirty = true;
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::SetBackdropQuality(q) => {
+            res.settings.graphics.backdrop_quality = *q;
+            res.settings.graphics_preset_chosen = true;
+            res.ui_state.modal_dirty = true;
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::SetShieldShaderMode(m) => {
+            res.settings.graphics.shield_shaders = *m;
+            res.settings.graphics_preset_chosen = true;
+            res.ui_state.modal_dirty = true;
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::SetRibbonQuality(q) => {
+            res.settings.graphics.engine_ribbons = *q;
+            res.settings.graphics_preset_chosen = true;
+            res.ui_state.modal_dirty = true;
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::SetLightPoolMode(m) => {
+            res.settings.graphics.light_pools = *m;
+            res.settings.graphics_preset_chosen = true;
+            res.ui_state.modal_dirty = true;
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::SetArticulatedParts(enabled) => {
+            res.settings.graphics.articulated_parts = *enabled;
+            res.settings.graphics_preset_chosen = true;
+            res.ui_state.modal_dirty = true;
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
+        UiAction::SetVfxDensity(d) => {
+            res.settings.graphics.vfx_density = *d;
+            res.settings.graphics_preset_chosen = true;
+            res.ui_state.modal_dirty = true;
+            (FLASH_CYAN, Some(UiSoundEvent::Click))
+        }
         UiAction::SetScreenShake(enabled) => {
             res.settings.screen_shake = *enabled;
             res.ui_state.modal_dirty = true;
@@ -585,7 +640,10 @@ pub(super) fn handle_settings_and_save(
             (FLASH_CYAN, sound)
         }
         UiAction::ResetSettings => {
-            res.settings.0 = DisplaySettings::default();
+            res.settings.0 = DisplaySettings {
+                graphics_preset_chosen: true,
+                ..DisplaySettings::default()
+            };
             res.ui_state.modal_dirty = true;
             toast(
                 &mut msgs.toasts,

@@ -8,10 +8,11 @@ use domain::boss::boss_profile;
 use domain::config::alien_hit_radius;
 use domain::models::AlienType;
 use domain::progression::ship_hull_def;
+use domain::settings::LightPoolMode;
 use sim::{
     Alien, AlienDestroyedMessage, AlienHitMessage, Boss, BossShieldPylon, ChainLightningMessage,
     DefenseWaveClearedMessage, EmpBurstMessage, FleetOrderIssuedMessage, FleetUnitDestroyedMessage,
-    HomingRocket, LootCollectedMessage, MineDetonatedMessage, MortarExplodedMessage,
+    LootCollectedMessage, MineDetonatedMessage, MortarExplodedMessage,
     OutpostStructurePlacedMessage, Player, PlayerDashMessage, PlayerDestroyedMessage,
     PlayerHitMessage, PlayerLoadout, Position2D, RailgunFiredMessage, RocketExplodedMessage,
     SectorChangedMessage, ShieldDrainMessage, ThornsArcMessage,
@@ -23,9 +24,10 @@ use crate::visuals::VectorAssets;
 
 use super::floating_text::{spawn_damage_number, spawn_loot_popup};
 use super::{
-    BeamVfx, DebrisShardVfx, ExpandingRingVfx, FIXED_TRAIL_INTERVAL_SECS, FloatingTextVfx,
-    HitFlash, MAX_ACTIVE_DEBRIS_SHARDS, MAX_ACTIVE_FLOATING_TEXT, MAX_ACTIVE_PARTICLES,
-    ParticleVfx, ShieldRippleVfx, VfxAssets, VfxRng, alien_class_hdr_color,
+    BeamVfx, DebrisShardVfx, ExpandingRingVfx, FloatingTextVfx, HitFlash, LightPoolVfx,
+    MAX_ACTIVE_DEBRIS_SHARDS, MAX_ACTIVE_FLOATING_TEXT, MAX_ACTIVE_LIGHT_POOLS,
+    MAX_ACTIVE_PARTICLES, ParticleVfx, ShieldRippleVfx, VfxAssets, VfxRng, alien_class_hdr_color,
+    spawn_impact_light_pool,
 };
 
 #[derive(SystemParam)]
@@ -70,12 +72,23 @@ pub(super) fn spawn_combat_vfx_from_messages(
     particles_q: Query<(), With<ParticleVfx>>,
     debris_q: Query<(), With<DebrisShardVfx>>,
     texts_q: Query<(), With<FloatingTextVfx>>,
+    pools_q: Query<(), With<LightPoolVfx>>,
     mut msgs: VfxMessageReaders,
 ) {
     let player_info = player_q.single().ok().map(|(e, p)| (e, p.0));
-    let mut particle_budget = MAX_ACTIVE_PARTICLES.saturating_sub(particles_q.iter().len());
-    let mut debris_budget = MAX_ACTIVE_DEBRIS_SHARDS.saturating_sub(debris_q.iter().len());
+    let vfx_density = settings.graphics.vfx_density;
+    let particle_cap = vfx_density.scaled_cap(MAX_ACTIVE_PARTICLES);
+    let debris_cap = vfx_density.scaled_cap(MAX_ACTIVE_DEBRIS_SHARDS);
+    let mut particle_budget = particle_cap.saturating_sub(particles_q.iter().len());
+    let mut debris_budget = debris_cap.saturating_sub(debris_q.iter().len());
     let mut text_budget = MAX_ACTIVE_FLOATING_TEXT.saturating_sub(texts_q.iter().len());
+    let mut pool_budget = if settings.graphics.light_pools != LightPoolMode::Off {
+        vfx_density
+            .scaled_cap(MAX_ACTIVE_LIGHT_POOLS)
+            .saturating_sub(pools_q.iter().len())
+    } else {
+        0
+    };
 
     // --- 1. Alien Hits: HitFlash + Floating Damage Numbers + Shield-Ripple Arc ---
     for msg in msgs.hit.read() {
@@ -147,14 +160,36 @@ pub(super) fn spawn_combat_vfx_from_messages(
                 shake.intensity = shake.intensity.max(10.5);
             }
         }
+        let pool_mat = match msg.alien_type {
+            AlienType::Juggernaut | AlienType::HiveCarrier => {
+                vector_assets.light_pool_purple_mat.clone()
+            }
+            AlienType::Swarmer | AlienType::Skirmisher | AlienType::Mite | AlienType::Sapper => {
+                vector_assets.light_pool_amber_mat.clone()
+            }
+            AlienType::Sniper => vector_assets.light_pool_crimson_mat.clone(),
+            AlienType::AegisWeaver => vector_assets.light_pool_emerald_mat.clone(),
+        };
+        spawn_impact_light_pool(
+            &mut commands,
+            &vector_assets,
+            pool_mat,
+            msg.position,
+            if is_heavy { 165.0 } else { 85.0 },
+            if is_heavy { 0.48 } else { 0.30 },
+            &mut pool_budget,
+        );
 
-        let shard_count = if is_heavy {
+        let base_shard_count = if is_heavy {
             22
         } else if msg.alien_type == AlienType::Mite {
             10
         } else {
             14
         };
+        let shard_count = ((base_shard_count as f32) * vfx_density.scale())
+            .round()
+            .max(3.0) as usize;
         let spawn_count = shard_count.min(debris_budget);
         if spawn_count > 0 {
             spawn_debris_burst(
@@ -179,7 +214,8 @@ pub(super) fn spawn_combat_vfx_from_messages(
             duration: 0.26,
             color: Color::srgb(0.35, 2.5, 3.2),
         });
-        let spawn_count = 14usize.min(debris_budget);
+        let shard_count = ((14.0_f32) * vfx_density.scale()).round().max(3.0) as usize;
+        let spawn_count = shard_count.min(debris_budget);
         if spawn_count > 0 {
             spawn_debris_burst(
                 &mut commands,
@@ -284,7 +320,8 @@ pub(super) fn spawn_combat_vfx_from_messages(
             duration: 0.34,
             color: Color::srgb(3.6, 1.2, 0.35),
         });
-        let spawn_count = 22usize.min(debris_budget);
+        let shard_count = ((22.0_f32) * vfx_density.scale()).round().max(3.0) as usize;
+        let spawn_count = shard_count.min(debris_budget);
         if spawn_count > 0 {
             spawn_debris_burst(
                 &mut commands,
@@ -300,6 +337,15 @@ pub(super) fn spawn_combat_vfx_from_messages(
         if settings.screen_shake {
             shake.intensity = shake.intensity.max(11.0);
         }
+        spawn_impact_light_pool(
+            &mut commands,
+            &vector_assets,
+            vector_assets.light_pool_cyan_mat.clone(),
+            msg.position,
+            190.0,
+            0.52,
+            &mut pool_budget,
+        );
     }
 
     // --- 5. Loot Collected: Floating Pickup Pop-up above Player ---
@@ -342,6 +388,15 @@ pub(super) fn spawn_combat_vfx_from_messages(
             duration: 0.28,
             color: Color::srgb(3.2, 1.3, 0.2),
         });
+        spawn_impact_light_pool(
+            &mut commands,
+            &vector_assets,
+            vector_assets.light_pool_amber_mat.clone(),
+            msg.pos,
+            95.0,
+            0.30,
+            &mut pool_budget,
+        );
     }
 
     for msg in msgs.emp.read() {
@@ -352,6 +407,15 @@ pub(super) fn spawn_combat_vfx_from_messages(
             duration: 0.45,
             color: Color::srgb(0.3, 2.6, 3.4),
         });
+        spawn_impact_light_pool(
+            &mut commands,
+            &vector_assets,
+            vector_assets.light_pool_cyan_mat.clone(),
+            msg.pos,
+            220.0,
+            0.48,
+            &mut pool_budget,
+        );
     }
 
     for msg in msgs.railgun.read() {
@@ -376,6 +440,15 @@ pub(super) fn spawn_combat_vfx_from_messages(
             duration: 0.35,
             color: Color::srgb(3.2, 1.1, 0.2),
         });
+        spawn_impact_light_pool(
+            &mut commands,
+            &vector_assets,
+            vector_assets.light_pool_amber_mat.clone(),
+            msg.pos,
+            150.0,
+            0.38,
+            &mut pool_budget,
+        );
     }
 
     for msg in msgs.chain.read() {
@@ -436,6 +509,15 @@ pub(super) fn spawn_combat_vfx_from_messages(
             duration: 0.38,
             color: Color::srgb(3.4, 0.25, 0.30),
         });
+        spawn_impact_light_pool(
+            &mut commands,
+            &vector_assets,
+            vector_assets.light_pool_crimson_mat.clone(),
+            msg.pos,
+            120.0,
+            0.40,
+            &mut pool_budget,
+        );
     }
 }
 
@@ -477,43 +559,6 @@ pub(super) fn spawn_debris_burst(
             Transform::from_xyz(origin.x, origin.y, 11.0)
                 .with_rotation(Quat::from_rotation_z(angle))
                 .with_scale(Vec3::splat(initial_scale)),
-        ));
-    }
-}
-
-pub(super) fn spawn_rocket_ember_trails(
-    mut commands: Commands,
-    time: Res<Time>,
-    mut trail_timer: Local<f32>,
-    rockets: Query<(&Position2D, &HomingRocket)>,
-    particles_q: Query<(), With<ParticleVfx>>,
-) {
-    if rockets.is_empty() {
-        *trail_timer = 0.0;
-        return;
-    }
-    *trail_timer += time.delta_secs();
-    if *trail_timer < FIXED_TRAIL_INTERVAL_SECS {
-        return;
-    }
-    *trail_timer = (*trail_timer - FIXED_TRAIL_INTERVAL_SECS).min(FIXED_TRAIL_INTERVAL_SECS);
-
-    let mut particle_budget = MAX_ACTIVE_PARTICLES.saturating_sub(particles_q.iter().len());
-    for (pos, rocket) in &rockets {
-        if particle_budget == 0 {
-            break;
-        }
-        particle_budget -= 1;
-        let back = Vec2::new(-rocket.angle.cos(), -rocket.angle.sin());
-        commands.spawn((
-            Sprite::from_color(Color::srgb(3.0, 1.1, 0.2), Vec2::splat(3.5)),
-            Transform::from_xyz(pos.0.x, pos.0.y, 7.5),
-            ParticleVfx {
-                velocity: back * 45.0,
-                elapsed: 0.0,
-                duration: 0.22,
-                base_color: Color::srgb(3.0, 1.1, 0.2),
-            },
         ));
     }
 }

@@ -2,9 +2,11 @@
 
 use bevy::prelude::*;
 use domain::sector::SectorId;
+use domain::settings::BackdropQuality;
 use sim::{ActiveSector, SectorChangedMessage, WorldConfig};
 
 use crate::meshes::build_asteroid_silhouette_mesh;
+use crate::settings::AppSettings;
 
 const STAR_WRAP_W: f32 = 3_600.0;
 const STAR_WRAP_H: f32 = 2_200.0;
@@ -180,6 +182,7 @@ pub fn spawn_initial_sector_backdrop(
     mut commands: Commands,
     active_sector: Res<ActiveSector>,
     config: Res<WorldConfig>,
+    settings: Res<AppSettings>,
     mut clear_color: ResMut<ClearColor>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
@@ -189,6 +192,7 @@ pub fn spawn_initial_sector_backdrop(
         &mut commands,
         active_sector.current,
         &config,
+        settings.graphics.backdrop_quality,
         &mut clear_color,
         &assets,
     );
@@ -199,6 +203,7 @@ pub fn spawn_initial_sector_backdrop(
 pub fn rebuild_backdrop_on_sector_change(
     mut commands: Commands,
     config: Res<WorldConfig>,
+    settings: Res<AppSettings>,
     mut clear_color: ResMut<ClearColor>,
     assets: Res<BackdropAssets>,
     mut sector_msgs: MessageReader<SectorChangedMessage>,
@@ -216,6 +221,7 @@ pub fn rebuild_backdrop_on_sector_change(
         &mut commands,
         last_msg.to,
         &config,
+        settings.graphics.backdrop_quality,
         &mut clear_color,
         &assets,
     );
@@ -225,9 +231,15 @@ fn build_sector_backdrop(
     commands: &mut Commands,
     sector: SectorId,
     config: &WorldConfig,
+    backdrop_quality: BackdropQuality,
     clear_color: &mut ClearColor,
     assets: &BackdropAssets,
 ) {
+    let static_vis = if backdrop_quality == BackdropQuality::Off {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
     let mut seed: u64 = match sector {
         SectorId::FrontierBay => 0xF001_BA77_0001,
         SectorId::AmberBelt => 0xA8BE_4B31_0002,
@@ -260,6 +272,7 @@ fn build_sector_backdrop(
                     Transform::from_xyz(x, y, -16.0)
                         .with_rotation(Quat::from_rotation_z(rot))
                         .with_scale(Vec3::splat(scale)),
+                    static_vis,
                 ));
             }
         }
@@ -297,6 +310,7 @@ fn build_sector_backdrop(
                     Mesh2d(assets.amber_dust_ring_mesh.clone()),
                     MeshMaterial2d(assets.amber_dust_mat.clone()),
                     Transform::from_xyz(x, y, -17.0).with_scale(Vec3::splat(scale)),
+                    static_vis,
                 ));
             }
         }
@@ -313,6 +327,7 @@ fn build_sector_backdrop(
                 Mesh2d(assets.crimson_outer_ring.clone()),
                 MeshMaterial2d(assets.crimson_outer_mat.clone()),
                 Transform::from_xyz(center.x, center.y, -17.0),
+                static_vis,
             ));
             commands.spawn((
                 SectorBackdropEntity,
@@ -323,6 +338,7 @@ fn build_sector_backdrop(
                 Mesh2d(assets.crimson_mid_ring.clone()),
                 MeshMaterial2d(assets.crimson_mid_mat.clone()),
                 Transform::from_xyz(center.x, center.y, -16.0),
+                static_vis,
             ));
             commands.spawn((
                 SectorBackdropEntity,
@@ -333,6 +349,7 @@ fn build_sector_backdrop(
                 Mesh2d(assets.crimson_core_mesh.clone()),
                 MeshMaterial2d(assets.crimson_core_mat.clone()),
                 Transform::from_xyz(center.x, center.y, -15.0),
+                static_vis,
             ));
 
             for _ in 0..12 {
@@ -346,6 +363,7 @@ fn build_sector_backdrop(
                     Transform::from_xyz(x, y, -18.0)
                         .with_rotation(Quat::from_rotation_z(next_f32() * std::f32::consts::TAU))
                         .with_scale(Vec3::splat(scale)),
+                    static_vis,
                 ));
             }
         }
@@ -358,12 +376,14 @@ fn build_sector_backdrop(
                 Mesh2d(assets.defense_outer_ring.clone()),
                 MeshMaterial2d(assets.defense_gold_mat.clone()),
                 Transform::from_xyz(cx, cy, -16.0),
+                static_vis,
             ));
             commands.spawn((
                 SectorBackdropEntity,
                 Mesh2d(assets.defense_inner_ring.clone()),
                 MeshMaterial2d(assets.defense_indigo_mat.clone()),
                 Transform::from_xyz(cx, cy, -16.5),
+                static_vis,
             ));
             for i in 0..6 {
                 let a = (i as f32) * std::f32::consts::FRAC_PI_3;
@@ -377,6 +397,7 @@ fn build_sector_backdrop(
                     }),
                     Transform::from_xyz(cx + a.cos() * 720.0, cy + a.sin() * 720.0, -17.0)
                         .with_rotation(Quat::from_rotation_z(a)),
+                    static_vis,
                 ));
             }
         }

@@ -15,7 +15,7 @@ pub(super) fn handle_quests(
 ) -> ClickResult {
     let out = match action {
         UiAction::OpenQuests => {
-            if res.ui_state.active_modal == ActiveModal::DefenseVictory {
+            if res.ui_state.active_modal.is_mandatory_choice() {
                 return None;
             }
             res.ui_state.active_modal = if res.ui_state.active_modal == ActiveModal::Quests {

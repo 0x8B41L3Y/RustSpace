@@ -1,5 +1,6 @@
 use bevy::prelude::*;
-use domain::models::AlienType;
+use bevy::sprite_render::AlphaMode2d;
+use domain::models::{AlienType, Faction, LaserAmmoType};
 
 use crate::meshes;
 use crate::vfx::alien_class_hdr_color;
@@ -38,6 +39,9 @@ pub struct VectorAssets {
     pub turret_cryo_mesh: Handle<Mesh>,
     pub turret_shield_mesh: Handle<Mesh>,
     pub turret_shield_ring_mesh: Handle<Mesh>,
+    pub turret_dorsal_mesh: Handle<Mesh>,
+    pub turret_heavy_alien_mesh: Handle<Mesh>,
+    pub engine_flame_cone_mesh: Handle<Mesh>,
     pub asteroid_mesh: Handle<Mesh>,
     pub asteroid_core_mesh: Handle<Mesh>,
     pub mining_hub_mesh: Handle<Mesh>,
@@ -50,29 +54,39 @@ pub struct VectorAssets {
     pub factory_core_mesh: Handle<Mesh>,
     pub rocket_mesh: Handle<Mesh>,
     pub mortar_mesh: Handle<Mesh>,
+    pub laser_bolt_plasma_mesh: Handle<Mesh>,
+    pub laser_bolt_cryo_mesh: Handle<Mesh>,
+    pub laser_bolt_acid_mesh: Handle<Mesh>,
+    pub laser_bolt_arc_mesh: Handle<Mesh>,
+    pub laser_bolt_sab_mesh: Handle<Mesh>,
+    pub laser_bolt_enemy_mesh: Handle<Mesh>,
+    pub muzzle_star_mesh: Handle<Mesh>,
+    pub radial_light_pool_mesh: Handle<Mesh>,
     pub bonus_box_mesh: Handle<Mesh>,
     pub cargo_drop_mesh: Handle<Mesh>,
     pub gate_outer_ring_mesh: Handle<Mesh>,
     pub gate_inner_ring_mesh: Handle<Mesh>,
     pub gate_core_mesh: Handle<Mesh>,
 
+    // Shared white material for multi-toned vertex-colored meshes (single 2D batch)
+    pub vertex_color_mat: Handle<ColorMaterial>,
+    // Dedicated alpha-blended white material for batched ribbon trails and engine flame cones
+    pub ribbon_mat: Handle<ColorMaterial>,
+
     // Shared hull & prop materials
-    pub player_mat: Handle<ColorMaterial>,
-    pub valkyrie_mat: Handle<ColorMaterial>,
-    pub bastion_mat: Handle<ColorMaterial>,
-    pub titan_mat: Handle<ColorMaterial>,
     pub player_core_mat: Handle<ColorMaterial>,
     pub aegis_core_mat: Handle<ColorMaterial>,
-    pub freighter_mat: Handle<ColorMaterial>,
     pub freighter_glow_mat: Handle<ColorMaterial>,
-    pub patrol_drone_mat: Handle<ColorMaterial>,
-    pub rocket_mat: Handle<ColorMaterial>,
-    pub mortar_mat: Handle<ColorMaterial>,
-    pub bonus_box_mat: Handle<ColorMaterial>,
-    pub cargo_drop_mat: Handle<ColorMaterial>,
     pub gate_outer_mat: Handle<ColorMaterial>,
     pub gate_inner_mat: Handle<ColorMaterial>,
     pub gate_core_mat: Handle<ColorMaterial>,
+
+    // Shared translucent radial light-pool materials (`AlphaMode2d::Blend`)
+    pub light_pool_cyan_mat: Handle<ColorMaterial>,
+    pub light_pool_amber_mat: Handle<ColorMaterial>,
+    pub light_pool_crimson_mat: Handle<ColorMaterial>,
+    pub light_pool_emerald_mat: Handle<ColorMaterial>,
+    pub light_pool_purple_mat: Handle<ColorMaterial>,
 
     // Shared per-AlienType base materials (eliminates per-entity materials.add churn)
     pub swarmer_mat: Handle<ColorMaterial>,
@@ -93,19 +107,11 @@ pub struct VectorAssets {
     pub debris_player_mat: Handle<ColorMaterial>,
 
     // Shared Personal Fleet unit materials
-    pub fleet_vanguard_mat: Handle<ColorMaterial>,
-    pub fleet_aegis_outer_mat: Handle<ColorMaterial>,
     pub fleet_aegis_inner_mat: Handle<ColorMaterial>,
-    pub fleet_siege_mat: Handle<ColorMaterial>,
 
     // Shared Tower Defense Warp Core & Turret materials
-    pub warp_core_mat: Handle<ColorMaterial>,
     pub warp_core_ring_mat: Handle<ColorMaterial>,
     pub defense_gate_outer_mat: Handle<ColorMaterial>,
-    pub turret_flak_mat: Handle<ColorMaterial>,
-    pub turret_railgun_mat: Handle<ColorMaterial>,
-    pub turret_cryo_mat: Handle<ColorMaterial>,
-    pub turret_shield_mat: Handle<ColorMaterial>,
     pub turret_shield_ring_mat: Handle<ColorMaterial>,
 
     // Shared Asteroid Resource Node & Mining Hub materials
@@ -115,14 +121,9 @@ pub struct VectorAssets {
     pub asteroid_rich_core_mat: Handle<ColorMaterial>,
     pub asteroid_pristine_mat: Handle<ColorMaterial>,
     pub asteroid_pristine_core_mat: Handle<ColorMaterial>,
-    pub mining_hub_mat: Handle<ColorMaterial>,
     pub mining_hub_ring_mat: Handle<ColorMaterial>,
-    pub mining_bot_mat: Handle<ColorMaterial>,
-    pub factory_smelter_mat: Handle<ColorMaterial>,
     pub factory_smelter_core_mat: Handle<ColorMaterial>,
-    pub factory_forge_mat: Handle<ColorMaterial>,
     pub factory_forge_core_mat: Handle<ColorMaterial>,
-    pub factory_shipyard_mat: Handle<ColorMaterial>,
     pub factory_shipyard_core_mat: Handle<ColorMaterial>,
 }
 
@@ -138,6 +139,20 @@ impl VectorAssets {
             AlienType::HiveCarrier => self.hive_carrier_mat.clone(),
             AlienType::Mite => self.mite_mat.clone(),
             AlienType::Sapper => self.sapper_mat.clone(),
+        }
+    }
+
+    #[must_use]
+    pub fn laser_bolt_mesh(&self, faction: Faction, ammo: LaserAmmoType) -> Handle<Mesh> {
+        if faction != Faction::Player {
+            return self.laser_bolt_enemy_mesh.clone();
+        }
+        match ammo {
+            LaserAmmoType::Plasma => self.laser_bolt_plasma_mesh.clone(),
+            LaserAmmoType::Cryo => self.laser_bolt_cryo_mesh.clone(),
+            LaserAmmoType::Acid => self.laser_bolt_acid_mesh.clone(),
+            LaserAmmoType::Arc => self.laser_bolt_arc_mesh.clone(),
+            LaserAmmoType::Sab => self.laser_bolt_sab_mesh.clone(),
         }
     }
 }
@@ -179,6 +194,9 @@ pub fn init_vector_assets(
         turret_cryo_mesh: mesh_assets.add(meshes::build_turret_cryo_mesh()),
         turret_shield_mesh: mesh_assets.add(meshes::build_turret_shield_dome_mesh()),
         turret_shield_ring_mesh: mesh_assets.add(Annulus::new(24.0, 29.0)),
+        turret_dorsal_mesh: mesh_assets.add(meshes::build_turret_dorsal_mesh()),
+        turret_heavy_alien_mesh: mesh_assets.add(meshes::build_turret_heavy_alien_mesh()),
+        engine_flame_cone_mesh: mesh_assets.add(meshes::build_engine_flame_cone_mesh()),
         asteroid_mesh: mesh_assets.add(meshes::build_asteroid_node_mesh()),
         asteroid_core_mesh: mesh_assets.add(meshes::build_asteroid_core_mesh()),
         mining_hub_mesh: mesh_assets.add(meshes::build_mining_hub_mesh()),
@@ -190,31 +208,66 @@ pub fn init_vector_assets(
         factory_shipyard_mesh: mesh_assets.add(meshes::build_fleet_shipyard_mesh()),
         factory_core_mesh: mesh_assets.add(Circle::new(8.5)),
         rocket_mesh: mesh_assets.add(meshes::build_rocket_mesh()),
-        mortar_mesh: mesh_assets.add(Circle::new(9.0)),
+        mortar_mesh: mesh_assets.add(meshes::build_mortar_orb_mesh()),
+        laser_bolt_plasma_mesh: mesh_assets.add(meshes::build_laser_bolt_mesh([3.2, 0.55, 0.25])),
+        laser_bolt_cryo_mesh: mesh_assets.add(meshes::build_laser_bolt_mesh([0.45, 2.4, 3.4])),
+        laser_bolt_acid_mesh: mesh_assets.add(meshes::build_laser_bolt_mesh([0.65, 3.0, 0.45])),
+        laser_bolt_arc_mesh: mesh_assets.add(meshes::build_laser_bolt_mesh([2.4, 2.9, 3.4])),
+        laser_bolt_sab_mesh: mesh_assets.add(meshes::build_laser_bolt_mesh([2.4, 0.55, 3.4])),
+        laser_bolt_enemy_mesh: mesh_assets.add(meshes::build_laser_bolt_mesh([0.45, 2.9, 0.85])),
+        muzzle_star_mesh: mesh_assets.add(meshes::build_muzzle_star_mesh()),
+        radial_light_pool_mesh: mesh_assets.add(meshes::build_radial_light_pool_mesh()),
         bonus_box_mesh: mesh_assets.add(meshes::build_bonus_box_mesh()),
         cargo_drop_mesh: mesh_assets.add(meshes::build_cargo_drop_mesh()),
         gate_outer_ring_mesh: mesh_assets.add(Annulus::new(94.0, 106.0)),
         gate_inner_ring_mesh: mesh_assets.add(Annulus::new(62.0, 72.0)),
         gate_core_mesh: mesh_assets.add(Circle::new(26.0)),
 
-        player_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.45, 2.1, 2.8))),
-        valkyrie_mat: materials.add(ColorMaterial::from_color(Color::srgb(1.4, 2.6, 3.2))),
-        bastion_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.55, 1.8, 2.4))),
-        titan_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.45, 1.5, 2.9))),
+        vertex_color_mat: materials.add(ColorMaterial {
+            color: Color::WHITE,
+            alpha_mode: AlphaMode2d::Blend,
+            ..default()
+        }),
+        ribbon_mat: materials.add(ColorMaterial {
+            color: Color::WHITE,
+            alpha_mode: AlphaMode2d::Blend,
+            ..default()
+        }),
+
         player_core_mat: materials.add(ColorMaterial::from_color(Color::srgb(2.6, 3.2, 3.8))),
         aegis_core_mat: materials.add(ColorMaterial::from_color(Color::srgb(1.4, 3.2, 3.2))),
-        freighter_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.55, 0.85, 1.15))),
         freighter_glow_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.35, 1.8, 2.4))),
-        patrol_drone_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.35, 1.9, 1.6))),
-        rocket_mat: materials.add(ColorMaterial::from_color(Color::srgb(3.2, 1.4, 0.25))),
-        mortar_mat: materials.add(ColorMaterial::from_color(Color::srgb(3.2, 1.3, 0.25))),
-        bonus_box_mat: materials.add(ColorMaterial::from_color(Color::srgb(2.8, 2.3, 0.45))),
-        cargo_drop_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.45, 2.7, 1.5))),
         gate_outer_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.30, 2.4, 3.2))),
         gate_inner_mat: materials.add(ColorMaterial::from_color(Color::srgb(1.9, 0.45, 3.2))),
         gate_core_mat: materials.add(ColorMaterial::from_color(Color::srgba(
             0.35, 1.6, 2.4, 0.35,
         ))),
+
+        light_pool_cyan_mat: materials.add(ColorMaterial {
+            color: Color::linear_rgba(0.35, 2.6, 3.6, 0.28),
+            alpha_mode: AlphaMode2d::Blend,
+            ..default()
+        }),
+        light_pool_amber_mat: materials.add(ColorMaterial {
+            color: Color::linear_rgba(3.4, 1.8, 0.35, 0.28),
+            alpha_mode: AlphaMode2d::Blend,
+            ..default()
+        }),
+        light_pool_crimson_mat: materials.add(ColorMaterial {
+            color: Color::linear_rgba(3.6, 0.40, 0.55, 0.30),
+            alpha_mode: AlphaMode2d::Blend,
+            ..default()
+        }),
+        light_pool_emerald_mat: materials.add(ColorMaterial {
+            color: Color::linear_rgba(0.25, 2.9, 1.9, 0.24),
+            alpha_mode: AlphaMode2d::Blend,
+            ..default()
+        }),
+        light_pool_purple_mat: materials.add(ColorMaterial {
+            color: Color::linear_rgba(2.5, 0.45, 3.4, 0.28),
+            alpha_mode: AlphaMode2d::Blend,
+            ..default()
+        }),
 
         swarmer_mat: materials.add(ColorMaterial::from_color(alien_class_hdr_color(
             AlienType::Swarmer,
@@ -241,28 +294,21 @@ pub fn init_vector_assets(
             AlienType::Sapper,
         ))),
 
-        hit_flash_mat: materials.add(ColorMaterial::from_color(Color::srgb(4.0, 4.0, 4.0))),
-        chilled_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.4, 2.4, 3.2))),
-        corroded_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.6, 2.8, 0.4))),
+        hit_flash_mat: materials.add(ColorMaterial::from_color(Color::linear_rgb(9.0, 9.0, 9.0))),
+        chilled_mat: materials.add(ColorMaterial::from_color(Color::linear_rgb(0.45, 2.2, 3.8))),
+        corroded_mat: materials.add(ColorMaterial::from_color(Color::linear_rgb(
+            0.55, 3.0, 0.45,
+        ))),
         mine_unarmed_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.85, 0.14, 0.18))),
         mine_armed_mat: materials.add(ColorMaterial::from_color(Color::srgb(3.2, 0.28, 0.30))),
         debris_player_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.45, 2.4, 3.2))),
 
-        fleet_vanguard_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.85, 2.5, 3.2))),
-        fleet_aegis_outer_mat: materials
-            .add(ColorMaterial::from_color(Color::srgb(0.25, 2.8, 2.1))),
         fleet_aegis_inner_mat: materials
             .add(ColorMaterial::from_color(Color::srgb(0.85, 3.2, 2.9))),
-        fleet_siege_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.42, 1.55, 2.65))),
 
-        warp_core_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.55, 2.8, 3.4))),
         warp_core_ring_mat: materials.add(ColorMaterial::from_color(Color::srgb(3.2, 2.2, 0.45))),
         defense_gate_outer_mat: materials
             .add(ColorMaterial::from_color(Color::srgb(3.1, 2.1, 0.45))),
-        turret_flak_mat: materials.add(ColorMaterial::from_color(Color::srgb(2.6, 1.75, 0.45))),
-        turret_railgun_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.45, 2.7, 3.4))),
-        turret_cryo_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.55, 2.4, 3.6))),
-        turret_shield_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.30, 2.6, 1.9))),
         turret_shield_ring_mat: materials.add(ColorMaterial::from_color(Color::srgba(
             0.25, 2.8, 2.2, 0.45,
         ))),
@@ -278,18 +324,11 @@ pub fn init_vector_assets(
             .add(ColorMaterial::from_color(Color::srgb(0.72, 0.30, 1.25))),
         asteroid_pristine_core_mat: materials
             .add(ColorMaterial::from_color(Color::srgb(3.0, 0.65, 3.2))),
-        mining_hub_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.45, 1.45, 1.95))),
         mining_hub_ring_mat: materials.add(ColorMaterial::from_color(Color::srgb(2.5, 1.85, 0.38))),
-        mining_bot_mat: materials.add(ColorMaterial::from_color(Color::srgb(2.4, 2.0, 0.55))),
-        factory_smelter_mat: materials
-            .add(ColorMaterial::from_color(Color::srgb(1.85, 0.72, 0.22))),
         factory_smelter_core_mat: materials
             .add(ColorMaterial::from_color(Color::srgb(3.2, 1.55, 0.30))),
-        factory_forge_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.32, 1.35, 2.65))),
         factory_forge_core_mat: materials
             .add(ColorMaterial::from_color(Color::srgb(0.65, 2.75, 3.4))),
-        factory_shipyard_mat: materials
-            .add(ColorMaterial::from_color(Color::srgb(0.28, 1.95, 1.45))),
         factory_shipyard_core_mat: materials
             .add(ColorMaterial::from_color(Color::srgb(0.45, 3.0, 2.45))),
     });

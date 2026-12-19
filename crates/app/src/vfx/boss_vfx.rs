@@ -3,6 +3,7 @@
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use domain::boss::{BossPhase, boss_profile};
+use domain::settings::LightPoolMode;
 use sim::{
     BossDefeatedMessage, BossLockdownBrokenMessage, BossPhaseChangedMessage,
     BossPylonDestroyedMessage, StrongholdBarrierBrokenMessage, StrongholdCoreDestroyedMessage,
@@ -14,7 +15,10 @@ use crate::settings::AppSettings;
 use crate::visuals::VectorAssets;
 
 use super::spawners::spawn_debris_burst;
-use super::{ExpandingRingVfx, FloatingTextVfx, VfxAssets, VfxRng};
+use super::{
+    ExpandingRingVfx, FloatingTextVfx, LightPoolVfx, MAX_ACTIVE_LIGHT_POOLS, VfxAssets, VfxRng,
+    spawn_impact_light_pool,
+};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_boss_vfx_system(
@@ -24,6 +28,7 @@ pub(super) fn spawn_boss_vfx_system(
     vector_assets: Res<VectorAssets>,
     mut shake: ResMut<CameraShake>,
     mut rng: ResMut<VfxRng>,
+    pools_q: Query<(), With<LightPoolVfx>>,
     mut phase_msgs: MessageReader<BossPhaseChangedMessage>,
     mut pylon_msgs: MessageReader<BossPylonDestroyedMessage>,
     mut lockdown_msgs: MessageReader<BossLockdownBrokenMessage>,
@@ -32,11 +37,25 @@ pub(super) fn spawn_boss_vfx_system(
     mut sh_barrier_msgs: MessageReader<StrongholdBarrierBrokenMessage>,
     mut sh_core_msgs: MessageReader<StrongholdCoreDestroyedMessage>,
 ) {
+    let mut pool_budget = if settings.graphics.light_pools != LightPoolMode::Off {
+        settings
+            .graphics
+            .vfx_density
+            .scaled_cap(MAX_ACTIVE_LIGHT_POOLS)
+            .saturating_sub(pools_q.iter().len())
+    } else {
+        0
+    };
     for msg in phase_msgs.read() {
         let color = match msg.phase {
             BossPhase::Phase1Pressure => Color::srgb(3.0, 1.8, 0.35),
             BossPhase::Phase2ShieldLockdown => Color::srgb(0.45, 2.8, 3.6),
             BossPhase::Phase3Overdrive => Color::srgb(3.6, 0.35, 0.95),
+        };
+        let pool_mat = match msg.phase {
+            BossPhase::Phase1Pressure => vector_assets.light_pool_amber_mat.clone(),
+            BossPhase::Phase2ShieldLockdown => vector_assets.light_pool_cyan_mat.clone(),
+            BossPhase::Phase3Overdrive => vector_assets.light_pool_crimson_mat.clone(),
         };
         commands.spawn(ExpandingRingVfx {
             origin: msg.pos,
@@ -45,6 +64,15 @@ pub(super) fn spawn_boss_vfx_system(
             duration: 0.55,
             color,
         });
+        spawn_impact_light_pool(
+            &mut commands,
+            &vector_assets,
+            pool_mat,
+            msg.pos,
+            260.0,
+            0.58,
+            &mut pool_budget,
+        );
         let label = match msg.phase {
             BossPhase::Phase1Pressure => "BOSS ENGAGED",
             BossPhase::Phase2ShieldLockdown => "SHIELD LOCKDOWN!",
@@ -154,6 +182,26 @@ pub(super) fn spawn_boss_vfx_system(
         if settings.screen_shake {
             shake.intensity = shake.intensity.max(16.0);
         }
+        let pool_mat = match msg.profile {
+            domain::boss::BossProfileId::AmberOverseer => {
+                vector_assets.light_pool_amber_mat.clone()
+            }
+            domain::boss::BossProfileId::CrimsonLeviathan => {
+                vector_assets.light_pool_crimson_mat.clone()
+            }
+            domain::boss::BossProfileId::GalaxyGateWarden => {
+                vector_assets.light_pool_purple_mat.clone()
+            }
+        };
+        spawn_impact_light_pool(
+            &mut commands,
+            &vector_assets,
+            pool_mat,
+            msg.pos,
+            260.0,
+            0.70,
+            &mut pool_budget,
+        );
     }
 
     for msg in sh_pylon_msgs.read() {
@@ -219,5 +267,20 @@ pub(super) fn spawn_boss_vfx_system(
         if settings.screen_shake {
             shake.intensity = shake.intensity.max(15.0);
         }
+        let pool_mat = match msg.boss_profile {
+            domain::boss::BossProfileId::CrimsonLeviathan => {
+                vector_assets.light_pool_crimson_mat.clone()
+            }
+            _ => vector_assets.light_pool_amber_mat.clone(),
+        };
+        spawn_impact_light_pool(
+            &mut commands,
+            &vector_assets,
+            pool_mat,
+            msg.core_pos,
+            240.0,
+            0.68,
+            &mut pool_budget,
+        );
     }
 }

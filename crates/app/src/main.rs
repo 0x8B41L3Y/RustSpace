@@ -13,6 +13,7 @@ mod input;
 mod meshes;
 mod save_io;
 mod settings;
+mod shaders;
 mod stronghold_visuals;
 mod ui;
 mod vfx;
@@ -78,6 +79,7 @@ fn main() {
             DisplaySettingsPlugin {
                 initial: initial_settings,
             },
+            shaders::CustomShadersPlugin,
             audio::ProceduralAudioPlugin,
             CombatVfxPlugin,
             save_io::SavePersistencePlugin,
@@ -137,9 +139,15 @@ fn main() {
                     ),
                     visuals::sync_player_orientation_and_thrusters
                         .run_if(sim::systems::sim_is_playing),
+                    visuals::attach_wing_bank_trackers_system,
+                    visuals::update_articulated_turrets_system,
+                    visuals::update_counter_spin_rings_system,
+                    visuals::update_wing_banking_system,
+                    visuals::update_engine_flame_cones_system,
                     visuals::animate_gates_and_loot_visuals.run_if(sim::systems::sim_is_playing),
                     visuals::animate_mines_and_weavers.run_if(sim::systems::sim_is_playing),
                     visuals::sync_npc_nameplates,
+                    vfx::sync_ambient_light_pools_system,
                     visuals::update_alien_materials_and_hit_flash
                         .run_if(sim::systems::sim_is_playing),
                     boss_visuals::animate_boss_and_pylons_and_hit_flash

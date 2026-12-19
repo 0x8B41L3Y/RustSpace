@@ -4,6 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::{Rect, Vec2D, WorldBounds};
 
+mod graphics;
+
+pub use graphics::*;
+
 pub const UI_SCALE_MIN: f32 = 0.80;
 pub const UI_SCALE_MAX: f32 = 1.50;
 pub const UI_SCALE_STEP: f32 = 0.10;
@@ -351,11 +355,11 @@ pub fn minimap_top_left_to_world(
     minimap_to_world(local_x, map_h - local_y_from_top, map_w, map_h, bounds)
 }
 
-const fn default_true() -> bool {
+pub(crate) const fn default_true() -> bool {
     true
 }
 
-/// Safe, non-destructive display, HUD, scaling, performance, and audio preferences.
+/// Safe, non-destructive display, HUD, scaling, performance, graphics, and audio preferences.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DisplaySettings {
@@ -371,6 +375,8 @@ pub struct DisplaySettings {
     pub show_tooltips: bool,
     #[serde(default = "default_true")]
     pub show_hints: bool,
+    pub graphics_preset_chosen: bool,
+    pub graphics: GraphicsSettings,
     pub hud: HudSettings,
     pub audio: AudioSettings,
 }
@@ -387,6 +393,8 @@ impl Default for DisplaySettings {
             show_damage_numbers: true,
             show_tooltips: true,
             show_hints: true,
+            graphics_preset_chosen: false,
+            graphics: GraphicsSettings::default(),
             hud: HudSettings::default(),
             audio: AudioSettings::default(),
         }
@@ -418,9 +426,27 @@ impl DisplaySettings {
             show_damage_numbers: self.show_damage_numbers,
             show_tooltips: self.show_tooltips,
             show_hints: self.show_hints,
+            graphics_preset_chosen: self.graphics_preset_chosen,
+            graphics: self.graphics,
             hud: self.hud,
             audio: self.audio.sanitized(),
         }
+    }
+
+    /// Applies `preset` to `bloom_preset` and `graphics`, marking the initial picker complete.
+    pub fn apply_graphics_preset(&mut self, preset: GraphicsPreset) {
+        self.bloom_preset = preset.default_bloom_preset();
+        self.graphics = GraphicsSettings::from_preset(preset);
+        self.graphics_preset_chosen = true;
+    }
+
+    /// Returns the matching [`GraphicsPreset`] when bloom and all effects align, or `None` if customized.
+    #[must_use]
+    pub fn active_graphics_preset(&self) -> Option<GraphicsPreset> {
+        ALL_GRAPHICS_PRESETS.into_iter().find(|&preset| {
+            self.bloom_preset == preset.default_bloom_preset()
+                && self.graphics == GraphicsSettings::from_preset(preset)
+        })
     }
 }
 
@@ -438,6 +464,11 @@ mod tests {
         assert!(d.screen_shake);
         assert!(!d.show_fps_overlay);
         assert!(d.show_damage_numbers);
+        assert!(!d.graphics_preset_chosen);
+        assert_eq!(
+            d.graphics,
+            GraphicsSettings::from_preset(GraphicsPreset::Balanced)
+        );
         assert_eq!(d.hud, HudSettings::default());
         assert_eq!(d.hud.minimap_size, MinimapSize::Normal);
         assert!(d.hud.show_ship_bars);
@@ -529,6 +560,8 @@ mod tests {
             show_damage_numbers: false,
             show_tooltips: true,
             show_hints: true,
+            graphics_preset_chosen: true,
+            graphics: GraphicsSettings::from_preset(GraphicsPreset::Quality),
             hud: HudSettings {
                 minimap_size: MinimapSize::Xl,
                 show_ship_bars: false,

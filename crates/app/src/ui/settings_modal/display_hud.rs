@@ -3,8 +3,8 @@
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use domain::settings::{
-    ALL_MINIMAP_SIZES, BloomPreset, CAMERA_ZOOM_PRESETS, DisplaySettings, FpsLimit, UI_SCALE_MAX,
-    UI_SCALE_MIN, UI_SCALE_STEP,
+    ALL_MINIMAP_SIZES, CAMERA_ZOOM_PRESETS, DisplaySettings, FpsLimit, UI_SCALE_MAX, UI_SCALE_MIN,
+    UI_SCALE_STEP,
 };
 
 use super::super::UiAction;
@@ -113,39 +113,6 @@ pub(super) fn spawn_display_tab(root: &mut ChildSpawnerCommands, settings: &Disp
                 spawn_preset_pill(pills, limit.label(), selected, UiAction::SetFpsLimit(limit));
             }
         },
-    );
-
-    // Row 4: HDR Bloom
-    spawn_setting_row(
-        root,
-        "HDR Bloom",
-        "Controls neon glow intensity around ships, beams, and explosions.",
-        |pills| {
-            let presets = [
-                BloomPreset::Off,
-                BloomPreset::Subtle,
-                BloomPreset::Normal,
-                BloomPreset::High,
-            ];
-            for preset in presets {
-                let selected = settings.bloom_preset == preset;
-                spawn_preset_pill(
-                    pills,
-                    preset.label(),
-                    selected,
-                    UiAction::SetBloomPreset(preset),
-                );
-            }
-        },
-    );
-
-    // Row 5: Screen Shake
-    spawn_on_off_row(
-        root,
-        "Screen Shake",
-        "Camera recoil impulse on heavy weapon discharges such as Railgun shots.",
-        settings.screen_shake,
-        UiAction::SetScreenShake,
     );
 
     spawn_settings_footer(root);

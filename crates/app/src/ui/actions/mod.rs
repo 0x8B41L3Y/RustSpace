@@ -268,6 +268,14 @@ pub(super) fn handle_ui_button_clicks(
         | UiAction::SetCameraZoom(_)
         | UiAction::SetFpsLimit(_)
         | UiAction::SetBloomPreset(_)
+        | UiAction::ChooseFirstBootGraphicsPreset(_)
+        | UiAction::ApplyGraphicsPreset(_)
+        | UiAction::SetBackdropQuality(_)
+        | UiAction::SetShieldShaderMode(_)
+        | UiAction::SetRibbonQuality(_)
+        | UiAction::SetLightPoolMode(_)
+        | UiAction::SetArticulatedParts(_)
+        | UiAction::SetVfxDensity(_)
         | UiAction::SetScreenShake(_)
         | UiAction::SetShowFpsOverlay(_)
         | UiAction::SetShowDamageNumbers(_)
@@ -346,7 +354,7 @@ fn handle_navigation_and_misc(
             (FLASH_AMBER, Some(UiSoundEvent::Click))
         }
         UiAction::OpenShop => {
-            if res.ui_state.active_modal == ActiveModal::DefenseVictory {
+            if res.ui_state.active_modal.is_mandatory_choice() {
                 return None;
             }
             res.ui_state.active_modal = ActiveModal::Shop;
@@ -356,7 +364,7 @@ fn handle_navigation_and_misc(
             (FLASH_GREEN, Some(UiSoundEvent::Click))
         }
         UiAction::OpenHangar => {
-            if res.ui_state.active_modal == ActiveModal::DefenseVictory {
+            if res.ui_state.active_modal.is_mandatory_choice() {
                 return None;
             }
             res.ui_state.active_modal = ActiveModal::Hangar;
@@ -366,7 +374,7 @@ fn handle_navigation_and_misc(
             (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::OpenSettings => {
-            if res.ui_state.active_modal == ActiveModal::DefenseVictory {
+            if res.ui_state.active_modal.is_mandatory_choice() {
                 return None;
             }
             res.ui_state.active_modal = if res.ui_state.active_modal == ActiveModal::Settings {
@@ -380,7 +388,7 @@ fn handle_navigation_and_misc(
             (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::OpenEmpire => {
-            if res.ui_state.active_modal == ActiveModal::DefenseVictory {
+            if res.ui_state.active_modal.is_mandatory_choice() {
                 return None;
             }
             res.ui_state.active_modal = if res.ui_state.active_modal == ActiveModal::Empire {
@@ -403,7 +411,7 @@ fn handle_navigation_and_misc(
             hub_id,
             alert_id,
         } => {
-            if res.ui_state.active_modal == ActiveModal::DefenseVictory {
+            if res.ui_state.active_modal.is_mandatory_choice() {
                 return None;
             }
             res.ui_state.active_modal = ActiveModal::Empire;
@@ -420,7 +428,7 @@ fn handle_navigation_and_misc(
             (FLASH_CYAN, Some(UiSoundEvent::Click))
         }
         UiAction::CloseModal => {
-            if res.ui_state.active_modal == ActiveModal::DefenseVictory {
+            if res.ui_state.active_modal.is_mandatory_choice() {
                 return None;
             }
             res.ui_state.active_modal = ActiveModal::None;

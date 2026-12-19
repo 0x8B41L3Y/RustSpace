@@ -2,6 +2,7 @@
 //! shield tethers, proximity mine trigger rings, and Tactical Command coordinate grid overlay.
 
 mod build_ghost;
+mod overlays;
 mod world;
 
 use bevy::prelude::*;

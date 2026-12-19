@@ -1,7 +1,12 @@
-//! Tabbed Settings Modal UI (`DISPLAY` | `HUD` | `AUDIO` | `SAVE / DATA`).
+//! Tabbed Settings Modal UI (`DISPLAY` | `GRAPHICS` | `HUD` | `AUDIO` | `SAVE / DATA`)
+//! and mandatory first-boot Graphics Preset picker.
 
 mod audio_save;
 mod display_hud;
+mod first_boot;
+mod graphics;
+
+pub(crate) use first_boot::spawn_first_boot_graphics_modal;
 
 use bevy::picking::Pickable;
 use bevy::picking::hover::Hovered;
@@ -32,7 +37,7 @@ pub(super) fn spawn_settings_modal(
             spawn_small_button(hdr, "CLOSE [ESC]", UiAction::CloseModal);
         },
         |root| {
-            // Clean tab bar: DISPLAY | HUD | AUDIO | SAVE / DATA
+            // Clean tab bar: DISPLAY | GRAPHICS | HUD | AUDIO | SAVE / DATA
             root.spawn(Node {
                 flex_direction: FlexDirection::Row,
                 column_gap: Val::Px(8.0),
@@ -41,6 +46,7 @@ pub(super) fn spawn_settings_modal(
             .with_children(|tabs| {
                 let tab_defs = [
                     (SettingsTab::Display, "DISPLAY"),
+                    (SettingsTab::Graphics, "GRAPHICS"),
                     (SettingsTab::Hud, "HUD"),
                     (SettingsTab::Audio, "AUDIO"),
                     (SettingsTab::SaveData, "SAVE / DATA"),
@@ -57,6 +63,7 @@ pub(super) fn spawn_settings_modal(
 
             match active_tab {
                 SettingsTab::Display => display_hud::spawn_display_tab(root, settings),
+                SettingsTab::Graphics => graphics::spawn_graphics_tab(root, settings),
                 SettingsTab::Hud => display_hud::spawn_hud_tab(root, settings),
                 SettingsTab::Audio => audio_save::spawn_audio_tab(root, settings),
                 SettingsTab::SaveData => audio_save::spawn_save_data_tab(root, save_state),

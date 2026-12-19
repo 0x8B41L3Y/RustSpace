@@ -7,9 +7,11 @@ use sim::{
     ShipHullChangedMessage,
 };
 
-use crate::vfx::ExpandingRingVfx;
+use crate::settings::AppSettings;
+use crate::vfx::{ExpandingRingVfx, spawn_ambient_light_pool_child};
 
 use super::PlayerHullAccent;
+use super::articulated::{ArticulatedTurret, CounterSpinRing, EngineFlameCone};
 use super::assets::VectorAssets;
 
 fn apply_player_hull_visuals(
@@ -18,12 +20,13 @@ fn apply_player_hull_visuals(
     hull: ShipHullId,
     assets: &VectorAssets,
 ) {
-    let (mesh, mat) = match hull {
-        ShipHullId::DartMk1 => (assets.player_mesh.clone(), assets.player_mat.clone()),
-        ShipHullId::Valkyrie => (assets.valkyrie_mesh.clone(), assets.valkyrie_mat.clone()),
-        ShipHullId::Bastion => (assets.bastion_mesh.clone(), assets.bastion_mat.clone()),
-        ShipHullId::AegisTitan => (assets.aegis_titan_mesh.clone(), assets.titan_mat.clone()),
+    let mesh = match hull {
+        ShipHullId::DartMk1 => assets.player_mesh.clone(),
+        ShipHullId::Valkyrie => assets.valkyrie_mesh.clone(),
+        ShipHullId::Bastion => assets.bastion_mesh.clone(),
+        ShipHullId::AegisTitan => assets.aegis_titan_mesh.clone(),
     };
+    let mat = assets.vertex_color_mat.clone();
 
     commands
         .entity(entity)
@@ -36,6 +39,13 @@ fn apply_player_hull_visuals(
                     MeshMaterial2d(assets.player_core_mat.clone()),
                     Transform::from_xyz(-8.0, 0.0, 0.5),
                 ));
+                parent.spawn((
+                    PlayerHullAccent,
+                    EngineFlameCone::new(Vec2::new(-14.0, 0.0), 1.0),
+                    Mesh2d(assets.engine_flame_cone_mesh.clone()),
+                    MeshMaterial2d(assets.ribbon_mat.clone()),
+                    Transform::from_xyz(-14.0, 0.0, -0.2),
+                ));
             }
             ShipHullId::Valkyrie => {
                 for y in [-8.0_f32, 8.0_f32] {
@@ -44,6 +54,13 @@ fn apply_player_hull_visuals(
                         Mesh2d(assets.player_core_mesh.clone()),
                         MeshMaterial2d(assets.player_core_mat.clone()),
                         Transform::from_xyz(-16.0, y, 0.5).with_scale(Vec3::splat(0.75)),
+                    ));
+                    parent.spawn((
+                        PlayerHullAccent,
+                        EngineFlameCone::new(Vec2::new(-18.0, y), 0.72),
+                        Mesh2d(assets.engine_flame_cone_mesh.clone()),
+                        MeshMaterial2d(assets.ribbon_mat.clone()),
+                        Transform::from_xyz(-18.0, y, -0.2),
                     ));
                 }
             }
@@ -59,6 +76,13 @@ fn apply_player_hull_visuals(
                     Mesh2d(assets.player_core_mesh.clone()),
                     MeshMaterial2d(assets.player_core_mat.clone()),
                     Transform::from_xyz(-16.0, 0.0, 0.5),
+                ));
+                parent.spawn((
+                    PlayerHullAccent,
+                    EngineFlameCone::new(Vec2::new(-24.0, 0.0), 1.25),
+                    Mesh2d(assets.engine_flame_cone_mesh.clone()),
+                    MeshMaterial2d(assets.ribbon_mat.clone()),
+                    Transform::from_xyz(-24.0, 0.0, -0.2),
                 ));
             }
             ShipHullId::AegisTitan => {
@@ -76,6 +100,13 @@ fn apply_player_hull_visuals(
                         Transform::from_xyz(-4.0, y, 0.5),
                     ));
                 }
+                parent.spawn((
+                    PlayerHullAccent,
+                    EngineFlameCone::new(Vec2::new(-32.0, 0.0), 1.55),
+                    Mesh2d(assets.engine_flame_cone_mesh.clone()),
+                    MeshMaterial2d(assets.ribbon_mat.clone()),
+                    Transform::from_xyz(-32.0, 0.0, -0.2),
+                ));
             }
         });
 }
@@ -121,8 +152,10 @@ pub fn swap_player_hull_visuals_on_change(
 pub fn attach_alien_visuals(
     mut commands: Commands,
     assets: Res<VectorAssets>,
+    settings: Res<AppSettings>,
     alien_q: Query<(Entity, &Alien), Without<Mesh2d>>,
 ) {
+    let light_mode = settings.graphics.light_pools;
     for (entity, alien) in &alien_q {
         let mesh = match alien.alien_type {
             AlienType::Swarmer => assets.swarmer_mesh.clone(),
@@ -134,18 +167,53 @@ pub fn attach_alien_visuals(
             AlienType::Mite => assets.mite_mesh.clone(),
             AlienType::Sapper => assets.sapper_mesh.clone(),
         };
-        let mat = assets.alien_base_mat(alien.alien_type);
+        let mat = assets.vertex_color_mat.clone();
 
         let mut cmd = commands.entity(entity);
         cmd.insert((Mesh2d(mesh), MeshMaterial2d(mat)));
-        if alien.alien_type == AlienType::AegisWeaver {
-            cmd.with_children(|parent| {
-                parent.spawn((
-                    Mesh2d(assets.aegis_core_mesh.clone()),
-                    MeshMaterial2d(assets.aegis_core_mat.clone()),
-                    Transform::from_xyz(0.0, 0.0, 0.4),
-                ));
-            });
+        match alien.alien_type {
+            AlienType::AegisWeaver => {
+                cmd.with_children(|parent| {
+                    parent.spawn((
+                        Mesh2d(assets.aegis_core_mesh.clone()),
+                        MeshMaterial2d(assets.aegis_core_mat.clone()),
+                        Transform::from_xyz(0.0, 0.0, 0.4),
+                    ));
+                });
+            }
+            AlienType::Juggernaut => {
+                cmd.with_children(|parent| {
+                    parent.spawn((
+                        ArticulatedTurret::new(Vec2::new(4.0, 0.0), 0.7, false, 560.0),
+                        Mesh2d(assets.turret_heavy_alien_mesh.clone()),
+                        MeshMaterial2d(assets.vertex_color_mat.clone()),
+                        Transform::from_xyz(4.0, 0.0, 0.7),
+                    ));
+                    spawn_ambient_light_pool_child(
+                        parent,
+                        &assets,
+                        assets.light_pool_purple_mat.clone(),
+                        85.0,
+                        2.1,
+                        0.08,
+                        light_mode,
+                    );
+                });
+            }
+            AlienType::HiveCarrier => {
+                cmd.with_children(|parent| {
+                    spawn_ambient_light_pool_child(
+                        parent,
+                        &assets,
+                        assets.light_pool_purple_mat.clone(),
+                        95.0,
+                        1.8,
+                        0.08,
+                        light_mode,
+                    );
+                });
+            }
+            _ => {}
         }
     }
 }
@@ -162,7 +230,7 @@ pub fn attach_ambient_ship_visuals(
                     .entity(entity)
                     .insert((
                         Mesh2d(assets.freighter_mesh.clone()),
-                        MeshMaterial2d(assets.freighter_mat.clone()),
+                        MeshMaterial2d(assets.vertex_color_mat.clone()),
                     ))
                     .with_children(|parent| {
                         parent.spawn((
@@ -175,7 +243,7 @@ pub fn attach_ambient_ship_visuals(
             AmbientShipKind::BasePatrolDrone => {
                 commands.entity(entity).insert((
                     Mesh2d(assets.patrol_drone_mesh.clone()),
-                    MeshMaterial2d(assets.patrol_drone_mat.clone()),
+                    MeshMaterial2d(assets.vertex_color_mat.clone()),
                 ));
             }
         }
@@ -191,20 +259,31 @@ pub fn attach_fleet_unit_visuals(
     for (entity, unit) in &fleet_q {
         match unit.kind {
             FleetUnitKind::VanguardInterceptor => {
-                commands.entity(entity).insert((
-                    Mesh2d(assets.fleet_vanguard_mesh.clone()),
-                    MeshMaterial2d(assets.fleet_vanguard_mat.clone()),
-                ));
+                commands
+                    .entity(entity)
+                    .insert((
+                        Mesh2d(assets.fleet_vanguard_mesh.clone()),
+                        MeshMaterial2d(assets.vertex_color_mat.clone()),
+                    ))
+                    .with_children(|parent| {
+                        parent.spawn((
+                            EngineFlameCone::new(Vec2::new(-11.0, 0.0), 0.65),
+                            Mesh2d(assets.engine_flame_cone_mesh.clone()),
+                            MeshMaterial2d(assets.ribbon_mat.clone()),
+                            Transform::from_xyz(-11.0, 0.0, -0.2),
+                        ));
+                    });
             }
             FleetUnitKind::AegisSupportDrone => {
                 commands
                     .entity(entity)
                     .insert((
                         Mesh2d(assets.fleet_aegis_outer_mesh.clone()),
-                        MeshMaterial2d(assets.fleet_aegis_outer_mat.clone()),
+                        MeshMaterial2d(assets.vertex_color_mat.clone()),
                     ))
                     .with_children(|parent| {
                         parent.spawn((
+                            CounterSpinRing { speed_rad: -1.6 },
                             Mesh2d(assets.fleet_aegis_inner_mesh.clone()),
                             MeshMaterial2d(assets.fleet_aegis_inner_mat.clone()),
                             Transform::from_xyz(0.0, 0.0, 0.5),
@@ -216,13 +295,25 @@ pub fn attach_fleet_unit_visuals(
                     .entity(entity)
                     .insert((
                         Mesh2d(assets.fleet_siege_mesh.clone()),
-                        MeshMaterial2d(assets.fleet_siege_mat.clone()),
+                        MeshMaterial2d(assets.vertex_color_mat.clone()),
                     ))
                     .with_children(|parent| {
                         parent.spawn((
                             Mesh2d(assets.player_core_mesh.clone()),
                             MeshMaterial2d(assets.player_core_mat.clone()),
                             Transform::from_xyz(-4.0, 0.0, 0.5),
+                        ));
+                        parent.spawn((
+                            ArticulatedTurret::new(Vec2::new(2.0, 0.0), 0.7, true, 620.0),
+                            Mesh2d(assets.turret_dorsal_mesh.clone()),
+                            MeshMaterial2d(assets.vertex_color_mat.clone()),
+                            Transform::from_xyz(2.0, 0.0, 0.7),
+                        ));
+                        parent.spawn((
+                            EngineFlameCone::new(Vec2::new(-21.0, 0.0), 0.95),
+                            Mesh2d(assets.engine_flame_cone_mesh.clone()),
+                            MeshMaterial2d(assets.ribbon_mat.clone()),
+                            Transform::from_xyz(-21.0, 0.0, -0.2),
                         ));
                     });
             }

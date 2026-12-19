@@ -74,8 +74,8 @@ pub(super) fn handle_ui_hotkeys(
     mut dev_q: Query<&mut Node, (With<dev_bar::DevBarPanel>, Without<hud::ControlsPanel>)>,
     mut milestone_msgs: MessageWriter<UiMilestoneMessage>,
 ) {
-    // Modal Guard: Gate Cleared victory modal requires an explicit Extract or Continue Endless click.
-    if ui_state.active_modal != ActiveModal::DefenseVictory {
+    // Modal Guard: mandatory choice modals require an explicit button selection.
+    if !ui_state.active_modal.is_mandatory_choice() {
         if keys.just_pressed(KeyCode::Escape) && ui_state.active_modal != ActiveModal::None {
             ui_state.active_modal = ActiveModal::None;
             save_state.reset_confirm_armed = false;
@@ -284,7 +284,7 @@ pub(super) fn rebuild_modal_if_dirty(
                 ui_state.modal_dirty = true;
             }
         }
-        ActiveModal::DefenseVictory => {}
+        ActiveModal::DefenseVictory | ActiveModal::GraphicsFirstBoot => {}
     }
 
     if !ui_state.modal_dirty {
@@ -390,6 +390,9 @@ pub(super) fn rebuild_modal_if_dirty(
             if let Some(summary) = ui_state.defense_victory_summary {
                 victory_modal::spawn_defense_victory_modal(&mut commands, &summary);
             }
+        }
+        ActiveModal::GraphicsFirstBoot => {
+            settings_modal::spawn_first_boot_graphics_modal(&mut commands);
         }
     }
 }
@@ -506,5 +509,21 @@ mod tests {
             sig_a, sig_c,
             "crossing 1s boundary must update countdown display"
         );
+    }
+
+    #[test]
+    fn active_modal_mandatory_choice_flags_only_blocking_modals() {
+        assert!(ActiveModal::GraphicsFirstBoot.is_mandatory_choice());
+        assert!(ActiveModal::DefenseVictory.is_mandatory_choice());
+        for modal in [
+            ActiveModal::None,
+            ActiveModal::Shop,
+            ActiveModal::Hangar,
+            ActiveModal::Settings,
+            ActiveModal::Empire,
+            ActiveModal::Quests,
+        ] {
+            assert!(!modal.is_mandatory_choice(), "{modal:?} must be closable");
+        }
     }
 }

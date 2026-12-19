@@ -1,15 +1,19 @@
 use bevy::prelude::*;
-use domain::config::laser_ammo_stats;
 use domain::defense::TurretKind;
 use domain::industry::{AsteroidGrade, FactoryKind};
 use domain::loot::LootKind;
-use domain::models::Faction;
 use domain::sector::SectorId;
+use domain::settings::LightPoolMode;
 use sim::{
     AsteroidNode, DefenseTurret, HomingRocket, JumpGate, LaserProjectile, LootPickup, MiningBot,
-    MiningHub, OutpostFactory, ProximityMine, WarpCore,
+    MiningHub, OutpostFactory, Position2D, ProximityMine, WarpCore,
 };
 
+use crate::settings::AppSettings;
+use crate::shaders::{PlasmaCoreAssets, spawn_plasma_core_child};
+use crate::vfx::{MAX_ACTIVE_MUZZLE_FLASHES, MuzzleFlashVfx, spawn_ambient_light_pool_child};
+
+use super::articulated::{ArticulatedTurret, CounterSpinRing};
 use super::assets::VectorAssets;
 
 pub fn attach_mine_visuals(
@@ -29,24 +33,47 @@ pub fn attach_mine_visuals(
 pub fn attach_projectile_visuals(
     mut commands: Commands,
     assets: Res<VectorAssets>,
-    proj_q: Query<(Entity, &LaserProjectile), (Without<Sprite>, Without<Mesh2d>)>,
+    settings: Res<AppSettings>,
+    proj_q: Query<(Entity, &LaserProjectile, &Position2D), (Without<Sprite>, Without<Mesh2d>)>,
+    flashes_q: Query<(), With<MuzzleFlashVfx>>,
 ) {
-    for (entity, proj) in &proj_q {
-        let base_color = if proj.faction == Faction::Player {
-            hdr_hex_color(laser_ammo_stats(proj.ammo_type).color, 2.4)
-        } else {
-            Color::srgb(0.4, 2.4, 0.6)
-        };
+    let spawn_flashes = settings.graphics.light_pools != LightPoolMode::Off;
+    let mut flash_budget = if spawn_flashes {
+        settings
+            .graphics
+            .vfx_density
+            .scaled_cap(MAX_ACTIVE_MUZZLE_FLASHES)
+            .saturating_sub(flashes_q.iter().len())
+    } else {
+        0
+    };
 
-        if proj.is_mortar {
-            commands.entity(entity).insert((
-                Mesh2d(assets.mortar_mesh.clone()),
-                MeshMaterial2d(assets.mortar_mat.clone()),
-            ));
+    for (entity, proj, pos) in &proj_q {
+        let mesh = if proj.is_mortar {
+            assets.mortar_mesh.clone()
         } else {
-            commands
-                .entity(entity)
-                .insert(Sprite::from_color(base_color, Vec2::new(36.0, 4.5)));
+            assets.laser_bolt_mesh(proj.faction, proj.ammo_type)
+        };
+        commands.entity(entity).insert((
+            Mesh2d(mesh),
+            MeshMaterial2d(assets.vertex_color_mat.clone()),
+        ));
+
+        if flash_budget > 0 {
+            flash_budget -= 1;
+            let scale = if proj.is_mortar { 1.35 } else { 1.0 };
+            commands.spawn((
+                MuzzleFlashVfx {
+                    initial_scale: scale,
+                    elapsed: 0.0,
+                    duration: 0.055,
+                },
+                Mesh2d(assets.muzzle_star_mesh.clone()),
+                MeshMaterial2d(assets.vertex_color_mat.clone()),
+                Transform::from_xyz(pos.0.x, pos.0.y, 12.0)
+                    .with_rotation(Quat::from_rotation_z(proj.angle))
+                    .with_scale(Vec3::splat(scale)),
+            ));
         }
     }
 }
@@ -59,7 +86,7 @@ pub fn attach_rocket_visuals(
     for entity in &rocket_q {
         commands.entity(entity).insert((
             Mesh2d(assets.rocket_mesh.clone()),
-            MeshMaterial2d(assets.rocket_mat.clone()),
+            MeshMaterial2d(assets.vertex_color_mat.clone()),
         ));
     }
 }
@@ -67,26 +94,49 @@ pub fn attach_rocket_visuals(
 pub fn attach_warp_core_visuals(
     mut commands: Commands,
     assets: Res<VectorAssets>,
+    plasma_assets: Res<PlasmaCoreAssets>,
+    settings: Res<AppSettings>,
     core_q: Query<Entity, (With<WarpCore>, Without<Mesh2d>)>,
 ) {
+    let light_mode = settings.graphics.light_pools;
+    let bg_quality = settings.graphics.backdrop_quality;
     for entity in &core_q {
         commands
             .entity(entity)
             .insert((
                 Mesh2d(assets.warp_core_mesh.clone()),
-                MeshMaterial2d(assets.warp_core_mat.clone()),
+                MeshMaterial2d(assets.vertex_color_mat.clone()),
             ))
             .with_children(|parent| {
                 parent.spawn((
+                    CounterSpinRing { speed_rad: 0.45 },
                     Mesh2d(assets.warp_core_outer_ring_mesh.clone()),
                     MeshMaterial2d(assets.warp_core_ring_mat.clone()),
                     Transform::from_xyz(0.0, 0.0, 0.5),
                 ));
                 parent.spawn((
+                    CounterSpinRing { speed_rad: -0.95 },
                     Mesh2d(assets.warp_core_inner_ring_mesh.clone()),
                     MeshMaterial2d(assets.player_core_mat.clone()),
                     Transform::from_xyz(0.0, 0.0, 0.8),
                 ));
+                spawn_plasma_core_child(
+                    parent,
+                    &plasma_assets,
+                    plasma_assets.warp_core_mat.clone(),
+                    64.0,
+                    0.9,
+                    bg_quality,
+                );
+                spawn_ambient_light_pool_child(
+                    parent,
+                    &assets,
+                    assets.light_pool_cyan_mat.clone(),
+                    135.0,
+                    2.2,
+                    0.07,
+                    light_mode,
+                );
             });
     }
 }
@@ -134,17 +184,20 @@ pub fn attach_asteroid_visuals(
 pub fn attach_mining_hub_visuals(
     mut commands: Commands,
     assets: Res<VectorAssets>,
+    settings: Res<AppSettings>,
     hub_q: Query<Entity, (With<MiningHub>, Without<Mesh2d>)>,
 ) {
+    let light_mode = settings.graphics.light_pools;
     for entity in &hub_q {
         commands
             .entity(entity)
             .insert((
                 Mesh2d(assets.mining_hub_mesh.clone()),
-                MeshMaterial2d(assets.mining_hub_mat.clone()),
+                MeshMaterial2d(assets.vertex_color_mat.clone()),
             ))
             .with_children(|parent| {
                 parent.spawn((
+                    CounterSpinRing { speed_rad: -0.65 },
                     Mesh2d(assets.mining_hub_ring_mesh.clone()),
                     MeshMaterial2d(assets.mining_hub_ring_mat.clone()),
                     Transform::from_xyz(0.0, 0.0, 0.4),
@@ -154,6 +207,15 @@ pub fn attach_mining_hub_visuals(
                     MeshMaterial2d(assets.player_core_mat.clone()),
                     Transform::from_xyz(0.0, 0.0, 0.7),
                 ));
+                spawn_ambient_light_pool_child(
+                    parent,
+                    &assets,
+                    assets.light_pool_amber_mat.clone(),
+                    105.0,
+                    1.6,
+                    0.06,
+                    light_mode,
+                );
             });
     }
 }
@@ -166,7 +228,7 @@ pub fn attach_mining_bot_visuals(
     for entity in &bot_q {
         commands.entity(entity).insert((
             Mesh2d(assets.mining_bot_mesh.clone()),
-            MeshMaterial2d(assets.mining_bot_mat.clone()),
+            MeshMaterial2d(assets.vertex_color_mat.clone()),
         ));
     }
 }
@@ -177,26 +239,26 @@ pub fn attach_factory_visuals(
     factory_q: Query<(Entity, &OutpostFactory), Without<Mesh2d>>,
 ) {
     for (entity, factory) in &factory_q {
-        let (mesh, mat, core_mat) = match factory.kind {
+        let (mesh, core_mat) = match factory.kind {
             FactoryKind::ScrapSmelter => (
                 assets.factory_smelter_mesh.clone(),
-                assets.factory_smelter_mat.clone(),
                 assets.factory_smelter_core_mat.clone(),
             ),
             FactoryKind::MunitionsForge => (
                 assets.factory_forge_mesh.clone(),
-                assets.factory_forge_mat.clone(),
                 assets.factory_forge_core_mat.clone(),
             ),
             FactoryKind::FleetShipyard => (
                 assets.factory_shipyard_mesh.clone(),
-                assets.factory_shipyard_mat.clone(),
                 assets.factory_shipyard_core_mat.clone(),
             ),
         };
         commands
             .entity(entity)
-            .insert((Mesh2d(mesh), MeshMaterial2d(mat)))
+            .insert((
+                Mesh2d(mesh),
+                MeshMaterial2d(assets.vertex_color_mat.clone()),
+            ))
             .with_children(|parent| {
                 parent.spawn((
                     Mesh2d(assets.factory_core_mesh.clone()),
@@ -215,21 +277,41 @@ pub fn attach_turret_visuals(
     for (entity, turret) in &turret_q {
         match turret.kind {
             TurretKind::FlakBattery => {
-                commands.entity(entity).insert((
-                    Mesh2d(assets.turret_flak_mesh.clone()),
-                    MeshMaterial2d(assets.turret_flak_mat.clone()),
-                ));
+                commands
+                    .entity(entity)
+                    .insert((
+                        Mesh2d(assets.turret_flak_mesh.clone()),
+                        MeshMaterial2d(assets.vertex_color_mat.clone()),
+                    ))
+                    .with_children(|parent| {
+                        parent.spawn((
+                            ArticulatedTurret::new(Vec2::ZERO, 0.6, true, 540.0),
+                            Mesh2d(assets.turret_dorsal_mesh.clone()),
+                            MeshMaterial2d(assets.vertex_color_mat.clone()),
+                            Transform::from_xyz(0.0, 0.0, 0.6),
+                        ));
+                    });
             }
             TurretKind::RailgunPylon => {
-                commands.entity(entity).insert((
-                    Mesh2d(assets.turret_railgun_mesh.clone()),
-                    MeshMaterial2d(assets.turret_railgun_mat.clone()),
-                ));
+                commands
+                    .entity(entity)
+                    .insert((
+                        Mesh2d(assets.turret_railgun_mesh.clone()),
+                        MeshMaterial2d(assets.vertex_color_mat.clone()),
+                    ))
+                    .with_children(|parent| {
+                        parent.spawn((
+                            ArticulatedTurret::new(Vec2::ZERO, 0.6, true, 680.0),
+                            Mesh2d(assets.turret_dorsal_mesh.clone()),
+                            MeshMaterial2d(assets.vertex_color_mat.clone()),
+                            Transform::from_xyz(0.0, 0.0, 0.6),
+                        ));
+                    });
             }
             TurretKind::CryoBeacon => {
                 commands.entity(entity).insert((
                     Mesh2d(assets.turret_cryo_mesh.clone()),
-                    MeshMaterial2d(assets.turret_cryo_mat.clone()),
+                    MeshMaterial2d(assets.vertex_color_mat.clone()),
                 ));
             }
             TurretKind::ShieldDome => {
@@ -237,7 +319,7 @@ pub fn attach_turret_visuals(
                     .entity(entity)
                     .insert((
                         Mesh2d(assets.turret_shield_mesh.clone()),
-                        MeshMaterial2d(assets.turret_shield_mat.clone()),
+                        MeshMaterial2d(assets.vertex_color_mat.clone()),
                     ))
                     .with_children(|parent| {
                         parent.spawn((
@@ -254,13 +336,25 @@ pub fn attach_turret_visuals(
 pub fn attach_jump_gate_visuals(
     mut commands: Commands,
     assets: Res<VectorAssets>,
+    plasma_assets: Res<PlasmaCoreAssets>,
+    settings: Res<AppSettings>,
     gate_q: Query<(Entity, &JumpGate), Without<Mesh2d>>,
 ) {
+    let light_mode = settings.graphics.light_pools;
+    let bg_quality = settings.graphics.backdrop_quality;
     for (entity, gate) in &gate_q {
-        let outer_mat = if gate.destination == SectorId::DefenseGate {
-            assets.defense_gate_outer_mat.clone()
+        let (outer_mat, pool_mat, portal_mat) = if gate.destination == SectorId::DefenseGate {
+            (
+                assets.defense_gate_outer_mat.clone(),
+                assets.light_pool_amber_mat.clone(),
+                plasma_assets.defense_gate_portal_mat.clone(),
+            )
         } else {
-            assets.gate_outer_mat.clone()
+            (
+                assets.gate_outer_mat.clone(),
+                assets.light_pool_cyan_mat.clone(),
+                plasma_assets.gate_portal_mat.clone(),
+            )
         };
         commands
             .entity(entity)
@@ -270,6 +364,7 @@ pub fn attach_jump_gate_visuals(
             ))
             .with_children(|parent| {
                 parent.spawn((
+                    CounterSpinRing { speed_rad: -1.2 },
                     Mesh2d(assets.gate_inner_ring_mesh.clone()),
                     MeshMaterial2d(assets.gate_inner_mat.clone()),
                     Transform::from_xyz(0.0, 0.0, 0.5),
@@ -279,6 +374,17 @@ pub fn attach_jump_gate_visuals(
                     MeshMaterial2d(assets.gate_core_mat.clone()),
                     Transform::from_xyz(0.0, 0.0, 0.2),
                 ));
+                spawn_plasma_core_child(
+                    parent,
+                    &plasma_assets,
+                    portal_mat,
+                    130.0,
+                    0.35,
+                    bg_quality,
+                );
+                spawn_ambient_light_pool_child(
+                    parent, &assets, pool_mat, 165.0, 1.5, 0.07, light_mode,
+                );
             });
     }
 }
@@ -289,22 +395,13 @@ pub fn attach_loot_visuals(
     loot_q: Query<(Entity, &LootPickup), Without<Mesh2d>>,
 ) {
     for (entity, pickup) in &loot_q {
-        let (mesh, mat) = match pickup.kind {
-            LootKind::BonusBox => (assets.bonus_box_mesh.clone(), assets.bonus_box_mat.clone()),
-            LootKind::CargoDrop => (
-                assets.cargo_drop_mesh.clone(),
-                assets.cargo_drop_mat.clone(),
-            ),
+        let mesh = match pickup.kind {
+            LootKind::BonusBox => assets.bonus_box_mesh.clone(),
+            LootKind::CargoDrop => assets.cargo_drop_mesh.clone(),
         };
-        commands
-            .entity(entity)
-            .insert((Mesh2d(mesh), MeshMaterial2d(mat)));
+        commands.entity(entity).insert((
+            Mesh2d(mesh),
+            MeshMaterial2d(assets.vertex_color_mat.clone()),
+        ));
     }
-}
-
-fn hdr_hex_color(hex: u32, boost: f32) -> Color {
-    let r = (((hex >> 16) & 0xff) as f32 / 255.0) * boost;
-    let g = (((hex >> 8) & 0xff) as f32 / 255.0) * boost;
-    let b = ((hex & 0xff) as f32 / 255.0) * boost;
-    Color::srgb(r, g, b)
 }

@@ -4,6 +4,7 @@
 use bevy::prelude::*;
 
 mod animate;
+mod articulated;
 mod assets;
 mod attach_ships;
 mod attach_world;
@@ -12,6 +13,10 @@ mod nameplates;
 pub use animate::{
     animate_gates_and_loot_visuals, animate_mines_and_weavers,
     sync_player_orientation_and_thrusters, update_alien_materials_and_hit_flash,
+};
+pub use articulated::{
+    ArticulatedTurret, attach_wing_bank_trackers_system, update_articulated_turrets_system,
+    update_counter_spin_rings_system, update_engine_flame_cones_system, update_wing_banking_system,
 };
 pub use assets::{VectorAssets, init_vector_assets};
 pub use attach_ships::{

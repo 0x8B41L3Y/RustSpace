@@ -16,12 +16,13 @@ use sim::{
 use crate::input::{ControlMode, FleetSelection};
 
 use super::{
-    BuildGhostScratch, TACTICAL_GRID_CELL_PX, ViewportAabb,
+    BuildGhostScratch,
     build_ghost::{
         AsteroidQuery, BuildGhostQueries, CoreQuery, FactoryQuery, HubQuery, TurretQuery,
         draw_build_ghost_gizmos,
     },
     compute_visible_aabb,
+    overlays::{draw_safe_zone_perimeter, draw_tactical_grid_overlay},
 };
 
 #[derive(SystemParam)]
@@ -86,7 +87,8 @@ pub fn draw_world_gizmos(
         .ok()
         .map(|(tf, proj)| compute_visible_aabb(tf, proj));
 
-    // Tactical Command coordinate grid overlay (clipped to visible camera bounds & sector bounds)
+    // Tactical Command coordinate grid overlay (radial edge-fade + center crosshair ticks)
+    let t = time.elapsed_secs();
     if **control_mode == ControlMode::TacticalCommand
         && let Some(aabb) = visible
     {
@@ -94,17 +96,10 @@ pub fn draw_world_gizmos(
     }
 
     if config.has_safe_zone {
-        let safe_zone = config.safe_zone_rect();
-        let safe_center = to_bevy_vec2(safe_zone.center());
-        gizmos.rect_2d(
-            Isometry2d::from_translation(safe_center),
-            Vec2::new(safe_zone.width, safe_zone.height),
-            Color::srgba(0.15, 1.8, 0.85, 0.7),
-        );
+        draw_safe_zone_perimeter(&mut gizmos, config.safe_zone_rect(), t);
     }
 
     // Rotating concentric Jump Gate energy spokes & interaction rings
-    let t = time.elapsed_secs();
     for (gate_pos, gate) in &gate_q {
         let center = gate_pos.0;
         if visible.is_some_and(|aabb| !aabb.contains(center)) {
@@ -513,45 +508,6 @@ pub fn draw_world_gizmos(
             let p1 = mine_pos.0 + Vec2::new(a1.cos(), a1.sin()) * mine.trigger_radius;
             gizmos.line_2d(p0, p1, ring_color);
         }
-    }
-}
-
-fn draw_tactical_grid_overlay(gizmos: &mut Gizmos, config: &WorldConfig, aabb: ViewportAabb) {
-    let bounds = config.world_bounds();
-    let min_x = aabb.min.x.max(bounds.min_x);
-    let max_x = aabb.max.x.min(bounds.max_x);
-    let min_y = aabb.min.y.max(bounds.min_y);
-    let max_y = aabb.max.y.min(bounds.max_y);
-
-    if min_x >= max_x || min_y >= max_y {
-        return;
-    }
-
-    let minor_color = Color::srgba(0.14, 0.85, 1.0, 0.14);
-    let major_color = Color::srgba(0.22, 1.15, 1.35, 0.28);
-
-    let start_gx = (min_x / TACTICAL_GRID_CELL_PX).ceil() as i32;
-    let end_gx = (max_x / TACTICAL_GRID_CELL_PX).floor() as i32;
-    for gx in start_gx..=end_gx {
-        let x = gx as f32 * TACTICAL_GRID_CELL_PX;
-        let color = if gx % 4 == 0 {
-            major_color
-        } else {
-            minor_color
-        };
-        gizmos.line_2d(Vec2::new(x, min_y), Vec2::new(x, max_y), color);
-    }
-
-    let start_gy = (min_y / TACTICAL_GRID_CELL_PX).ceil() as i32;
-    let end_gy = (max_y / TACTICAL_GRID_CELL_PX).floor() as i32;
-    for gy in start_gy..=end_gy {
-        let y = gy as f32 * TACTICAL_GRID_CELL_PX;
-        let color = if gy % 4 == 0 {
-            major_color
-        } else {
-            minor_color
-        };
-        gizmos.line_2d(Vec2::new(min_x, y), Vec2::new(max_x, y), color);
     }
 }
 

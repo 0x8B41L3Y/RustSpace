@@ -9,8 +9,10 @@ use domain::sector::SectorId;
 use domain::stronghold::{AlienTurretKind, STRONGHOLD_EXCLUSION_RADIUS, stronghold_profile};
 use sim::{AlienDefenseTurret, Health, Position2D, StrongholdCore, StrongholdShieldPylon};
 
-use crate::meshes::build_2d_mesh;
-use crate::vfx::HitFlash;
+use crate::meshes::{ColorMeshBuilder, Z_ACCENT, Z_ARMOR, Z_BEVEL, Z_RECESS};
+use crate::settings::AppSettings;
+use crate::shaders::{PlasmaCoreAssets, spawn_plasma_core_child};
+use crate::vfx::{HitFlash, spawn_ambient_light_pool_child};
 use crate::visuals::VectorAssets;
 
 const CULL_MARGIN_PX: f32 = 340.0;
@@ -21,7 +23,8 @@ pub struct StrongholdCoreInner;
 /// Pre-allocated procedural vector meshes and HDR materials for Alien Strongholds & Defense Turrets.
 #[derive(Resource)]
 pub struct StrongholdVectorAssets {
-    pub core_hull_mesh: Handle<Mesh>,
+    pub amber_core_hull_mesh: Handle<Mesh>,
+    pub crimson_core_hull_mesh: Handle<Mesh>,
     pub core_inner_mesh: Handle<Mesh>,
     pub pylon_mesh: Handle<Mesh>,
     pub turret_plasma_mesh: Handle<Mesh>,
@@ -36,71 +39,193 @@ pub struct StrongholdVectorAssets {
     pub turret_beam_mat: Handle<ColorMaterial>,
 }
 
-fn build_stronghold_core_hull_mesh() -> Mesh {
+fn build_stronghold_core_hull_mesh(is_crimson: bool) -> Mesh {
     // Octagonal armored citadel ring (~56px outer radius)
-    let mut vertices = vec![[0.0, 0.0, 0.0]];
+    let mut b = ColorMeshBuilder::new();
+    let (armor, bevel, neon, bright) = if is_crimson {
+        (
+            [0.16, 0.06, 0.14, 1.0],
+            [0.30, 0.12, 0.25, 1.0],
+            [3.6, 0.35, 1.05, 1.0],
+            [4.4, 0.95, 1.6, 1.0],
+        )
+    } else {
+        (
+            [0.18, 0.11, 0.06, 1.0],
+            [0.33, 0.21, 0.10, 1.0],
+            [3.4, 1.55, 0.35, 1.0],
+            [4.2, 2.55, 0.85, 1.0],
+        )
+    };
     let points = 8usize;
+    let outer: Vec<[f32; 2]> = (0..points)
+        .map(|i| {
+            let a = (i as f32 / points as f32) * TAU;
+            let r = if i % 2 == 0 { 56.0 } else { 44.0 };
+            [a.cos() * r, a.sin() * r]
+        })
+        .collect();
+    b.push_convex_poly(&outer, Z_ARMOR, armor);
+    let mid: Vec<[f32; 2]> = (0..points)
+        .map(|i| {
+            let a = (i as f32 / points as f32) * TAU;
+            let r = if i % 2 == 0 { 42.0 } else { 34.0 };
+            [a.cos() * r, a.sin() * r]
+        })
+        .collect();
+    b.push_convex_poly(&mid, Z_BEVEL, bevel);
     for i in 0..points {
-        let a = (i as f32 / points as f32) * TAU;
-        let r = if i % 2 == 0 { 56.0 } else { 44.0 };
-        vertices.push([a.cos() * r, a.sin() * r, 0.0]);
+        b.push_strip(outer[i], outer[(i + 1) % points], 1.6, Z_ACCENT, neon);
+        if i % 2 == 0 {
+            b.push_strip(
+                [outer[i][0] * 0.56, outer[i][1] * 0.56],
+                outer[i],
+                1.35,
+                Z_ACCENT,
+                bright,
+            );
+        }
     }
-    let mut indices = Vec::with_capacity(points * 3);
-    for i in 0..points {
-        let next = if i + 1 < points { i + 2 } else { 1 };
-        indices.extend_from_slice(&[0, (i + 1) as u32, next as u32]);
-    }
-    build_2d_mesh(&vertices, &indices)
+    b.build()
 }
 
 fn build_stronghold_core_inner_mesh() -> Mesh {
-    let mut vertices = vec![[0.0, 0.0, 0.0]];
-    for i in 0..4usize {
-        let a = (i as f32 / 4.0) * TAU;
-        vertices.push([a.cos() * 24.0, a.sin() * 24.0, 0.0]);
-    }
-    build_2d_mesh(&vertices, &[0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 1])
+    let mut b = ColorMeshBuilder::new();
+    let ring: Vec<[f32; 2]> = (0..4usize)
+        .map(|i| {
+            let a = (i as f32 / 4.0) * TAU;
+            [a.cos() * 24.0, a.sin() * 24.0]
+        })
+        .collect();
+    b.push_gradient_poly(
+        [0.0, 0.0],
+        [1.0, 1.0, 1.0, 1.0],
+        &ring,
+        [0.72, 0.72, 0.72, 1.0],
+        Z_ARMOR,
+    );
+    b.build()
 }
 
 fn build_pylon_mesh() -> Mesh {
-    let vertices = [
-        [0.0, 24.0, 0.0],
-        [18.0, 0.0, 0.0],
-        [0.0, -24.0, 0.0],
-        [-18.0, 0.0, 0.0],
-    ];
-    build_2d_mesh(&vertices, &[0, 1, 2, 0, 2, 3])
+    let mut b = ColorMeshBuilder::new();
+    let outer = [[0.0, 24.0], [-18.0, 0.0], [0.0, -24.0], [18.0, 0.0]];
+    b.push_convex_poly(&outer, Z_ARMOR, [0.08, 0.16, 0.23, 1.0]);
+    let inner = [[0.0, 14.0], [-10.5, 0.0], [0.0, -14.0], [10.5, 0.0]];
+    b.push_convex_poly(&inner, Z_BEVEL, [0.20, 0.34, 0.44, 1.0]);
+    for i in 0..4 {
+        b.push_strip(
+            outer[i],
+            outer[(i + 1) % 4],
+            1.2,
+            Z_ACCENT,
+            [0.55, 2.9, 3.8, 1.0],
+        );
+    }
+    b.build()
 }
 
 fn build_alien_plasma_turret_mesh() -> Mesh {
     // Heavy forward twin-mandible crimson battery (~24px)
-    let vertices = [
-        [0.0, 0.0, 0.0],
-        [24.0, 10.0, 0.0],
-        [6.0, 18.0, 0.0],
-        [-18.0, 14.0, 0.0],
-        [-22.0, 0.0, 0.0],
-        [-18.0, -14.0, 0.0],
-        [6.0, -18.0, 0.0],
-        [24.0, -10.0, 0.0],
-        [10.0, 0.0, 0.0],
+    let mut b = ColorMeshBuilder::new();
+    let hull = [
+        [24.0, 10.0],
+        [6.0, 18.0],
+        [-18.0, 14.0],
+        [-22.0, 0.0],
+        [-18.0, -14.0],
+        [6.0, -18.0],
+        [24.0, -10.0],
+        [10.0, 0.0],
     ];
-    let indices = [
-        0, 8, 1, 0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5, 0, 5, 6, 0, 6, 7, 0, 7, 8,
-    ];
-    build_2d_mesh(&vertices, &indices)
+    b.push_convex_poly(&hull, Z_ARMOR, [0.16, 0.07, 0.13, 1.0]);
+    b.push_convex_poly(
+        &[
+            [8.0, 9.5],
+            [-12.0, 10.0],
+            [-15.0, 0.0],
+            [-12.0, -10.0],
+            [8.0, -9.5],
+        ],
+        Z_BEVEL,
+        [0.30, 0.14, 0.24, 1.0],
+    );
+    b.push_tri(
+        [8.0, 0.0],
+        [21.0, -7.0],
+        [21.0, 7.0],
+        Z_RECESS,
+        [0.04, 0.02, 0.04, 1.0],
+    );
+    b.push_strip(
+        [23.5, 9.5],
+        [10.0, 0.0],
+        1.25,
+        Z_ACCENT,
+        [3.5, 0.48, 0.95, 1.0],
+    );
+    b.push_strip(
+        [23.5, -9.5],
+        [10.0, 0.0],
+        1.25,
+        Z_ACCENT,
+        [3.5, 0.48, 0.95, 1.0],
+    );
+    b.push_strip(
+        [6.0, 17.2],
+        [-17.5, 13.5],
+        1.1,
+        Z_ACCENT,
+        [3.2, 0.42, 0.85, 1.0],
+    );
+    b.push_strip(
+        [6.0, -17.2],
+        [-17.5, -13.5],
+        1.1,
+        Z_ACCENT,
+        [3.2, 0.42, 0.85, 1.0],
+    );
+    b.build()
 }
 
 fn build_alien_beam_pylon_mesh() -> Mesh {
     // Sharp forward-pointing spire crystal (~26px)
-    let vertices = [
-        [26.0, 0.0, 0.0],
-        [-6.0, 17.0, 0.0],
-        [-22.0, 7.0, 0.0],
-        [-22.0, -7.0, 0.0],
-        [-6.0, -17.0, 0.0],
+    let mut b = ColorMeshBuilder::new();
+    let hull = [
+        [26.0, 0.0],
+        [-6.0, 17.0],
+        [-22.0, 7.0],
+        [-22.0, -7.0],
+        [-6.0, -17.0],
     ];
-    build_2d_mesh(&vertices, &[0, 1, 2, 0, 2, 3, 0, 3, 4])
+    b.push_convex_poly(&hull, Z_ARMOR, [0.16, 0.06, 0.10, 1.0]);
+    b.push_convex_poly(
+        &[[18.0, 0.0], [-6.0, 10.0], [-15.0, 0.0], [-6.0, -10.0]],
+        Z_BEVEL,
+        [0.30, 0.12, 0.19, 1.0],
+    );
+    b.push_strip(
+        [25.0, 0.0],
+        [-8.0, 0.0],
+        1.35,
+        Z_ACCENT,
+        [4.2, 0.45, 0.80, 1.0],
+    );
+    b.push_strip(
+        [25.0, 0.0],
+        [-6.0, 16.5],
+        1.1,
+        Z_ACCENT,
+        [3.6, 0.28, 0.55, 1.0],
+    );
+    b.push_strip(
+        [25.0, 0.0],
+        [-6.0, -16.5],
+        1.1,
+        Z_ACCENT,
+        [3.6, 0.28, 0.55, 1.0],
+    );
+    b.build()
 }
 
 /// Initializes pre-allocated procedural meshes and HDR materials for Alien Strongholds at `Startup`.
@@ -109,37 +234,62 @@ pub fn init_stronghold_vector_assets(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
 ) {
+    let white_mat = materials.add(ColorMaterial::from(Color::WHITE));
     let assets = StrongholdVectorAssets {
-        core_hull_mesh: meshes.add(build_stronghold_core_hull_mesh()),
+        amber_core_hull_mesh: meshes.add(build_stronghold_core_hull_mesh(false)),
+        crimson_core_hull_mesh: meshes.add(build_stronghold_core_hull_mesh(true)),
         core_inner_mesh: meshes.add(build_stronghold_core_inner_mesh()),
         pylon_mesh: meshes.add(build_pylon_mesh()),
         turret_plasma_mesh: meshes.add(build_alien_plasma_turret_mesh()),
         turret_beam_mesh: meshes.add(build_alien_beam_pylon_mesh()),
 
-        amber_core_mat: materials.add(ColorMaterial::from(Color::srgb(3.2, 1.45, 0.35))),
-        crimson_core_mat: materials.add(ColorMaterial::from(Color::srgb(3.4, 0.32, 0.85))),
+        amber_core_mat: white_mat.clone(),
+        crimson_core_mat: white_mat.clone(),
         inner_locked_mat: materials.add(ColorMaterial::from(Color::srgb(0.45, 2.8, 3.6))),
         inner_vulnerable_mat: materials.add(ColorMaterial::from(Color::srgb(3.8, 0.55, 0.40))),
-        pylon_mat: materials.add(ColorMaterial::from(Color::srgb(0.55, 2.9, 3.8))),
-        turret_plasma_mat: materials.add(ColorMaterial::from(Color::srgb(3.3, 0.45, 0.90))),
-        turret_beam_mat: materials.add(ColorMaterial::from(Color::srgb(3.6, 0.28, 0.52))),
+        pylon_mat: white_mat.clone(),
+        turret_plasma_mat: white_mat.clone(),
+        turret_beam_mat: white_mat,
     };
     commands.insert_resource(assets);
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct StrongholdAttachResources<'w> {
+    assets: Res<'w, StrongholdVectorAssets>,
+    vector_assets: Res<'w, VectorAssets>,
+    plasma_assets: Res<'w, PlasmaCoreAssets>,
+    settings: Res<'w, AppSettings>,
 }
 
 /// Attaches procedural meshes & materials to newly spawned Stronghold entities.
 #[allow(clippy::type_complexity)]
 pub fn attach_stronghold_visuals(
     mut commands: Commands,
-    assets: Res<StrongholdVectorAssets>,
+    res: StrongholdAttachResources,
     cores_q: Query<(Entity, &StrongholdCore), Without<Mesh2d>>,
     pylons_q: Query<Entity, (With<StrongholdShieldPylon>, Without<Mesh2d>)>,
     turrets_q: Query<(Entity, &AlienDefenseTurret), Without<Mesh2d>>,
 ) {
+    let assets = &res.assets;
+    let vector_assets = &res.vector_assets;
+    let plasma_assets = &res.plasma_assets;
+    let light_mode = res.settings.graphics.light_pools;
+    let bg_quality = res.settings.graphics.backdrop_quality;
     for (entity, core) in &cores_q {
-        let hull_mat = match core.sector {
-            SectorId::CrimsonRift => assets.crimson_core_mat.clone(),
-            _ => assets.amber_core_mat.clone(),
+        let (hull_mesh, hull_mat, pool_mat, plasma_mat) = match core.sector {
+            SectorId::CrimsonRift => (
+                assets.crimson_core_hull_mesh.clone(),
+                assets.crimson_core_mat.clone(),
+                vector_assets.light_pool_crimson_mat.clone(),
+                plasma_assets.stronghold_crimson_mat.clone(),
+            ),
+            _ => (
+                assets.amber_core_hull_mesh.clone(),
+                assets.amber_core_mat.clone(),
+                vector_assets.light_pool_amber_mat.clone(),
+                plasma_assets.stronghold_amber_mat.clone(),
+            ),
         };
         let inner_mat = if core.barrier_active {
             assets.inner_locked_mat.clone()
@@ -148,11 +298,7 @@ pub fn attach_stronghold_visuals(
         };
         commands
             .entity(entity)
-            .insert((
-                Mesh2d(assets.core_hull_mesh.clone()),
-                MeshMaterial2d(hull_mat),
-                HitFlash(0.0),
-            ))
+            .insert((Mesh2d(hull_mesh), MeshMaterial2d(hull_mat), HitFlash(0.0)))
             .with_children(|p| {
                 p.spawn((
                     StrongholdCoreInner,
@@ -160,6 +306,16 @@ pub fn attach_stronghold_visuals(
                     MeshMaterial2d(inner_mat),
                     Transform::from_xyz(0.0, 0.0, 0.2),
                 ));
+                spawn_plasma_core_child(p, plasma_assets, plasma_mat, 66.0, 0.35, bg_quality);
+                spawn_ambient_light_pool_child(
+                    p,
+                    vector_assets,
+                    pool_mat,
+                    160.0,
+                    1.8,
+                    0.08,
+                    light_mode,
+                );
             });
     }
 

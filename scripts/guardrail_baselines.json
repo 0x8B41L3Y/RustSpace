@@ -2,7 +2,6 @@
   "_comment": "Shrinking ratchet baselines pinned to live repo state. Never increase counts or add net-new violations; lower/remove entries when refactoring (when splitting foo.rs into foo/*.rs, remove foo.rs from file_size_budget and redistribute its existing no_new_allows with sum <= original).",
   "file_size_cap_prod_lines": 700,
   "file_size_budget": {
-    "crates/app/src/meshes.rs": 730,
     "crates/domain/src/config.rs": 708,
     "crates/domain/src/industry.rs": 1291,
     "crates/sim/src/systems/defense/mod.rs": 705
@@ -10,7 +9,8 @@
   "no_new_allows": {
     "crates/app/src/audio/systems.rs": 2,
     "crates/app/src/backdrop.rs": 1,
-    "crates/app/src/boss_visuals.rs": 3,
+    "crates/app/src/boss_visuals/gizmos.rs": 2,
+    "crates/app/src/boss_visuals/mod.rs": 1,
     "crates/app/src/camera.rs": 2,
     "crates/app/src/gizmos/world.rs": 2,
     "crates/app/src/input/pilot.rs": 2,

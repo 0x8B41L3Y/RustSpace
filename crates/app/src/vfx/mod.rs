@@ -4,8 +4,6 @@
 //! - Glowing directional shield-ripple impact arcs (`ShieldRippleVfx`)
 //! - Expanding shockwave rings, laser/lightning beams, thruster/dash particles, and camera shake.
 
-use bevy::asset::RenderAssetUsages;
-use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use domain::models::AlienType;
 
@@ -15,18 +13,29 @@ use crate::camera::CameraShake;
 mod animate;
 mod boss_vfx;
 mod floating_text;
+mod light_pools;
+mod ribbons;
 mod spawners;
 
 use animate::{tick_and_draw_shield_ripples_vfx, tick_and_draw_vfx, tick_debris_shards_vfx};
 use boss_vfx::spawn_boss_vfx_system;
 use floating_text::{spawn_ore_deposit_vfx_system, tick_floating_text_vfx};
-use spawners::{spawn_combat_vfx_from_messages, spawn_rocket_ember_trails};
+pub use light_pools::LightPoolVfx;
+use light_pools::{
+    MAX_ACTIVE_LIGHT_POOLS, spawn_impact_light_pool, tick_light_pools_and_muzzle_flashes_vfx,
+};
+pub(crate) use light_pools::{
+    MAX_ACTIVE_MUZZLE_FLASHES, MuzzleFlashVfx, spawn_ambient_light_pool_child,
+    sync_ambient_light_pools_system,
+};
+use ribbons::{
+    attach_ribbon_trails_system, init_ribbon_batch_system, update_and_build_ribbon_mesh_system,
+};
+use spawners::spawn_combat_vfx_from_messages;
 
 const MAX_ACTIVE_PARTICLES: usize = 240;
 const MAX_ACTIVE_DEBRIS_SHARDS: usize = 180;
 const MAX_ACTIVE_FLOATING_TEXT: usize = 64;
-
-const FIXED_TRAIL_INTERVAL_SECS: f32 = 1.0 / 60.0;
 
 /// Cached procedural meshes for combat VFX (100% procedural geometry, zero external assets).
 #[derive(Resource)]
@@ -142,18 +151,26 @@ impl Plugin for CombatVfxPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CameraShake>()
             .init_resource::<VfxRng>()
-            .add_systems(Startup, init_vfx_assets)
+            .add_systems(
+                Startup,
+                (
+                    init_vfx_assets,
+                    init_ribbon_batch_system.after(crate::visuals::init_vector_assets),
+                ),
+            )
             .add_systems(
                 Update,
                 (
                     spawn_combat_vfx_from_messages,
                     spawn_boss_vfx_system,
                     spawn_ore_deposit_vfx_system,
-                    spawn_rocket_ember_trails.run_if(sim::systems::sim_is_playing),
+                    attach_ribbon_trails_system,
+                    update_and_build_ribbon_mesh_system,
                     tick_and_draw_vfx.run_if(sim::systems::sim_is_playing),
                     tick_floating_text_vfx.run_if(sim::systems::sim_is_playing),
                     tick_debris_shards_vfx.run_if(sim::systems::sim_is_playing),
                     tick_and_draw_shield_ripples_vfx.run_if(sim::systems::sim_is_playing),
+                    tick_light_pools_and_muzzle_flashes_vfx.run_if(sim::systems::sim_is_playing),
                 )
                     .chain()
                     .in_set(AppSet::Vfx),
@@ -184,32 +201,20 @@ fn init_vfx_assets(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
 }
 
 fn build_diamond_shard_mesh() -> Mesh {
-    let mut mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
-    );
-    mesh.insert_attribute(
-        Mesh::ATTRIBUTE_POSITION,
-        vec![
+    crate::meshes::build_2d_mesh(
+        &[
             [9.0, 0.0, 0.0],
             [0.0, 4.0, 0.0],
             [-7.0, 0.0, 0.0],
             [0.0, -4.0, 0.0],
         ],
-    );
-    mesh.insert_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
-    mesh
+        &[0, 1, 2, 0, 2, 3],
+    )
 }
 
 fn build_triangle_shard_mesh() -> Mesh {
-    let mut mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
-    );
-    mesh.insert_attribute(
-        Mesh::ATTRIBUTE_POSITION,
-        vec![[8.5, 0.0, 0.0], [-5.5, 4.5, 0.0], [-4.0, -4.0, 0.0]],
-    );
-    mesh.insert_indices(Indices::U32(vec![0, 1, 2]));
-    mesh
+    crate::meshes::build_2d_mesh(
+        &[[8.5, 0.0, 0.0], [-5.5, 4.5, 0.0], [-4.0, -4.0, 0.0]],
+        &[0, 1, 2],
+    )
 }

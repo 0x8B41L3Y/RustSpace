@@ -2,16 +2,11 @@ use bevy::prelude::*;
 use domain::loot::LootKind;
 use domain::models::AlienType;
 use domain::status_effects::StatusEffectKind;
-use sim::{
-    AimState, Alien, JumpGate, LootPickup, Player, PlayerInput, Position2D, ProximityMine,
-    StatusEffects,
-};
+use sim::{AimState, Alien, JumpGate, LootPickup, Player, ProximityMine, StatusEffects};
 
-use crate::vfx::{HitFlash, ParticleVfx};
+use crate::vfx::HitFlash;
 
 use super::assets::VectorAssets;
-
-const FIXED_TRAIL_INTERVAL_SECS: f32 = 1.0 / 60.0;
 
 /// Spins mines/weavers, swaps mine material handle when armed, and pulses the single shared armed material.
 pub fn animate_mines_and_weavers(
@@ -76,40 +71,14 @@ pub fn animate_gates_and_loot_visuals(
     }
 }
 
-/// Syncs flagship heading and spawns thruster exhaust particles at a fixed 60 Hz cadence.
+/// Syncs flagship heading (trails and thruster flames are driven by `ribbons.rs` and `articulated.rs`).
 pub fn sync_player_orientation_and_thrusters(
-    mut commands: Commands,
-    time: Res<Time>,
-    input: Res<PlayerInput>,
-    mut exhaust_timer: Local<f32>,
-    mut player_q: Query<(&Position2D, &AimState, &mut Transform), With<Player>>,
+    mut player_q: Query<(&AimState, &mut Transform), With<Player>>,
 ) {
-    let Ok((pos, aim, mut transform)) = player_q.single_mut() else {
+    let Ok((aim, mut transform)) = player_q.single_mut() else {
         return;
     };
     transform.rotation = Quat::from_rotation_z(aim.angle);
-
-    if input.move_axis.length_squared() > 0.01 {
-        *exhaust_timer += time.delta_secs();
-        if *exhaust_timer >= FIXED_TRAIL_INTERVAL_SECS {
-            *exhaust_timer =
-                (*exhaust_timer - FIXED_TRAIL_INTERVAL_SECS).min(FIXED_TRAIL_INTERVAL_SECS);
-            let back = Vec2::new(-aim.angle.cos(), -aim.angle.sin());
-            let spawn = pos.0 + back * 18.0;
-            commands.spawn((
-                Sprite::from_color(Color::srgb(0.4, 2.2, 3.2), Vec2::splat(4.5)),
-                Transform::from_xyz(spawn.x, spawn.y, 7.0),
-                ParticleVfx {
-                    velocity: back * 90.0,
-                    elapsed: 0.0,
-                    duration: 0.16,
-                    base_color: Color::srgb(0.4, 2.2, 3.2),
-                },
-            ));
-        }
-    } else {
-        *exhaust_timer = 0.0;
-    }
 }
 
 /// Swaps shared `MeshMaterial2d<ColorMaterial>` handles on aliens for hit-flash and status effects.
@@ -118,16 +87,18 @@ pub fn update_alien_materials_and_hit_flash(
     mut commands: Commands,
     time: Res<Time>,
     assets: Res<VectorAssets>,
-    mut alien_q: Query<(
-        Entity,
-        &Alien,
-        &mut MeshMaterial2d<ColorMaterial>,
-        &StatusEffects,
-        Option<&mut HitFlash>,
-    )>,
+    mut alien_q: Query<
+        (
+            Entity,
+            &mut MeshMaterial2d<ColorMaterial>,
+            &StatusEffects,
+            Option<&mut HitFlash>,
+        ),
+        With<Alien>,
+    >,
 ) {
     let dt = time.delta_secs();
-    for (entity, alien, mut mat_handle, status, hit_flash) in &mut alien_q {
+    for (entity, mut mat_handle, status, hit_flash) in &mut alien_q {
         let mut is_flashing = false;
         if let Some(mut flash) = hit_flash {
             flash.0 -= dt;
@@ -153,7 +124,7 @@ pub fn update_alien_materials_and_hit_flash(
         {
             assets.corroded_mat.clone()
         } else {
-            assets.alien_base_mat(alien.alien_type)
+            assets.vertex_color_mat.clone()
         };
 
         if mat_handle.0 != desired {

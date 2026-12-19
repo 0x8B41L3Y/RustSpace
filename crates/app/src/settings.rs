@@ -263,3 +263,29 @@ fn frame_pacer_system(settings: Res<AppSettings>, mut last_frame: Local<Option<I
     }
     *last_frame = Some(Instant::now());
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use domain::settings::GraphicsPreset;
+
+    #[test]
+    fn graphics_preset_maps_bloom_component_as_expected() {
+        let mut settings = DisplaySettings::default();
+
+        settings.apply_graphics_preset(GraphicsPreset::Quality);
+        assert_eq!(settings.bloom_preset, BloomPreset::High);
+        let quality_bloom = bloom_for_preset(settings.bloom_preset).expect("Quality enables bloom");
+        assert!((quality_bloom.intensity - 0.28).abs() < 1e-5);
+
+        settings.apply_graphics_preset(GraphicsPreset::Balanced);
+        assert_eq!(settings.bloom_preset, BloomPreset::Normal);
+        let balanced_bloom =
+            bloom_for_preset(settings.bloom_preset).expect("Balanced enables bloom");
+        assert!((balanced_bloom.intensity - 0.15).abs() < 1e-5);
+
+        settings.apply_graphics_preset(GraphicsPreset::Performance);
+        assert_eq!(settings.bloom_preset, BloomPreset::Off);
+        assert!(bloom_for_preset(settings.bloom_preset).is_none());
+    }
+}

@@ -39,7 +39,10 @@ use domain::models::{AmmoPackKind, LaserAmmoType, ShieldModulatorId, WeaponEmitt
 use domain::progression::{ShipHullId, ShipUpgradeKind};
 use domain::quests::{ContextualHintId, QuestId};
 use domain::sector::SectorId;
-use domain::settings::{BloomPreset, FpsLimit, MinimapSize};
+use domain::settings::{
+    BackdropQuality, BloomPreset, FpsLimit, GraphicsPreset, LightPoolMode, MinimapSize,
+    RibbonQuality, ShieldShaderMode, VfxDensity,
+};
 use sim::{
     ConquestState, DevCommandMessage, EmpireReserveState, FleetStance, FleetTransitRegistry,
     FleetUnit, Health, LastHitTime, Position2D, SectorRegistry, WorldConfig, from_bevy_vec2,
@@ -65,6 +68,15 @@ pub enum ActiveModal {
     Empire,
     Quests,
     DefenseVictory,
+    GraphicsFirstBoot,
+}
+
+impl ActiveModal {
+    /// Returns `true` for blocking modals that require an explicit button choice (no Esc/hotkey close).
+    #[must_use]
+    pub const fn is_mandatory_choice(self) -> bool {
+        matches!(self, Self::DefenseVictory | Self::GraphicsFirstBoot)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -194,6 +206,7 @@ pub(super) fn compute_live_empire_supply(
 pub enum SettingsTab {
     #[default]
     Display,
+    Graphics,
     Hud,
     Audio,
     SaveData,
@@ -359,6 +372,14 @@ pub(super) enum UiAction {
     SetCameraZoom(f32),
     SetFpsLimit(FpsLimit),
     SetBloomPreset(BloomPreset),
+    ChooseFirstBootGraphicsPreset(GraphicsPreset),
+    ApplyGraphicsPreset(GraphicsPreset),
+    SetBackdropQuality(BackdropQuality),
+    SetShieldShaderMode(ShieldShaderMode),
+    SetRibbonQuality(RibbonQuality),
+    SetLightPoolMode(LightPoolMode),
+    SetArticulatedParts(bool),
+    SetVfxDensity(VfxDensity),
     SetScreenShake(bool),
     SetShowFpsOverlay(bool),
     SetShowDamageNumbers(bool),
@@ -467,6 +488,16 @@ pub fn ui_blocks_world_input(ui_state: &UiState, hovered_q: &UiBlockQuery) -> bo
 
 pub struct GameUiPlugin;
 
+fn init_first_boot_graphics_modal_system(
+    settings: Res<crate::settings::AppSettings>,
+    mut ui_state: ResMut<UiState>,
+) {
+    if !settings.graphics_preset_chosen {
+        ui_state.active_modal = ActiveModal::GraphicsFirstBoot;
+        ui_state.modal_dirty = true;
+    }
+}
+
 impl Plugin for GameUiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<UiState>()
@@ -486,6 +517,7 @@ impl Plugin for GameUiPlugin {
                     alerts::spawn_alert_stack_container,
                     tooltips::spawn_tooltip_overlay,
                     hints::spawn_hint_card_overlay,
+                    init_first_boot_graphics_modal_system,
                 ),
             )
             .add_systems(
