@@ -2,7 +2,7 @@
 
 **Purpose:** Plain-English overview of what is currently built in **RustSpace** so any planning AI understands the existing game pillars before designing new features.
 
-*Note: Keep volatile numbers (exact LOC, current `SAVE_FORMAT_VERSION`, and exact module paths) in `ARCHITECTURE.md`—update this file only when a major gameplay pillar is added or reworked.*
+*Note: Keep volatile details (live module structure and current `SAVE_FORMAT_VERSION`) in `ARCHITECTURE.md`—update this file only when a major gameplay pillar is added or reworked.*
 
 ---
 

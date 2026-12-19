@@ -14,7 +14,7 @@ pub struct MyHitMessage { pub pos: Vec2, pub damage: f32 }
 // Write:    writer.write(MyHitMessage { pos, damage });   // or world.write_message(...) in tests
 // Read:     for msg in reader.read() { ... }
 ```
-- **Procedural 2D Entities (`Mesh2d` + `MeshMaterial2d`)** — pre-allocate handles in a `Startup`-registered asset system (`crates/app/src/visuals/assets.rs`, `boss_visuals.rs`, `stronghold_visuals.rs`, `backdrop.rs`, `vfx.rs`); only `.clone()` handles in `Update`:
+- **Procedural 2D Entities (`Mesh2d` + `MeshMaterial2d`)** — pre-allocate handles in a `Startup`-registered asset system (`crates/app/src/visuals/assets.rs`, `boss_visuals.rs`, `stronghold_visuals.rs`, `backdrop.rs`, `vfx/mod.rs`); only `.clone()` handles in `Update`:
 ```rust
 commands.entity(entity).insert((
     Mesh2d(assets.player_mesh.clone()),
@@ -35,10 +35,10 @@ pub fn my_ai_system(
     spatial_index.query_radius(origin, range, &mut scratch.nearby);
 }
 ```
-- **`#[derive(SystemParam)]` & `'static` `Query` Type Aliases** (avoids `#[allow(clippy::too_many_arguments, clippy::type_complexity)]`, see `crates/sim/src/systems/combat.rs`):
+- **`#[derive(SystemParam)]` & `'static` `Query` Type Aliases** (avoids `#[allow(clippy::too_many_arguments, clippy::type_complexity)]`, see `crates/sim/src/systems/combat/damage.rs`):
 ```rust
 use bevy::ecs::system::SystemParam;
-pub type PlayerHealthQuery<'w, 's> = Query<'w, 's, (&'static Position2D, &'static mut Health), With<Player>>;
+pub type CombatantHitQuery<'w, 's> = Query<'w, 's, (Entity, &'static Combatant, &'static mut Health, &'static mut Shield), (Without<LaserProjectile>, Without<HomingRocket>)>;
 
 #[derive(SystemParam)]
 pub struct CombatHitMessages<'w> {
@@ -51,7 +51,7 @@ pub struct CombatHitMessages<'w> {
 <a id="recipe-2"></a>
 ## Recipe 2: Adding New Content (Ship / Enemy / Weapon / Structure)
 
-> **Pinned Monolith Note:** Files in `scripts/guardrail_baselines.json` (`config.rs`, `industry.rs`, `resources.rs`, `combat.rs`, `ai.rs`, `boss.rs`, `meshes.rs`, `vfx.rs`, etc.) have **0 line headroom**. If your task adds production lines to one, split/extract a submodule first ([Recipe 7](#recipe-7)).
+> **Pinned Monolith Note:** Files listed in `scripts/guardrail_baselines.json` have **0 line headroom**. If your task adds production lines to one, split/extract a submodule first ([Recipe 7](#recipe-7)).
 
 Wire strictly in order `crates/domain` -> `crates/sim` -> `crates/app`:
 1. **`crates/domain`** (pure Rust, zero `bevy`):
@@ -73,8 +73,8 @@ Wire strictly in order `crates/domain` -> `crates/sim` -> `crates/app`:
 <a id="recipe-3"></a>
 ## Recipe 3: Adding or Changing Persistent State (`SaveData` & Reset)
 
-Pre-launch policy: **zero legacy migration shims** — bump `SAVE_FORMAT_VERSION` cleanly (currently `6`). Note: `crates/domain/src/save.rs` is pinned in `guardrail_baselines.json`; if adding fields/validation grows production lines, split into `save/mod.rs` + `save/validate.rs` per [Recipe 7](#recipe-7).
-1. **`crates/domain/src/save.rs`** (and `crates/domain/src/industry.rs` for sector-outpost structs):
+Pre-launch policy: **zero legacy migration shims** — bump `SAVE_FORMAT_VERSION` cleanly (see `crates/domain/src/save/mod.rs` and `ARCHITECTURE.md` for the current value).
+1. **`crates/domain/src/save/`** (`mod.rs` for schema/version, `validate.rs` for normalization; and `crates/domain/src/industry.rs` for sector-outpost structs):
    - Bump `pub const SAVE_FORMAT_VERSION: u32`.
    - Add/update field(s) on `SaveData`; keep strict `if envelope.version != SAVE_FORMAT_VERSION` rejection in `decode_and_validate_save`.
    - Validate and normalize the new field in `validate_and_normalize_save_data` (finite/non-negative via `check_non_negative_finite`, ID checks, clamping/dedup).
@@ -83,8 +83,8 @@ Pre-launch policy: **zero legacy migration shims** — bump `SAVE_FORMAT_VERSION
    - Add field to `SaveSnapshotInput`, populate in `extract_save_data` and `extract_save_data_from_world`.
    - Restore in `save_load_system` (`LoadSaveDataMessage`) and reset to default in `ResetProgressMessage` (ensure new sector entities match `WorldResetEntityFilter`).
 3. **`crates/app/src/save_io.rs`**:
-   - Populate the new field in `SaveSnapshotQueries::capture`.
-   - If you added client transient state (modal/selection/camera/alert), clear it in `ClientResetState::clear_transient_client_state` (runs on `ImportFile` and `ConfirmResetProgress`).
+   - Populate the new field in `extract_save_data_from_world` (called by `handle_save_ui_commands_system`).
+   - If you added client transient state (modal/selection/camera/alert), clear it in the free function `clear_transient_client_state` (runs on `ImportFile` and `ConfirmResetProgress`).
 4. **`crates/sim/tests/save_load.rs` & `ARCHITECTURE.md`**:
    - Assert the field survives `extract_save_data_from_world` -> `encode_save` -> `decode_and_validate_save` -> `ResetProgressMessage` -> `LoadSaveDataMessage`, and resets cleanly on `ResetProgressMessage`.
    - Update `SAVE_FORMAT_VERSION` in `ARCHITECTURE.md`.
@@ -94,8 +94,8 @@ Pre-launch policy: **zero legacy migration shims** — bump `SAVE_FORMAT_VERSION
 
 - **Canonical `Update` order (`crates/app/src/main.rs`):**
   `AppSet::Input` -> `SimUpdateSet` -> `AppSet::Camera` -> `AppSet::VisualSync` -> `AppSet::Vfx` -> `AppSet::Ui` -> `AppSet::Audio`
-- **`FixedUpdate` -> `Update` full-drain rule:** `FixedUpdate` can run 0, 1, or N ticks per rendered frame. ALWAYS drain the entire `MessageReader` cursor (`for msg in reader.read()`, `reader.read().last().copied()`, or `drain_any(&mut reader)`). Never call `.read().next().is_some()`.
-- **VFX (`crates/app/src/vfx.rs`, `AppSet::Vfx`):** Add `MessageReader` to `VfxMessageReaders` (split `vfx.rs` via [Recipe 7](#recipe-7) if adding lines), iterate `for msg in msgs.my_msg.read()`, and respect `MAX_ACTIVE_PARTICLES` / `MAX_ACTIVE_DEBRIS_SHARDS` / `MAX_ACTIVE_FLOATING_TEXT`.
+- **`FixedUpdate` -> `Update` full-drain rule:** `FixedUpdate` can run 0, 1, or N ticks per rendered frame. ALWAYS drain the entire `MessageReader` cursor (`for msg in reader.read()`, `reader.read().last().copied()`, or `drain_any(&mut reader)`). Never call `.read().next().is_some()`; the `AUDIO_FULL_DRAIN` guardrail enforces full drains across `crates/app/src/audio/`.
+- **VFX (`crates/app/src/vfx/mod.rs` + `spawners.rs`, `AppSet::Vfx`):** Add `MessageReader` to `VfxMessageReaders` (split into a new `vfx/<part>.rs` via [Recipe 7](#recipe-7) if adding lines), iterate `for msg in msgs.my_msg.read()`, and respect `MAX_ACTIVE_PARTICLES` / `MAX_ACTIVE_DEBRIS_SHARDS` / `MAX_ACTIVE_FLOATING_TEXT`.
 - **Audio (`crates/app/src/audio/mod.rs` + `systems.rs`, `AppSet::Audio`):**
   - Add `SoundId` variant (bump `SoundId::COUNT`), synth generator in `audio/synth/`, and `SynthAudioAssets` field initialized at `Startup` (`init_synth_audio_assets`).
   - Use `drain_any(&mut reader)` and bitwise `|` (never short-circuit `||`!) when combining multiple readers:
@@ -137,7 +137,7 @@ fn feature_acceptance_scenario() {
     let mut app = build_headless_sim_app(0x5EED_0042);
     app.world_mut().write_message(DevCommandMessage::FullHeal);
     warp_to_sector(&mut app, SectorId::AmberBelt);
-    app.world_mut().resource_mut::<PlayerInput>().move_dir = Vec2::X;
+    app.world_mut().resource_mut::<PlayerInput>().move_axis = Vec2::X;
     step_ticks(&mut app, 30);
 
     assert_eq!(app.world().resource::<ActiveSector>().current, SectorId::AmberBelt);

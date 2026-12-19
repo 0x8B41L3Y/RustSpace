@@ -9,8 +9,8 @@ alwaysApply: true
 
 # Spacegame Rules
 
-Follow [`AGENTS.md`](./AGENTS.md) as the single source of truth.
+Follow [`AGENTS.md`](../../AGENTS.md) as the single source of truth.
 
-- Read [`ARCHITECTURE.md`](./ARCHITECTURE.md) and the matching section of [`RECIPES.md`](./RECIPES.md) before making changes.
+- Read [`ARCHITECTURE.md`](../../ARCHITECTURE.md) and the matching section of [`RECIPES.md`](../../RECIPES.md) before making changes.
 - Run `./scripts/verify.sh` before completing any task (auto-enters `rust-dev` Distrobox and enforces mechanical guardrails, `fmt`, `clippy -D warnings`, and all crate test suites).
 - Never weaken tests or expand `scripts/guardrail_baselines.json`; stop and report after 3 identical root failures.

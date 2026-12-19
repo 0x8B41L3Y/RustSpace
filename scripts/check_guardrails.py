@@ -78,7 +78,7 @@ GPU_ALLOC_ALLOWLIST: dict[str, set[str] | None] = {
     "crates/app/src/backdrop.rs": {"new"},
     "crates/app/src/boss_visuals.rs": {"init_boss_vector_assets"},
     "crates/app/src/stronghold_visuals.rs": {"init_stronghold_vector_assets"},
-    "crates/app/src/vfx.rs": {"init_vfx_assets"},
+    "crates/app/src/vfx/mod.rs": {"init_vfx_assets"},
 }
 
 DEFAULT_GPU_ASSET_IDENTS = frozenset(
@@ -1242,7 +1242,7 @@ fn spawn_combat_vfx_from_messages(mut materials: ResMut<Assets<ColorMaterial>>) 
     let _ = materials.add(ColorMaterial::default());
 }
 """
-        v3 = check_runtime_gpu_alloc("crates/app/src/vfx.rs", sanitize_rust(bad_mixed_update))
+        v3 = check_runtime_gpu_alloc("crates/app/src/vfx/mod.rs", sanitize_rust(bad_mixed_update))
         assert len(v3) == 1 and v3[0].line == 6
 
         good_animate = """

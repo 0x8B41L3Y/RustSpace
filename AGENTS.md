@@ -4,11 +4,13 @@ High-performance **Rust + Bevy 0.20.1** space game (`crates/domain`, `crates/sim
 
 ## 1. Mandatory Verification Gate (`./scripts/verify.sh`)
 - Run **`./scripts/verify.sh`** before marking ANY task complete. It auto-enters the `rust-dev` Distrobox container on SteamOS (for manual Cargo commands from the host, prefix with `distrobox enter rust-dev -- <cmd>`).
-- What `./scripts/verify.sh` enforces automatically (fail-fast `< 1s` before Cargo):
-  1. `scripts/check_guardrails.py` — crate boundaries (`domain` = zero `bevy`; `sim` = headless), Bevy 0.20 APIs only (no `*Bundle`/`EventReader`/`EventWriter`/`.add_event`/`ChildBuilder`/`.despawn_recursive`/`.get_single`), zero production panics/unwraps, no new `#[allow(...)]`, `<= 700` production lines/file (ratcheted), no runtime GPU `meshes.add`/`materials.add`, full audio `MessageReader` drains, and zero legacy save migrations.
-  2. `cargo fmt --all -- --check` — workspace formatting.
-  3. `cargo clippy --workspace --all-targets -- -D warnings` — zero lint warnings.
-  4. `cargo test -p domain` / `cargo test -p sim` / `cargo test -p app` — all unit & headless ECS integration suites.
+- What `./scripts/verify.sh` enforces automatically (`[1/6]`..`[6/6]`, fail-fast `< 1s` before Cargo):
+  1. `[1/6]` `scripts/check_guardrails.py` — crate boundaries (`domain` = zero `bevy`; `sim` = headless), Bevy 0.20 APIs only (no `*Bundle`/`EventReader`/`EventWriter`/`.add_event`/`ChildBuilder`/`.despawn_recursive`/`.get_single`), zero production panics/unwraps, no new `#[allow(...)]`, `<= 700` production lines/file (ratcheted), no runtime GPU `meshes.add`/`materials.add`, full audio `MessageReader` drains, and zero legacy save migrations.
+  2. `[2/6]` `cargo fmt --all -- --check` — workspace formatting.
+  3. `[3/6]` `cargo clippy --workspace --all-targets -- -D warnings` — zero lint warnings.
+  4. `[4/6]` `cargo test -p domain` — pure domain unit suites.
+  5. `[5/6]` `cargo test -p sim` — headless ECS integration suites.
+  6. `[6/6]` `cargo test -p app` — client/UI suites.
 
 ## 2. Read-Before-Edit & Execution Discipline
 1. **Read First:** Before editing or searching, read [`ARCHITECTURE.md`](./ARCHITECTURE.md), the matching recipe in [`RECIPES.md`](./RECIPES.md), and **1 neighboring module** in your target crate.

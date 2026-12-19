@@ -15,7 +15,7 @@ We separate **design & prompt engineering** from **code execution**:
   * *The user does not write Rust by hand.* Never tell the user to manually edit `.rs` files—always produce copy-pasteable prompts for the coding agent.
 * **Tier 2 — Coding Agent (OpenCode / CLI + Cheap Open-Weight Models, e.g., DeepSeek):**
   * Executes well-scoped single-crate prompts, monolith splits, and read-only audits.
-  * Reads `AGENTS.md` and `ARCHITECTURE.md` inside the repo before coding.
+  * Reads `AGENTS.md`, `ARCHITECTURE.md`, and the matching `RECIPES.md` section inside the repo before coding.
   * Verifies every change mechanically via `./scripts/verify.sh` (inside the `rust-dev` Distrobox on Linux/SteamOS).
 
 ---
@@ -39,7 +39,7 @@ Before designing a new feature, fixing a subtle bug, or writing a prompt, **alwa
 Whenever the user uploads files for a feature or bugfix discussion:
 1. Actively scan them for **real issues** (skip cosmetic nitpicks):
    * Subtle logic bugs or active-vs-off-screen math drift.
-   * Files exceeding **~650–700 lines** (monolith split candidates).
+   * Files exceeding the **`<= 700` production-line cap** (excluding `#[cfg(test)]`, verified by `scripts/check_guardrails.py`; monolith split candidates).
    * Missing `Pickable::IGNORE` on non-interactive child `Text` inside clickable buttons, or missing `BlocksWorldInput` on HUD cards.
    * Per-frame `ResMut` mutation churn, `format!` HUD spam, or `O(N²)` scans bypassing `SpatialIndex`.
    * Duplicated helpers or dead code.
@@ -67,26 +67,7 @@ Cheap open-weight models degrade when given giant 3-crate mega-prompts. **Always
 
 ## 5. Architectural Invariants (Non-Negotiable)
 
-Every prompt you generate must respect these project walls:
-
-* **3-Crate Separation:**
-  * `crates/domain`: 100% pure Rust, **zero `bevy` dependencies**. Shared formulas live here—never duplicate logic between active-sector and off-screen `SectorRegistry`, or between `sim` and `app`.
-  * `crates/sim`: Headless Bevy ECS, **zero rendering, audio, or window dependencies**. All tests must use `crates/sim/tests/common/mod.rs` (randomized schedules + `LogLevel::Error` ambiguity detection).
-  * `crates/app`: Thin client. **100% procedural 2D vector meshes (`Mesh2d` + HDR `ColorMaterial`) and `Gizmos` with HDR Bloom**—no external raster sprite PNGs.
-* **Bevy `0.20.1` Idioms Only:**
-  * Use `#[derive(Message)]`, `app.add_message::<T>()`, `MessageWriter::write`, `MessageReader::read` (never legacy `EventReader`/`EventWriter`/`add_event`).
-  * Use `Mesh2d` + `MeshMaterial2d` (never legacy `*Bundle`).
-  * Use `Time<Fixed>` in `FixedUpdate`.
-* **Pre-Launch Save Policy (No Legacy Migrations):**
-  * Do **NOT** write legacy save-file migration code, dead legacy fields, or old frozen v1 save fixtures.
-  * Whenever `SaveData` changes, cleanly bump `SAVE_FORMAT_VERSION` and update save/load, validation, checksum round-trip, and `ResetProgressMessage` + transient `app` UI cleanup.
-* **200+ Unit Performance Hygiene:**
-  * Use `SpatialIndex` and `Local<...>` scratch buffers (no `O(N²)` scans or 60 Hz `Vec`/`HashMap` allocations).
-  * No per-entity `materials.add(...)` or `meshes.add(...)` in `Update`.
-  * No unconditional per-frame `format!` HUD text churn or per-frame `ResMut` writes when nothing changed.
-  * Pooled minimap blips, viewport-culled gizmos, and cached `Text2d` nameplates.
-* **Zero Cheating:**
-  * Never delete or weaken existing tests, and never add `#[allow(dead_code)]` or `#[allow(clippy::...)]` to silence warnings.
+[`AGENTS.md`](../AGENTS.md) §3 is the canonical source of truth for all architectural and gameplay invariants (3-crate split, pre-launch save policy, 200+ unit performance hygiene, and living-docs sync). It wins on any conflict with this playbook. Tier-1 planning/slicing guidance stays in §4 above, and recurring review traps stay in §6 below.
 
 ---
 
@@ -108,20 +89,20 @@ When reviewing code or writing prompts, explicitly guard against these recurring
 Always format coding prompts using one of these three structures:
 
 ### Blueprint A — Pure Monolith Split Prompt
-Use whenever any `.rs` file exceeds ~650–700 lines:
+Use whenever any `.rs` file exceeds the `<= 700` production-line cap (excluding `#[cfg(test)]`, verified by `scripts/check_guardrails.py`):
 ```markdown
 ### Task: Pure Structural Refactor — Split `<target_file>` into Focused Submodules
 
-Perform a strictly **behavior-preserving** monolith split of `<target_file>` into `<target_dir>/mod.rs` plus cohesive submodules so **every single resulting `.rs` file is under 650 lines**.
+Perform a strictly **behavior-preserving** monolith split of `<target_file>` into `<target_dir>/mod.rs` plus cohesive submodules so **every single resulting `.rs` file stays `<= 700` production lines** (excluding `#[cfg(test)]`, verified by `scripts/check_guardrails.py`).
 
 **Strict Rules:**
-- Read `AGENTS.md`, `ARCHITECTURE.md`, and the entire `<target_file>` first.
+- Read `AGENTS.md`, `ARCHITECTURE.md`, the matching `RECIPES.md` section, and the entire `<target_file>` first.
 - **Zero behavior changes:** Do NOT alter formulas, timings, message handling, attributes, or `pub` / `pub(crate)` visibility/re-exports.
-- **Zero cheating:** Do NOT delete/weaken existing tests and do NOT add new `#[allow(...)]` attributes.
+- **Zero cheating:** Do NOT delete/weaken existing tests and do NOT add new `#[allow(...)]` attributes beyond ratcheted baselines in `scripts/guardrail_baselines.json`.
 - **Strict scope:** Touch ONLY `<target_file>` (replaced by `<target_dir>/`), `ARCHITECTURE.md`, and guardrail baseline files if required by `./scripts/verify.sh`.
 - **Anti-spiral rule:** If `./scripts/verify.sh` fails on the same root error 3 times, stop and report the exact error.
 
-#### Suggested Submodule Layout (All `< 650` Lines)
+#### Suggested Submodule Layout (All `<= 700` Production Lines)
 1. `<target_dir>/mod.rs` — declarations and `pub` / `pub(crate)` re-exports.
 2. ...
 
@@ -137,7 +118,7 @@ Every feature or bugfix prompt **must** include these 4 sections:
 ### Task: <Clear Title> (`crates/<domain|sim|app>`)
 
 **Strict Rules:**
-- Read `AGENTS.md`, `ARCHITECTURE.md`, and neighboring modules in `crates/<crate>` first.
+- Read `AGENTS.md`, `ARCHITECTURE.md`, the matching `RECIPES.md` section, and neighboring modules in `crates/<crate>` first.
 - Stay strictly inside `crates/<crate>` (and `ARCHITECTURE.md` if applicable).
 - Follow all Bevy 0.20.1, performance, and anti-cheating rules in `AGENTS.md`.
 - Anti-spiral rule: if `./scripts/verify.sh` fails on the same root error 3 times, stop and report it.
@@ -149,7 +130,7 @@ Every feature or bugfix prompt **must** include these 4 sections:
 - Active-sector vs. off-screen `SectorRegistry` parity, sector warp, player death, unit/supply caps, combat locks, and save/load + `ResetProgressMessage` behavior.
 
 #### 3. Architectural Invariants
-- 3-crate separation, shared pure logic in `crates/domain`, pre-launch no-migration save policy (clean `SAVE_FORMAT_VERSION` bump if `SaveData` changes), `SpatialIndex` + `Local<...>` hygiene, `Pickable::IGNORE` on button child text, `< 650–700` line cap, zero `#[allow(...)]`.
+- 3-crate separation, shared pure logic in `crates/domain`, pre-launch no-migration save policy (clean `SAVE_FORMAT_VERSION` bump if `SaveData` changes), `SpatialIndex` + `Local<...>` hygiene, `Pickable::IGNORE` on button child text, `<= 700` production-line cap (excluding `#[cfg(test)]`, verified by `scripts/check_guardrails.py`), and zero new `#[allow(...)]` beyond ratcheted baselines.
 
 #### 4. Required Tests & Verification
 - Concrete unit tests (`domain`) or headless randomized-schedule tests (`sim` via `tests/common/mod.rs`).
@@ -158,7 +139,7 @@ Every feature or bugfix prompt **must** include these 4 sections:
 
 ### Blueprint C — Quota-Safe Read-Only Audit
 Never audit all 3 crates in a single prompt:
-1. Gather local metrics (LOC per crate, top-15 largest `.rs` files, `unwrap`/`expect`/`allow` counts) into `AUDIT_METRICS.txt` via a shell command.
+1. Gather local metrics (LOC per crate, top-15 largest `.rs` files, `unwrap`/`expect`/`allow` counts) into `AUDIT_METRICS.txt` via a shell command, and run `python3 scripts/check_guardrails.py --print-observed` for live ratchet counts.
 2. Run two separate **strictly read-only** passes—`AUDIT_SIM_<MODEL>.md` (`domain` + `sim`) and `AUDIT_APP_<MODEL>.md` (`app`)—forbidding `cargo`/`verify.sh` runs and capping each report at ~120 lines with exact `file:line` citations.
 3. Triage findings with the user in Tier 1 before generating targeted fix prompts.
 

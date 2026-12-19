@@ -3,10 +3,8 @@
   "file_size_cap_prod_lines": 700,
   "file_size_budget": {
     "crates/app/src/meshes.rs": 730,
-    "crates/app/src/vfx.rs": 1279,
     "crates/domain/src/config.rs": 708,
     "crates/domain/src/industry.rs": 1291,
-    "crates/sim/src/resources.rs": 1119,
     "crates/sim/src/systems/defense/mod.rs": 705
   },
   "no_new_allows": {
@@ -17,7 +15,6 @@
     "crates/app/src/gizmos/world.rs": 2,
     "crates/app/src/input/pilot.rs": 2,
     "crates/app/src/input/rts.rs": 2,
-    "crates/app/src/save_io.rs": 2,
     "crates/app/src/settings.rs": 1,
     "crates/app/src/stronghold_visuals.rs": 3,
     "crates/app/src/ui/empire_modal/mod.rs": 1,
@@ -33,7 +30,8 @@
     "crates/app/src/ui/shop/mod.rs": 1,
     "crates/app/src/ui/theme.rs": 1,
     "crates/app/src/ui/toast.rs": 2,
-    "crates/app/src/vfx.rs": 3,
+    "crates/app/src/vfx/boss_vfx.rs": 1,
+    "crates/app/src/vfx/spawners.rs": 2,
     "crates/app/src/visuals/animate.rs": 1,
     "crates/app/src/visuals/attach_ships.rs": 1,
     "crates/app/src/visuals/attach_world.rs": 1,
