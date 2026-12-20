@@ -1,5 +1,6 @@
 //! `AUDIO` and `SAVE / DATA` tab builders for the Settings modal.
 
+use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use domain::settings::{DisplaySettings, MASTER_VOLUME_PRESETS};
@@ -7,9 +8,9 @@ use domain::settings::{DisplaySettings, MASTER_VOLUME_PRESETS};
 use crate::audio::AudioCategory;
 use crate::save_io::{AUTOSAVE_PATH, SAVES_DIR, SaveRuntimeState};
 
-use super::super::UiAction;
 use super::super::theme::{CARD_BG, DIM_BORDER, FLASH_RED, UiButtonStyle};
 use super::super::widgets::spawn_small_button;
+use super::super::{UiAction, UiScrollable};
 use super::{
     spawn_action_button, spawn_on_off_row, spawn_preset_pill, spawn_setting_row,
     spawn_settings_footer,
@@ -18,77 +19,91 @@ use super::{
 pub(super) fn spawn_audio_tab(root: &mut ChildSpawnerCommands, settings: &DisplaySettings) {
     let audio = &settings.audio;
 
-    // Row 1: Master Audio ON/OFF
-    spawn_on_off_row(
-        root,
-        "Master Audio",
-        "Global mute switch for all procedurally synthesized sci-fi sound effects.",
-        audio.master_enabled,
-        UiAction::SetAudioMasterEnabled,
-    );
-
-    // Row 2: Master Volume presets
-    spawn_setting_row(
-        root,
-        &format!("Master Volume ({:.0}%)", audio.master_volume * 100.0),
-        "Scales playback gain for all enabled audio categories.",
-        |pills| {
-            for vol in MASTER_VOLUME_PRESETS {
-                let selected = (audio.master_volume - vol).abs() < 0.01;
-                let label = format!("{:.0}%", vol * 100.0);
-                spawn_preset_pill(pills, &label, selected, UiAction::SetAudioMasterVolume(vol));
-            }
+    root.spawn((
+        UiScrollable,
+        Hovered::default(),
+        Node {
+            width: Val::Percent(100.0),
+            max_height: Val::Px(500.0),
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(8.0),
+            overflow: Overflow::scroll_y(),
+            ..default()
         },
-    );
+    ))
+    .with_children(|list| {
+        // Row 1: Master Audio ON/OFF
+        spawn_on_off_row(
+            list,
+            "Master Audio",
+            "Global mute switch for all procedurally synthesized sci-fi sound effects.",
+            audio.master_enabled,
+            UiAction::SetAudioMasterEnabled,
+        );
 
-    // Per-category ON/OFF rows (toggling ON plays a representative sample sound)
-    let category_rows = [
-        (
-            AudioCategory::Weapons,
-            "Weapons & Lasers",
-            "Pulse, Flak, Railgun, and Mortar primary weapon discharges.",
-            audio.weapons_sfx,
-        ),
-        (
-            AudioCategory::Explosions,
-            "Explosions & Detonations",
-            "Alien destruction, Homing Rocket, Mortar, and Proximity Mine blasts.",
-            audio.explosions_sfx,
-        ),
-        (
-            AudioCategory::Abilities,
-            "Abilities (Dash / EMP / Rockets / Zaps)",
-            "Rocket launches, Micro-Warp Dash, EMP shockwave, Chain Lightning, SAB, Thorns.",
-            audio.abilities_sfx,
-        ),
-        (
-            AudioCategory::LootAndWarp,
-            "Loot Pickups & Jump Gates",
-            "Bonus Box / Cargo chimes and Jump Gate sector warp sweeps.",
-            audio.loot_and_warp_sfx,
-        ),
-        (
-            AudioCategory::DamageAlerts,
-            "Damage & Respawn Alerts",
-            "Player shield/hull hit feedback and base respawn boot-up chime.",
-            audio.damage_alerts_sfx,
-        ),
-        (
-            AudioCategory::Ui,
-            "UI Hover, Clicks & Chimes",
-            "Button hover ticks, tactile clicks, purchase chimes, and error buzzes.",
-            audio.ui_sfx,
-        ),
-    ];
+        // Row 2: Master Volume presets
+        spawn_setting_row(
+            list,
+            &format!("Master Volume ({:.0}%)", audio.master_volume * 100.0),
+            "Scales playback gain for all enabled audio categories.",
+            |pills| {
+                for vol in MASTER_VOLUME_PRESETS {
+                    let selected = (audio.master_volume - vol).abs() < 0.01;
+                    let label = format!("{:.0}%", vol * 100.0);
+                    spawn_preset_pill(pills, &label, selected, UiAction::SetAudioMasterVolume(vol));
+                }
+            },
+        );
 
-    for (category, title, subtitle, enabled) in category_rows {
-        spawn_on_off_row(root, title, subtitle, enabled, move |flag| {
-            UiAction::SetAudioCategory {
-                category,
-                enabled: flag,
-            }
-        });
-    }
+        // Per-category ON/OFF rows (toggling ON plays a representative sample sound)
+        let category_rows = [
+            (
+                AudioCategory::Weapons,
+                "Weapons & Lasers",
+                "Pulse, Flak, Railgun, and Mortar primary weapon discharges.",
+                audio.weapons_sfx,
+            ),
+            (
+                AudioCategory::Explosions,
+                "Explosions & Detonations",
+                "Alien destruction, Homing Rocket, Mortar, and Proximity Mine blasts.",
+                audio.explosions_sfx,
+            ),
+            (
+                AudioCategory::Abilities,
+                "Abilities (Dash / EMP / Rockets / Zaps)",
+                "Rocket launches, Micro-Warp Dash, EMP shockwave, Chain Lightning, SAB, Thorns.",
+                audio.abilities_sfx,
+            ),
+            (
+                AudioCategory::LootAndWarp,
+                "Loot Pickups & Jump Gates",
+                "Bonus Box / Cargo chimes and Jump Gate sector warp sweeps.",
+                audio.loot_and_warp_sfx,
+            ),
+            (
+                AudioCategory::DamageAlerts,
+                "Damage & Respawn Alerts",
+                "Player shield/hull hit feedback and base respawn boot-up chime.",
+                audio.damage_alerts_sfx,
+            ),
+            (
+                AudioCategory::Ui,
+                "UI Hover, Clicks & Chimes",
+                "Button hover ticks, tactile clicks, purchase chimes, and error buzzes.",
+                audio.ui_sfx,
+            ),
+        ];
+
+        for (category, title, subtitle, enabled) in category_rows {
+            spawn_on_off_row(list, title, subtitle, enabled, move |flag| {
+                UiAction::SetAudioCategory {
+                    category,
+                    enabled: flag,
+                }
+            });
+        }
+    });
 
     spawn_settings_footer(root);
 }
@@ -168,13 +183,17 @@ pub(super) fn spawn_save_data_tab(root: &mut ChildSpawnerCommands, save_state: &
         });
 
         // File listing container (capped height so modal stays compact)
-        card.spawn(Node {
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(6.0),
-            max_height: Val::Px(230.0),
-            overflow: Overflow::scroll_y(),
-            ..default()
-        })
+        card.spawn((
+            UiScrollable,
+            Hovered::default(),
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(6.0),
+                max_height: Val::Px(230.0),
+                overflow: Overflow::scroll_y(),
+                ..default()
+            },
+        ))
         .with_children(|list| {
             if save_state.cached_save_files.is_empty() {
                 list.spawn((

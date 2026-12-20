@@ -32,7 +32,6 @@ pub(super) struct HintBodyText;
 #[derive(Default)]
 pub(super) struct HintCardCache {
     active: Option<Option<ContextualHintId>>,
-    last_seen_suppress: Option<ContextualHintId>,
     candidates: Vec<ContextualHintId>,
 }
 
@@ -129,7 +128,7 @@ pub(super) fn update_contextual_hints_system(
         let _ = events.sector_msgs.read().count();
         ui_state.active_hint = None;
         ui_state.pending_hints.clear();
-        cache.last_seen_suppress = None;
+        ui_state.last_seen_suppress = None;
     } else {
         cache.candidates.clear();
         for msg in events.milestone_msgs.read() {
@@ -152,7 +151,7 @@ pub(super) fn update_contextual_hints_system(
         }
 
         if quest_state.data.seen_hints.is_empty() {
-            cache.last_seen_suppress = None;
+            ui_state.last_seen_suppress = None;
         }
 
         if let Some(active_id) = ui_state.active_hint
@@ -161,10 +160,9 @@ pub(super) fn update_contextual_hints_system(
             ui_state.active_hint = None;
         }
 
-        for idx in 0..cache.candidates.len() {
-            let hint_id = cache.candidates[idx];
+        for &hint_id in &cache.candidates {
             if quest_state.data.has_seen_hint(hint_id)
-                || cache.last_seen_suppress == Some(hint_id)
+                || ui_state.last_seen_suppress == Some(hint_id)
                 || ui_state.active_hint == Some(hint_id)
                 || ui_state.pending_hints.contains(&hint_id)
             {
@@ -179,32 +177,24 @@ pub(super) fn update_contextual_hints_system(
 
         while ui_state.active_hint.is_none() && !ui_state.pending_hints.is_empty() {
             let next = ui_state.pending_hints.remove(0);
-            if quest_state.data.has_seen_hint(next) || cache.last_seen_suppress == Some(next) {
+            if quest_state.data.has_seen_hint(next) || ui_state.last_seen_suppress == Some(next) {
                 continue;
             }
             ui_state.active_hint = Some(next);
         }
     }
 
-    if let Some(suppressed) = cache.last_seen_suppress
+    if let Some(suppressed) = ui_state.last_seen_suppress
         && quest_state.data.has_seen_hint(suppressed)
     {
-        cache.last_seen_suppress = None;
+        ui_state.last_seen_suppress = None;
     }
 
     let current_active = ui_state.active_hint;
     if cache.active == Some(current_active) {
         return;
     }
-    if let Some(Some(prev)) = cache.active
-        && current_active.is_none()
-    {
-        cache.last_seen_suppress = Some(prev);
-    }
     cache.active = Some(current_active);
-    if quest_state.data.seen_hints.is_empty() {
-        cache.last_seen_suppress = None;
-    }
 
     let Ok(mut root_node) = root_q.single_mut() else {
         return;

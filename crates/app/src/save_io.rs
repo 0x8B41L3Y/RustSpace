@@ -16,9 +16,10 @@ use sim::{
 
 use crate::AppSet;
 use crate::audio::UiSoundEvent;
-use crate::camera::LiveCameraState;
+use crate::camera::{CameraShake, LiveCameraState};
 use crate::input::{ControlMode, FleetSelection};
 use crate::settings::AppSettings;
+use crate::shaders::{HexShieldAssets, HexShieldMaterial};
 use crate::ui::toast::{ToastKind, UiToastMessage};
 use crate::ui::{ActiveModal, HudAlertFeed, HudAnimationState, MinimapPanState, UiState};
 
@@ -77,7 +78,12 @@ impl Plugin for SavePersistencePlugin {
                     .before(sim::systems::save_load_system)
                     .in_set(SimUpdateSet),
             )
-            .add_systems(Update, autosave_system.in_set(AppSet::Ui));
+            .add_systems(
+                Update,
+                autosave_system
+                    .after(crate::ui::modals::rebuild_modal_if_dirty)
+                    .in_set(AppSet::Ui),
+            );
     }
 }
 
@@ -242,6 +248,16 @@ fn clear_transient_client_state(world: &mut World) {
     *world.resource_mut::<HudAnimationState>() = HudAnimationState::default();
     let camera_zoom = world.resource::<AppSettings>().camera_zoom;
     *world.resource_mut::<LiveCameraState>() = LiveCameraState::from_pilot_zoom(camera_zoom);
+    if let Some(mut shake) = world.get_resource_mut::<CameraShake>() {
+        shake.intensity = 0.0;
+    }
+    if world.contains_resource::<HexShieldAssets>() {
+        world.resource_scope::<HexShieldAssets, _>(|world, mut shield_assets| {
+            if let Some(mut mats) = world.get_resource_mut::<Assets<HexShieldMaterial>>() {
+                shield_assets.clear_all_flares(&mut mats);
+            }
+        });
+    }
 }
 
 fn handle_save_ui_commands_system(
@@ -364,8 +380,8 @@ fn autosave_system(world: &mut World, autosave_state: &mut AutosaveState) {
             paused.0,
             ui_state.active_modal,
             progression.is_changed() || loadout.is_changed() || ammo.is_changed(),
-            sector_msgs.read().next().is_some(),
-            hull_msgs.read().next().is_some(),
+            sector_msgs.read().count() > 0,
+            hull_msgs.read().count() > 0,
         )
     };
 

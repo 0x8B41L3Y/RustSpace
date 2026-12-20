@@ -233,6 +233,7 @@ pub(in super::super) fn update_fleet_stance_bar_system(
         Query<&mut Node, With<FleetSweepButton>>,
         Query<&mut Node, With<HudSweepBadge>>,
     )>,
+    mut last_keys: Local<(Option<(usize, usize, bool)>, Option<(u32, u32, bool)>)>,
 ) {
     let mut total_units = 0usize;
     let mut live_sweepers = 0u32;
@@ -245,8 +246,11 @@ pub(in super::super) fn update_fleet_stance_bar_system(
         }
     }
     let selected = fleet_selection.selected_unit_ids.len();
-
-    if let Ok(mut text) = text_q.p0().single_mut() {
+    let sel_key = (total_units, selected, fleet_selection.attack_move_armed);
+    if last_keys.0 != Some(sel_key)
+        && let Ok(mut text) = text_q.p0().single_mut()
+    {
+        last_keys.0 = Some(sel_key);
         let next = if fleet_selection.attack_move_armed {
             format!("FLEET: {total_units}  |  SELECTED: {selected}  |  [A-MOVE]")
         } else {
@@ -281,16 +285,20 @@ pub(in super::super) fn update_fleet_stance_bar_system(
             badge_node.display = next;
         }
     }
-    if let Some(order) = active_order
-        && let Ok(mut badge_text) = text_q.p1().single_mut()
-    {
-        let next = format!(
-            "SWEEP: {}/{} • AUTO-REINFORCE {}",
-            live_sweepers,
-            order.target_total(),
-            if order.auto_reinforce { "ON" } else { "OFF" }
-        );
-        set_text_if_changed(&mut badge_text, &next);
+    if let Some(order) = active_order {
+        let sweep_key = (live_sweepers, order.target_total(), order.auto_reinforce);
+        if last_keys.1 != Some(sweep_key)
+            && let Ok(mut badge_text) = text_q.p1().single_mut()
+        {
+            last_keys.1 = Some(sweep_key);
+            let next = format!(
+                "SWEEP: {}/{} • AUTO-REINFORCE {}",
+                live_sweepers,
+                order.target_total(),
+                if order.auto_reinforce { "ON" } else { "OFF" }
+            );
+            set_text_if_changed(&mut badge_text, &next);
+        }
     }
 
     for (btn, mut style, mut shadow) in &mut btn_q {
@@ -390,6 +398,7 @@ pub(in super::super) fn update_defense_hud_system(
         ),
     >,
     mut turret_btns_q: Query<(&DefenseTurretButton, &mut UiButtonStyle, &mut BoxShadow)>,
+    mut last_banner_key: Local<Option<(u8, u32, u32, u32, usize, u32, bool)>>,
 ) {
     let in_defense = active_sector.current == SectorId::DefenseGate;
     let display = if in_defense {
@@ -428,84 +437,78 @@ pub(in super::super) fn update_defense_hud_system(
         return;
     }
 
-    let core_pct = core_q.single().ok().map_or(0.0, |hp| {
+    let core_pct = core_q.single().ok().map_or(0u32, |hp| {
         if hp.max > 0.0 {
-            ((hp.current / hp.max) * 100.0).clamp(0.0, 100.0)
+            ((hp.current / hp.max) * 100.0).clamp(0.0, 100.0).round() as u32
         } else {
-            0.0
+            0
         }
     });
-
-    if let Ok(mut text) = banner_text_q.single_mut() {
-        let next = match defense_state.phase {
-            DefensePhase::Prep { remaining_secs } => {
-                let w = defense_state.wave_number.max(1);
-                if w == 10 && !defense_state.endless_mode {
+    let (phase_id, prep_secs, remaining) = match defense_state.phase {
+        DefensePhase::Prep { remaining_secs } => (0u8, remaining_secs.ceil().max(0.0) as u32, 0),
+        DefensePhase::Combat => (
+            1u8,
+            0,
+            aliens_q.iter().filter(|h| !is_destroyed(h.current)).count()
+                + bosses_q.iter().filter(|h| !is_destroyed(h.current)).count()
+                + pylons_q.iter().filter(|h| !is_destroyed(h.current)).count()
+                + defense_state.enemies_remaining_to_spawn.len(),
+        ),
+        DefensePhase::Victory => (2u8, 0, 0),
+        DefensePhase::Inactive | DefensePhase::Defeated => (3u8, 0, 0),
+    };
+    let banner_key = (
+        phase_id,
+        prep_secs,
+        defense_state.wave_number,
+        core_pct,
+        remaining,
+        defense_state.highest_wave_cleared,
+        defense_state.endless_mode,
+    );
+    if *last_banner_key != Some(banner_key)
+        && let Ok(mut text) = banner_text_q.single_mut()
+    {
+        *last_banner_key = Some(banner_key);
+        let w = defense_state.wave_number;
+        let next = match phase_id {
+            0 => {
+                let nw = w.max(1);
+                if nw == 10 && !defense_state.endless_mode {
                     format!(
-                        "FINAL WAVE 10 PREP: {:.0}s — GALAXY GATE WARDEN INBOUND  •  CORE: {:.0}%",
-                        remaining_secs.ceil(),
-                        core_pct
+                        "FINAL WAVE 10 PREP: {prep_secs}s — GALAXY GATE WARDEN INBOUND  •  CORE: {core_pct}%"
                     )
                 } else if defense_state.endless_mode {
-                    format!(
-                        "ENDLESS PREP: {:.0}s  •  NEXT: WAVE {w}  •  CORE: {:.0}%",
-                        remaining_secs.ceil(),
-                        core_pct
-                    )
+                    format!("ENDLESS PREP: {prep_secs}s  •  NEXT: WAVE {nw}  •  CORE: {core_pct}%")
                 } else {
                     format!(
-                        "PREP PHASE: {:.0}s — PLACE TURRETS  •  NEXT: WAVE {w}  •  CORE: {:.0}%",
-                        remaining_secs.ceil(),
-                        core_pct
+                        "PREP PHASE: {prep_secs}s — PLACE TURRETS  •  NEXT: WAVE {nw}  •  CORE: {core_pct}%"
                     )
                 }
             }
-            DefensePhase::Combat => {
-                let live_aliens = aliens_q
-                    .iter()
-                    .filter(|hp| !is_destroyed(hp.current))
-                    .count();
-                let live_bosses = bosses_q
-                    .iter()
-                    .filter(|hp| !is_destroyed(hp.current))
-                    .count();
-                let live_pylons = pylons_q
-                    .iter()
-                    .filter(|hp| !is_destroyed(hp.current))
-                    .count();
-                let remaining = live_aliens
-                    + live_bosses
-                    + live_pylons
-                    + defense_state.enemies_remaining_to_spawn.len();
-                let w = defense_state.wave_number;
+            1 => {
                 if wave_spawns_warden_boss(w) && !defense_state.endless_mode {
                     format!(
-                        "FINAL WAVE {w} • BOSS: GALAXY GATE WARDEN • HOSTILES: {remaining} • CORE: {:.0}%",
-                        core_pct
+                        "FINAL WAVE {w} • BOSS: GALAXY GATE WARDEN • HOSTILES: {remaining} • CORE: {core_pct}%"
                     )
                 } else if wave_spawns_warden_boss(w) {
                     format!(
-                        "ENDLESS WAVE {w} • BOSS: GALAXY GATE WARDEN • HOSTILES: {remaining} • CORE: {:.0}%",
-                        core_pct
+                        "ENDLESS WAVE {w} • BOSS: GALAXY GATE WARDEN • HOSTILES: {remaining} • CORE: {core_pct}%"
                     )
                 } else if defense_state.endless_mode {
                     format!(
-                        "ENDLESS WAVE {w}  •  HOSTILES: {remaining}  •  CORE: {:.0}%  •  BEST: W{}",
-                        core_pct, defense_state.highest_wave_cleared
+                        "ENDLESS WAVE {w}  •  HOSTILES: {remaining}  •  CORE: {core_pct}%  •  BEST: W{}",
+                        defense_state.highest_wave_cleared
                     )
                 } else {
                     format!(
-                        "WAVE {w}  •  HOSTILES: {remaining}  •  CORE: {:.0}%  •  BEST: W{}",
-                        core_pct, defense_state.highest_wave_cleared
+                        "WAVE {w}  •  HOSTILES: {remaining}  •  CORE: {core_pct}%  •  BEST: W{}",
+                        defense_state.highest_wave_cleared
                     )
                 }
             }
-            DefensePhase::Victory => {
-                format!("GALAXY DEFENSE GATE CLEARED!  •  CORE: {:.0}%", core_pct)
-            }
-            DefensePhase::Inactive | DefensePhase::Defeated => {
-                format!("GALAXY DEFENSE GATE  •  CORE: {:.0}%", core_pct)
-            }
+            2 => format!("GALAXY DEFENSE GATE CLEARED!  •  CORE: {core_pct}%"),
+            _ => format!("GALAXY DEFENSE GATE  •  CORE: {core_pct}%"),
         };
         set_text_if_changed(&mut text, &next);
     }

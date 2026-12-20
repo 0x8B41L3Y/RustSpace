@@ -7,7 +7,9 @@ use bevy::prelude::*;
 use domain::combat::is_destroyed;
 use domain::sector::SectorId;
 use domain::stronghold::{AlienTurretKind, STRONGHOLD_EXCLUSION_RADIUS, stronghold_profile};
-use sim::{AlienDefenseTurret, Health, Position2D, StrongholdCore, StrongholdShieldPylon};
+use sim::{
+    AlienDefenseTurret, Health, Position2D, SimPaused, StrongholdCore, StrongholdShieldPylon,
+};
 
 use crate::meshes::{ColorMeshBuilder, Z_ACCENT, Z_ARMOR, Z_BEVEL, Z_RECESS};
 use crate::settings::AppSettings;
@@ -338,6 +340,8 @@ pub fn attach_stronghold_visuals(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn animate_stronghold_and_draw_gizmos(
     time: Res<Time>,
+    paused: Res<SimPaused>,
+    mut sim_time: Local<f32>,
     assets: Res<StrongholdVectorAssets>,
     hull_tint: Res<HullTintAssets>,
     mut gizmos: Gizmos,
@@ -397,8 +401,9 @@ pub fn animate_stronghold_and_draw_gizmos(
         ),
     >,
 ) {
-    let t = time.elapsed_secs();
-    let dt = time.delta_secs();
+    let dt = if paused.0 { 0.0 } else { time.delta_secs() };
+    *sim_time += dt;
+    let t = *sim_time;
     let visible = camera_q.single().ok().and_then(|(tf, proj)| {
         if let Projection::Orthographic(ortho) = proj {
             let half = (ortho.area.size() * 0.5) + Vec2::splat(CULL_MARGIN_PX);

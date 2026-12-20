@@ -7,10 +7,10 @@ use bevy::text::FontSize;
 use bevy::ui_widgets::Button as UiButton;
 use domain::empire::AlertSeverity;
 use domain::sector::SectorId;
-use sim::EmpireAlertMessage;
+use sim::{EmpireAlertMessage, SimPaused};
 
-use super::UiAction;
 use super::theme::{FLASH_AMBER, FLASH_CYAN, FLASH_RED, PANEL_BG, UiButtonStyle, panel_shadow};
+use super::{UiAction, UiState};
 
 const MAX_VISIBLE_ALERTS: usize = 4;
 
@@ -90,29 +90,45 @@ pub(super) fn spawn_alert_stack_container(mut commands: Commands) {
             align_items: AlignItems::Stretch,
             ..default()
         },
-        GlobalZIndex(35),
+        GlobalZIndex(10),
     ));
 }
 
 pub(super) fn update_hud_alert_stack_system(
     mut commands: Commands,
     time: Res<Time>,
+    paused: Res<SimPaused>,
+    ui_state: Res<UiState>,
     mut alert_msgs: MessageReader<EmpireAlertMessage>,
     mut feed: ResMut<HudAlertFeed>,
-    container_q: Query<(Entity, Option<&Children>), With<AlertStackContainer>>,
+    mut container_q: Query<(Entity, &mut Node, Option<&Children>), With<AlertStackContainer>>,
 ) {
     for msg in alert_msgs.read() {
         feed.push(msg);
     }
 
-    let dt = time.delta_secs();
-    let before = feed.entries.len();
-    for entry in &mut feed.entries {
-        entry.remaining_secs -= dt;
+    if !paused.0 {
+        let dt = time.delta_secs();
+        let before = feed.entries.len();
+        for entry in &mut feed.entries {
+            entry.remaining_secs -= dt;
+        }
+        feed.entries.retain(|e| e.remaining_secs > 0.0);
+        if feed.entries.len() != before {
+            feed.dirty = true;
+        }
     }
-    feed.entries.retain(|e| e.remaining_secs > 0.0);
-    if feed.entries.len() != before {
-        feed.dirty = true;
+
+    let Ok((container, mut container_node, children)) = container_q.single_mut() else {
+        return;
+    };
+    let next_display = if ui_state.show_dev_bar {
+        Display::None
+    } else {
+        Display::Flex
+    };
+    if container_node.display != next_display {
+        container_node.display = next_display;
     }
 
     if !feed.dirty {
@@ -120,9 +136,6 @@ pub(super) fn update_hud_alert_stack_system(
     }
     feed.dirty = false;
 
-    let Ok((container, children)) = container_q.single() else {
-        return;
-    };
     if let Some(children) = children {
         for child in children.iter() {
             commands.entity(child).despawn();

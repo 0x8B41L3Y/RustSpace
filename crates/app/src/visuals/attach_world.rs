@@ -6,7 +6,7 @@ use domain::sector::SectorId;
 use domain::settings::LightPoolMode;
 use sim::{
     AsteroidNode, DefenseTurret, HomingRocket, JumpGate, LaserProjectile, LootPickup, MiningBot,
-    MiningHub, OutpostFactory, Position2D, ProximityMine, WarpCore,
+    MiningHub, OutpostFactory, Position2D, ProximityMine, SectorScoped, WarpCore,
 };
 
 use crate::settings::AppSettings;
@@ -62,6 +62,7 @@ pub fn attach_projectile_visuals(
             flash_budget -= 1;
             let scale = if proj.is_mortar { 1.35 } else { 1.0 };
             commands.spawn((
+                SectorScoped,
                 MuzzleFlashVfx {
                     initial_scale: scale,
                     elapsed: 0.0,

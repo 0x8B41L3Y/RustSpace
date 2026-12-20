@@ -1,5 +1,6 @@
 //! `OPERATIONS` tab for Sector Sweep task forces, Territorial Conquest status, and Replay Sieges.
 
+use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use domain::empire::SectorSweepSnapshot;
 use domain::fleet::SectorSweepOrder;
@@ -7,11 +8,11 @@ use domain::sector::{SectorId, sector_definition};
 use domain::stronghold::{sector_is_conquerable, stronghold_profile};
 use sim::{ConquestState, EmpireOverviewCache, SectorRegistry};
 
-use super::super::UiAction;
 use super::super::theme::{
     AMBER_BORDER, CARD_BG, CYAN_BORDER, DIM_BORDER, EMERALD_BORDER, UiButtonStyle,
 };
 use super::super::widgets::{spawn_label, spawn_small_button, spawn_styled_button_with};
+use super::super::{UiAction, UiScrollable};
 
 pub(super) fn spawn_operations_tab(
     parent: &mut ChildSpawnerCommands,
@@ -21,14 +22,18 @@ pub(super) fn spawn_operations_tab(
     live_siege_sector: Option<SectorId>,
 ) {
     parent
-        .spawn(Node {
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(10.0),
-            max_height: Val::Px(460.0),
-            overflow: Overflow::scroll_y(),
-            padding: UiRect::right(Val::Px(4.0)),
-            ..default()
-        })
+        .spawn((
+            UiScrollable,
+            Hovered::default(),
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(10.0),
+                max_height: Val::Px(460.0),
+                overflow: Overflow::scroll_y(),
+                padding: UiRect::right(Val::Px(4.0)),
+                ..default()
+            },
+        ))
         .with_children(|col| {
             for sector in [
                 SectorId::FrontierBay,

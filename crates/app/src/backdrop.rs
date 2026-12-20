@@ -158,13 +158,26 @@ pub fn spawn_parallax_starfield(mut commands: Commands) {
 }
 
 pub fn update_parallax_starfield(
+    active_sector: Res<ActiveSector>,
     camera_q: Query<&Transform, With<Camera2d>>,
     mut stars_q: Query<(&ParallaxStar, &mut Transform), Without<Camera2d>>,
+    mut last_cam_pos: Local<Option<Vec2>>,
+    mut last_sector: Local<Option<SectorId>>,
 ) {
     let Ok(cam) = camera_q.single() else {
         return;
     };
     let cam_pos = cam.translation.truncate();
+    let sector = active_sector.current;
+    if *last_sector == Some(sector)
+        && let Some(prev) = *last_cam_pos
+        && (cam_pos - prev).length_squared() <= 1e-4
+    {
+        return;
+    }
+    *last_cam_pos = Some(cam_pos);
+    *last_sector = Some(sector);
+
     let half_w = STAR_WRAP_W * 0.5;
     let half_h = STAR_WRAP_H * 0.5;
 
@@ -429,7 +442,7 @@ pub fn animate_sector_backdrops(
 
 pub fn draw_sector_grid_gizmos(
     active_sector: Res<ActiveSector>,
-    camera_q: Query<&Transform, With<Camera2d>>,
+    camera_q: Query<(&Transform, &Projection), With<Camera2d>>,
     mut gizmos: Gizmos,
 ) {
     let grid_color = match active_sector.current {
@@ -439,18 +452,15 @@ pub fn draw_sector_grid_gizmos(
         SectorId::DefenseGate => Color::srgba(0.85, 0.65, 0.22, 0.09),
     };
 
-    let Ok(cam) = camera_q.single() else {
+    let Ok((cam_tf, proj)) = camera_q.single() else {
         return;
     };
-    let center = cam.translation.truncate();
+    let aabb = crate::gizmos::compute_visible_aabb(cam_tf, proj);
     let spacing = 320.0_f32;
-    let half_w = 1_920.0_f32;
-    let half_h = 1_280.0_f32;
-
-    let start_x = ((center.x - half_w) / spacing).floor() * spacing;
-    let end_x = center.x + half_w;
-    let start_y = ((center.y - half_h) / spacing).floor() * spacing;
-    let end_y = center.y + half_h;
+    let start_x = (aabb.min.x / spacing).floor() * spacing;
+    let end_x = aabb.max.x;
+    let start_y = (aabb.min.y / spacing).floor() * spacing;
+    let end_y = aabb.max.y;
 
     let mut x = start_x;
     while x <= end_x {

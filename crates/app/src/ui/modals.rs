@@ -181,7 +181,7 @@ pub(super) fn sync_sim_pause(ui_state: Res<UiState>, mut paused: ResMut<SimPause
 }
 
 #[derive(Default)]
-pub(super) struct ModalRebuildTracker {
+pub(crate) struct ModalRebuildTracker {
     last_wing_count: usize,
     last_empire_revision: u64,
     last_transit_sig: (usize, u64),
@@ -202,7 +202,7 @@ pub(super) fn quantized_transit_signature(registry: &FleetTransitRegistry) -> (u
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
-pub(super) struct ModalRebuildResources<'w> {
+pub(crate) struct ModalRebuildResources<'w> {
     active_sector: Res<'w, sim::ActiveSector>,
     conquest_state: Res<'w, ConquestState>,
     sim_time: Res<'w, Time<Fixed>>,
@@ -221,7 +221,7 @@ pub(super) struct ModalRebuildResources<'w> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn rebuild_modal_if_dirty(
+pub(crate) fn rebuild_modal_if_dirty(
     mut commands: Commands,
     mut ui_state: ResMut<UiState>,
     res: ModalRebuildResources,

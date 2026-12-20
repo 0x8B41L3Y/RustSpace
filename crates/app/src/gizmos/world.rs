@@ -9,8 +9,8 @@ use domain::models::AlienType;
 use sim::{
     ActiveSector, AimState, Alien, AlliedShieldTether, Combatant, FleetOrder, FleetUnit, Health,
     JumpGate, LootPickup, MiningBot, MiningBotState, Player, PlayerInput, PlayerProgression,
-    Position2D, ProximityMine, Shield, ShieldTether, SniperTelegraph, StrongholdCore, WorldConfig,
-    from_bevy_vec2, to_bevy_vec2,
+    Position2D, ProximityMine, Shield, ShieldTether, SimPaused, SniperTelegraph, StrongholdCore,
+    WorldConfig, from_bevy_vec2, to_bevy_vec2,
 };
 
 use crate::input::{ControlMode, FleetSelection};
@@ -31,11 +31,13 @@ pub struct GizmoWorldState<'w, 's> {
     pub(super) config: Res<'w, WorldConfig>,
     pub(super) control_mode: Res<'w, ControlMode>,
     pub(super) fleet_selection: Res<'w, FleetSelection>,
+    pub(super) paused: Res<'w, SimPaused>,
     pub(super) player_input: Res<'w, PlayerInput>,
     pub(super) progression: Res<'w, PlayerProgression>,
     pub(super) stronghold_q:
         Query<'w, 's, (&'static Position2D, &'static Health), With<StrongholdCore>>,
     pub(super) ghost_scratch: Local<'s, BuildGhostScratch>,
+    pub(super) sim_time: Local<'s, f32>,
 }
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn draw_world_gizmos(
@@ -77,6 +79,11 @@ pub fn draw_world_gizmos(
     loot_q: Query<(&Position2D, &LootPickup)>,
     mine_q: Query<(&Position2D, &ProximityMine)>,
 ) {
+    if !state.paused.0 {
+        *state.sim_time += time.delta_secs();
+    }
+    let t = *state.sim_time;
+
     let config = &state.config;
     let control_mode = &state.control_mode;
     let fleet_selection = &state.fleet_selection;
@@ -88,7 +95,6 @@ pub fn draw_world_gizmos(
         .map(|(tf, proj)| compute_visible_aabb(tf, proj));
 
     // Tactical Command coordinate grid overlay (radial edge-fade + center crosshair ticks)
-    let t = time.elapsed_secs();
     if **control_mode == ControlMode::TacticalCommand
         && let Some(aabb) = visible
     {

@@ -7,12 +7,13 @@ use domain::combat::is_destroyed;
 use domain::config::{laser_ammo_stats, shield_modulator_def, weapon_emitter_def};
 use domain::industry::sector_is_contested_for_raids;
 use domain::models::{LaserAmmoType, ShieldModulatorId, WeaponEmitterId};
+use domain::progression::ShipHullId;
 use domain::sector::{SectorId, sector_definition};
 use domain::stronghold::sector_is_conquerable;
 use sim::{
     AbilityCooldowns, ActiveSector, AmmoStock, ConquestState, DashState, EmpireOverviewCache,
     EmpireReserveState, FleetUnit, Health, JumpGate, MiningHub, Player, PlayerInput, PlayerLoadout,
-    PlayerProgression, Position2D, SectorRaidState, Shield, WorldConfig, from_bevy_vec2,
+    PlayerProgression, Position2D, SectorRaidState, Shield, SimPaused, WorldConfig, from_bevy_vec2,
 };
 
 use super::super::theme::{
@@ -27,11 +28,30 @@ pub(in super::super) struct HudTelemetryRes<'w> {
     active_sector: Res<'w, ActiveSector>,
     conquest_state: Res<'w, ConquestState>,
     config: Res<'w, WorldConfig>,
+    paused: Res<'w, SimPaused>,
     progression: Res<'w, PlayerProgression>,
     loadout: Res<'w, PlayerLoadout>,
     raid_state: Res<'w, SectorRaidState>,
     empire_cache: Res<'w, EmpireOverviewCache>,
     reserve_state: Res<'w, EmpireReserveState>,
+}
+
+#[derive(PartialEq, Eq)]
+struct HudStatusKey {
+    hull: ShipHullId,
+    in_base: bool,
+    xp: u32,
+    credits: u32,
+    scrap: u32,
+    ore: u32,
+    ore_per_min: u32,
+    used_cmd: u32,
+    max_cmd: u32,
+    total_empire_ships: usize,
+    supply_cap: usize,
+    res_total: usize,
+    has_hubs: bool,
+    threat_bucket: i32,
 }
 
 /// Cached integer/quantized telemetry values to skip `format!(...)` and `Text` mutations on idle frames.
@@ -43,6 +63,8 @@ pub(in super::super) struct HudTelemetryCache {
     sector: Option<SectorId>,
     emitter: Option<WeaponEmitterId>,
     modulator: Option<ShieldModulatorId>,
+    status_key: Option<HudStatusKey>,
+    pulse_time: f32,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -75,7 +97,10 @@ pub(in super::super) fn update_hud_telemetry_bars_system(
     >,
 ) {
     let dt = real_time.delta_secs();
-    let elapsed = real_time.elapsed_secs();
+    if !res.paused.0 {
+        cache.pulse_time += dt;
+    }
+    let elapsed = cache.pulse_time;
     let bar_smooth = 1.0 - (-12.0 * dt).exp();
 
     let Ok((pos, hp, shield)) = player_q.single() else {
@@ -226,44 +251,64 @@ pub(in super::super) fn update_hud_telemetry_bars_system(
         set_text_if_changed(&mut text, &next);
     }
 
-    // Telemetry footer line (reads empire_cache.economy.ore_produced_per_min directly)
+    // Telemetry footer line (quantized key avoids per-frame `format!` allocations on idle frames)
     let in_base = res.config.is_in_safe_zone(from_bevy_vec2(pos.0));
+    let used_cmd = flagship_wing_used_cmd(fleet_q.iter());
+    let max_cmd = res.loadout.command_capacity();
+    let eco = &res.empire_cache.economy;
+    let total_ore_per_min = eco.ore_produced_per_min.round().max(0.0) as u32;
+    let has_active_outpost = hubs_q.iter().any(|hhp| !is_destroyed(hhp.current));
+    let threat_bucket =
+        if sector_is_conquerable(active_sec) && res.conquest_state.is_liberated(active_sec) {
+            -2
+        } else if sector_is_contested_for_raids(active_sec) && has_active_outpost {
+            res.raid_state
+                .threat_for(active_sec)
+                .clamp(0.0, 100.0)
+                .round() as i32
+        } else {
+            -1
+        };
+    let total_empire_ships = eco
+        .total_fleet_ships
+        .saturating_add(res.reserve_state.pool.total());
+    let supply_cap = eco.global_supply_cap;
+    let res_total = res.reserve_state.pool.total();
+    let status_key = HudStatusKey {
+        hull: res.loadout.active_hull,
+        in_base,
+        xp: res.progression.xp,
+        credits: res.progression.credits,
+        scrap: res.progression.scrap,
+        ore: res.progression.ore,
+        ore_per_min: total_ore_per_min,
+        used_cmd,
+        max_cmd,
+        total_empire_ships,
+        supply_cap,
+        res_total,
+        has_hubs: eco.total_hubs > 0,
+        threat_bucket,
+    };
 
-    if let Ok(mut text) = text_q.p0().single_mut() {
-        let used_cmd = flagship_wing_used_cmd(fleet_q.iter());
-        let max_cmd = res.loadout.command_capacity();
-        let eco = &res.empire_cache.economy;
-        let total_ore_per_min = eco.ore_produced_per_min.round().max(0.0) as u32;
+    if cache.status_key.as_ref() != Some(&status_key)
+        && let Ok(mut text) = text_q.p0().single_mut()
+    {
         let ore_rate_suffix = if total_ore_per_min > 0 {
             format!(" (+{total_ore_per_min} ORE/min)")
         } else {
             String::new()
         };
-
-        let has_active_outpost = hubs_q.iter().any(|hhp| !is_destroyed(hhp.current));
-        let threat_line =
-            if sector_is_conquerable(active_sec) && res.conquest_state.is_liberated(active_sec) {
-                "\nSECTOR LIBERATED ✓ (RAIDS SUPPRESSED)".to_string()
-            } else if sector_is_contested_for_raids(active_sec) && has_active_outpost {
-                format!(
-                    "\nOUTPOST THREAT: {:.0}%",
-                    res.raid_state.threat_for(active_sec).clamp(0.0, 100.0)
-                )
-            } else {
-                String::new()
-            };
-
-        let total_empire_ships = eco
-            .total_fleet_ships
-            .saturating_add(res.reserve_state.pool.total());
-        let supply_cap = eco.global_supply_cap;
-        let res_total = res.reserve_state.pool.total();
-        let supply_suffix = if total_empire_ships > 0 || eco.total_hubs > 0 {
+        let threat_line = match threat_bucket {
+            -2 => "\nSECTOR LIBERATED ✓ (RAIDS SUPPRESSED)".to_string(),
+            -1 => String::new(),
+            pct => format!("\nOUTPOST THREAT: {pct}%"),
+        };
+        let supply_suffix = if total_empire_ships > 0 || status_key.has_hubs {
             format!("  |  Supply: {total_empire_ships}/{supply_cap} (Res: {res_total})")
         } else {
             String::new()
         };
-
         let next = format!(
             "Hull: {}{}\nXP: {}  |  {} C  |  Scrap: {}  |  Ore: {}{}\nFleet: {} / {} CMD{}{}",
             res.loadout.active_hull_def().name,
@@ -278,6 +323,7 @@ pub(in super::super) fn update_hud_telemetry_bars_system(
             supply_suffix,
             threat_line,
         );
+        cache.status_key = Some(status_key);
         set_text_if_changed(&mut text, &next);
     }
 
@@ -319,30 +365,38 @@ pub(in super::super) fn update_hud_telemetry_bars_system(
 
 pub(in super::super) fn update_jump_gate_prompt_system(
     player_q: Query<&Position2D, With<Player>>,
-    gates_q: Query<(&Position2D, &JumpGate), Without<Player>>,
+    gates_q: Query<(Entity, &Position2D, &JumpGate), Without<Player>>,
     mut pill_q: Query<&mut Node, With<JumpGatePromptPill>>,
     mut text_q: Query<&mut Text, With<JumpGatePromptText>>,
+    mut last_gate: Local<Option<Entity>>,
 ) {
     let Ok(mut pill_node) = pill_q.single_mut() else {
         return;
     };
 
-    let nearby_label = player_q.single().ok().and_then(|p_pos| {
+    let nearby_gate = player_q.single().ok().and_then(|p_pos| {
         gates_q
             .iter()
-            .find(|(g_pos, gate)| p_pos.0.distance(g_pos.0) <= gate.radius)
-            .map(|(_, gate)| format!("[J] {}", gate.label))
+            .find(|(_, g_pos, gate)| p_pos.0.distance(g_pos.0) <= gate.radius)
+            .map(|(entity, _, gate)| (entity, gate))
     });
 
-    if let Some(label) = nearby_label {
+    if let Some((gate_entity, gate)) = nearby_gate {
         if pill_node.display != Display::Flex {
             pill_node.display = Display::Flex;
         }
-        if let Ok(mut text) = text_q.single_mut() {
+        if *last_gate != Some(gate_entity)
+            && let Ok(mut text) = text_q.single_mut()
+        {
+            *last_gate = Some(gate_entity);
+            let label = format!("[J] {}", gate.label);
             set_text_if_changed(&mut text, &label);
         }
-    } else if pill_node.display != Display::None {
-        pill_node.display = Display::None;
+    } else {
+        *last_gate = None;
+        if pill_node.display != Display::None {
+            pill_node.display = Display::None;
+        }
     }
 }
 

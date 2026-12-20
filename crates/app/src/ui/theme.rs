@@ -217,7 +217,18 @@ pub(super) fn lerp_color(a: Color, b: Color, t: f32) -> Color {
     )
 }
 
-/// Smoothly interpolates button colors, borders, tactile scale, and click flashes every frame.
+#[inline]
+fn color_differs(a: Color, b: Color, eps: f32) -> bool {
+    let a = a.to_srgba();
+    let b = b.to_srgba();
+    (a.red - b.red).abs() > eps
+        || (a.green - b.green).abs() > eps
+        || (a.blue - b.blue).abs() > eps
+        || (a.alpha - b.alpha).abs() > eps
+}
+
+/// Smoothly interpolates button colors, borders, tactile scale, and click flashes every frame,
+/// skipping writes for buttons already at rest within `1e-3`.
 #[allow(clippy::type_complexity)]
 pub(super) fn animate_ui_buttons_system(
     mut commands: Commands,
@@ -259,25 +270,59 @@ pub(super) fn animate_ui_buttons_system(
             (style.normal_bg, style.normal_border, 1.0_f32)
         };
 
-        let mut next_bg = lerp_color(bg.0, target_bg, smooth);
-        let mut next_border = lerp_color(border.top, target_border, smooth);
-
+        let mut flash_strength = 0.0_f32;
+        let mut flash_color = Color::NONE;
         if let Some(mut flash) = flash_opt {
             flash.elapsed += dt;
             if flash.elapsed >= flash.duration {
                 commands.entity(entity).remove::<UiClickFlash>();
             } else {
-                let strength = (1.0 - flash.elapsed / flash.duration).clamp(0.0, 1.0);
-                next_bg = lerp_color(next_bg, flash.flash_color, strength * 0.6);
-                next_border = lerp_color(next_border, flash.flash_color, strength);
+                flash_strength = (1.0 - flash.elapsed / flash.duration).clamp(0.0, 1.0);
+                flash_color = flash.flash_color;
             }
         }
 
-        bg.0 = next_bg;
-        *border = BorderColor::all(next_border);
+        let cur_bg = bg.as_ref().0;
+        if flash_strength > 0.0 || color_differs(cur_bg, target_bg, 1e-3) {
+            let mut next_bg = lerp_color(cur_bg, target_bg, smooth);
+            if flash_strength > 0.0 {
+                next_bg = lerp_color(next_bg, flash_color, flash_strength * 0.6);
+            } else if !color_differs(next_bg, target_bg, 1e-3) {
+                next_bg = target_bg;
+            }
+            if color_differs(cur_bg, next_bg, 1e-3)
+                || (flash_strength == 0.0 && next_bg == target_bg)
+            {
+                bg.0 = next_bg;
+            }
+        }
+
+        let cur_border = border.as_ref().top;
+        if flash_strength > 0.0 || color_differs(cur_border, target_border, 1e-3) {
+            let mut next_border = lerp_color(cur_border, target_border, smooth);
+            if flash_strength > 0.0 {
+                next_border = lerp_color(next_border, flash_color, flash_strength);
+            } else if !color_differs(next_border, target_border, 1e-3) {
+                next_border = target_border;
+            }
+            if color_differs(cur_border, next_border, 1e-3)
+                || (flash_strength == 0.0 && next_border == target_border)
+            {
+                *border = BorderColor::all(next_border);
+            }
+        }
 
         if let Some(mut ui_transform) = transform_opt {
-            ui_transform.scale = ui_transform.scale.lerp(Vec2::splat(target_scale), smooth);
+            let target_vec = Vec2::splat(target_scale);
+            let cur_scale = ui_transform.as_ref().scale;
+            if (cur_scale - target_vec).abs().max_element() > 1e-3 {
+                let next_scale = cur_scale.lerp(target_vec, smooth);
+                ui_transform.scale = if (next_scale - target_vec).abs().max_element() <= 1e-3 {
+                    target_vec
+                } else {
+                    next_scale
+                };
+            }
         }
     }
 

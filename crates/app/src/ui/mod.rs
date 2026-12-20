@@ -9,7 +9,7 @@ mod hangar;
 mod hints;
 mod hud;
 mod minimap;
-mod modals;
+pub(crate) mod modals;
 mod quests_modal;
 mod settings_modal;
 mod shop;
@@ -229,6 +229,7 @@ pub struct UiState {
     pub pinned_tracker_collapsed: bool,
     pub active_hint: Option<ContextualHintId>,
     pub pending_hints: Vec<ContextualHintId>,
+    pub(super) last_seen_suppress: Option<ContextualHintId>,
     pub modal_dirty: bool,
     pub defense_victory_summary: Option<sim::DefenseGateVictoryMessage>,
 }
@@ -246,6 +247,7 @@ impl UiState {
         self.pinned_tracker_collapsed = false;
         self.active_hint = None;
         self.pending_hints.clear();
+        self.last_seen_suppress = None;
         self.defense_victory_summary = None;
         self.modal_dirty = true;
     }
@@ -410,7 +412,7 @@ pub(super) enum UiAction {
 }
 
 #[derive(Component)]
-pub(super) struct ModalRoot;
+pub(crate) struct ModalRoot;
 
 /// Marker on non-button opaque HUD panels (inspectors, telemetry, stance strip, minimap frame, etc.)
 /// so hovering or clicking inside their padding blocks world weapon fire and RTS selection.
@@ -421,12 +423,26 @@ pub struct BlocksWorldInput;
 #[derive(Component)]
 pub(super) struct UiScrollable;
 
+type ScrollableQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static Hovered,
+        &'static Node,
+        &'static ComputedNode,
+        &'static mut ScrollPosition,
+        Has<BlocksWorldInput>,
+    ),
+    With<UiScrollable>,
+>;
+
 /// Scrolls hovered [`UiScrollable`] containers with the mouse wheel, falling back to the active
 /// modal's scrollable list so wheel input never leaks into camera zoom.
 fn scroll_ui_containers_system(
     mut wheel_msgs: MessageReader<MouseWheel>,
     ui_state: Res<UiState>,
-    mut scroll_q: Query<(Entity, &Hovered, &ComputedNode, &mut ScrollPosition), With<UiScrollable>>,
+    mut scroll_q: ScrollableQuery,
 ) {
     let mut delta_y = 0.0_f32;
     for msg in wheel_msgs.read() {
@@ -440,28 +456,26 @@ fn scroll_ui_containers_system(
         return;
     }
 
+    let modal_open = ui_state.active_modal != ActiveModal::None;
     let mut hovered_target = None;
     let mut modal_target = None;
-    for (entity, hovered, _, _) in &mut scroll_q {
+    for (entity, hovered, node, _, _, is_hud_panel) in &mut scroll_q {
+        if node.display == Display::None || (modal_open && is_hud_panel) {
+            continue;
+        }
         if hovered.get() {
             hovered_target = Some(entity);
             break;
         }
-        if modal_target.is_none() {
+        if !is_hud_panel && modal_target.is_none() {
             modal_target = Some(entity);
         }
     }
-    let target = hovered_target.or_else(|| {
-        if ui_state.active_modal != ActiveModal::None {
-            modal_target
-        } else {
-            None
-        }
-    });
+    let target = hovered_target.or(if modal_open { modal_target } else { None });
     let Some(target) = target else {
         return;
     };
-    let Ok((_, _, computed, mut scroll_pos)) = scroll_q.get_mut(target) else {
+    let Ok((_, _, _, computed, mut scroll_pos, _)) = scroll_q.get_mut(target) else {
         return;
     };
     let inv_scale = computed.inverse_scale_factor();
@@ -491,10 +505,12 @@ pub struct GameUiPlugin;
 fn init_first_boot_graphics_modal_system(
     settings: Res<crate::settings::AppSettings>,
     mut ui_state: ResMut<UiState>,
+    mut paused: ResMut<sim::SimPaused>,
 ) {
     if !settings.graphics_preset_chosen {
         ui_state.active_modal = ActiveModal::GraphicsFirstBoot;
         ui_state.modal_dirty = true;
+        paused.0 = true;
     }
 }
 
@@ -590,4 +606,58 @@ pub(super) fn hex_to_ui_color(hex: u32) -> Color {
     let g = ((hex >> 8) & 0xff) as f32 / 255.0;
     let b = (hex & 0xff) as f32 / 255.0;
     Color::srgb(r, g, b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::AppSettings;
+    use domain::settings::DisplaySettings;
+    use sim::SimPaused;
+
+    #[test]
+    fn first_boot_graphics_modal_sets_sim_paused_on_startup() {
+        let mut app = App::new();
+        let initial = DisplaySettings {
+            graphics_preset_chosen: false,
+            ..Default::default()
+        };
+        app.insert_resource(AppSettings(initial))
+            .init_resource::<UiState>()
+            .insert_resource(SimPaused(false))
+            .add_systems(Startup, init_first_boot_graphics_modal_system);
+
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<UiState>().active_modal,
+            ActiveModal::GraphicsFirstBoot
+        );
+        assert!(app.world().resource::<UiState>().modal_dirty);
+        assert!(
+            app.world().resource::<SimPaused>().0,
+            "first-boot modal must pause simulation during Startup before Frame 1 FixedUpdate"
+        );
+    }
+
+    #[test]
+    fn chosen_graphics_preset_does_not_pause_on_startup() {
+        let mut app = App::new();
+        let initial = DisplaySettings {
+            graphics_preset_chosen: true,
+            ..Default::default()
+        };
+        app.insert_resource(AppSettings(initial))
+            .init_resource::<UiState>()
+            .insert_resource(SimPaused(false))
+            .add_systems(Startup, init_first_boot_graphics_modal_system);
+
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<UiState>().active_modal,
+            ActiveModal::None
+        );
+        assert!(!app.world().resource::<SimPaused>().0);
+    }
 }

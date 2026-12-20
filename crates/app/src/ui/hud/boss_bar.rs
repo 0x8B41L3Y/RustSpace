@@ -8,7 +8,7 @@ use domain::boss::{BOSS_PYLON_COUNT, BossPhase, boss_profile};
 use domain::combat::is_destroyed;
 use domain::stronghold::stronghold_profile;
 use sim::{
-    Boss, BossShieldPylon, Health, Player, Position2D, Shield, StrongholdCore,
+    Boss, BossShieldPylon, Health, Player, Position2D, Shield, SimPaused, StrongholdCore,
     StrongholdShieldPylon,
 };
 
@@ -210,6 +210,8 @@ pub(in super::super) fn spawn_boss_hud_bar(parent: &mut ChildSpawnerCommands) {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(in super::super) fn update_boss_hud_bar_system(
     time: Res<Time>,
+    paused: Res<SimPaused>,
+    mut pulse_time: Local<f32>,
     mut cache: Local<BossHudCache>,
     boss_q: Query<(Entity, &Boss, &Health, &Shield)>,
     pylon_q: Query<(&BossShieldPylon, &Health)>,
@@ -235,6 +237,9 @@ pub(in super::super) fn update_boss_hud_bar_system(
         Query<&mut Text, With<BossHudHpText>>,
     )>,
 ) {
+    if !paused.0 {
+        *pulse_time += time.delta_secs();
+    }
     let Ok(mut root_node) = root_q.single_mut() else {
         return;
     };
@@ -356,7 +361,7 @@ pub(in super::super) fn update_boss_hud_bar_system(
             fill_node.width = next_width;
         }
         if invulnerable {
-            let pulse = 0.5 + 0.5 * (time.elapsed_secs() * 7.0).sin();
+            let pulse = 0.5 + 0.5 * (*pulse_time * 7.0).sin();
             fill_color.0 = Color::srgb(0.85 + 0.15 * pulse, 0.72 + 0.18 * pulse, 0.25);
         } else if cache.invulnerable || fill_color.0 != Color::srgb(0.20, 0.75, 1.0) {
             fill_color.0 = Color::srgb(0.20, 0.75, 1.0);

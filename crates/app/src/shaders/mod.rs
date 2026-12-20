@@ -10,6 +10,7 @@ mod hex_shield;
 mod hull_tint;
 mod plasma_core;
 
+pub(crate) use hex_shield::{HexShieldAssets, HexShieldMaterial};
 pub use hull_tint::{HullTintAssets, HullTintMaterial};
 pub use plasma_core::PlasmaCoreAssets;
 pub(crate) use plasma_core::spawn_plasma_core_child;
@@ -36,7 +37,8 @@ impl Plugin for CustomShadersPlugin {
         .add_systems(
             Update,
             (
-                backdrop_shader::sync_nebula_backdrop_system,
+                backdrop_shader::sync_nebula_backdrop_system
+                    .after(crate::backdrop::rebuild_backdrop_on_sector_change),
                 plasma_core::sync_plasma_core_visibility_system,
                 plasma_core::tick_plasma_core_time_system.run_if(sim::systems::sim_is_playing),
                 (

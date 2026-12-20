@@ -149,13 +149,16 @@ pub fn swap_player_hull_visuals_on_change(
     }
     apply_player_hull_visuals(&mut commands, player_entity, last.hull, &assets);
 
-    commands.spawn(ExpandingRingVfx {
-        origin: pos.0,
-        max_radius: 130.0,
-        elapsed: 0.0,
-        duration: 0.36,
-        color: Color::srgb(0.45, 2.8, 3.6),
-    });
+    commands.spawn((
+        sim::SectorScoped,
+        ExpandingRingVfx {
+            origin: pos.0,
+            max_radius: 130.0,
+            elapsed: 0.0,
+            duration: 0.36,
+            color: Color::srgb(0.45, 2.8, 3.6),
+        },
+    ));
 }
 
 pub fn attach_alien_visuals(

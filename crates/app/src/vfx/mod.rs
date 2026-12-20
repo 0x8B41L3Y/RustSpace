@@ -81,6 +81,7 @@ pub struct HitFlash(pub f32);
 
 /// Expanding 2D Gizmos shockwave ring.
 #[derive(Component)]
+#[require(sim::SectorScoped)]
 pub struct ExpandingRingVfx {
     pub origin: Vec2,
     pub max_radius: f32,
@@ -91,6 +92,7 @@ pub struct ExpandingRingVfx {
 
 /// Fading straight or jagged lightning beam drawn via 2D Gizmos.
 #[derive(Component)]
+#[require(sim::SectorScoped)]
 pub struct BeamVfx {
     pub start: Vec2,
     pub end: Vec2,
@@ -102,6 +104,7 @@ pub struct BeamVfx {
 
 /// Short-lived glowing sprite particle (thruster exhaust, dash afterimages, rocket embers).
 #[derive(Component)]
+#[require(sim::SectorScoped)]
 pub struct ParticleVfx {
     pub velocity: Vec2,
     pub elapsed: f32,
@@ -111,6 +114,7 @@ pub struct ParticleVfx {
 
 /// World-space floating damage / loot pickup text with ease-out upward drift and alpha fade.
 #[derive(Component)]
+#[require(sim::SectorScoped)]
 pub struct FloatingTextVfx {
     pub start_pos: Vec2,
     pub drift_x: f32,
@@ -122,6 +126,7 @@ pub struct FloatingTextVfx {
 
 /// Directional glowing hull-shatter shard with radial velocity, drag, spin, and scale shrink.
 #[derive(Component)]
+#[require(sim::SectorScoped)]
 pub struct DebrisShardVfx {
     pub velocity: Vec2,
     pub spin_speed: f32,
@@ -132,6 +137,7 @@ pub struct DebrisShardVfx {
 
 /// Curved HDR shield-ripple arc drawn via `Gizmos::arc_2d` on shield impacts.
 #[derive(Component)]
+#[require(sim::SectorScoped)]
 pub struct ShieldRippleVfx {
     pub target: Option<Entity>,
     pub origin: Vec2,
@@ -217,4 +223,97 @@ fn build_triangle_shard_mesh() -> Mesh {
         &[[8.5, 0.0, 0.0], [-5.5, 4.5, 0.0], [-4.0, -4.0, 0.0]],
         &[0, 1, 2],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sim::SectorScoped;
+
+    #[test]
+    fn transient_vfx_components_require_sector_scoped() {
+        let mut world = World::new();
+        let entities = [
+            world
+                .spawn(ExpandingRingVfx {
+                    origin: Vec2::ZERO,
+                    max_radius: 10.0,
+                    elapsed: 0.0,
+                    duration: 0.2,
+                    color: Color::WHITE,
+                })
+                .id(),
+            world
+                .spawn(BeamVfx {
+                    start: Vec2::ZERO,
+                    end: Vec2::X,
+                    elapsed: 0.0,
+                    duration: 0.2,
+                    color: Color::WHITE,
+                    jagged: false,
+                })
+                .id(),
+            world
+                .spawn(ParticleVfx {
+                    velocity: Vec2::ZERO,
+                    elapsed: 0.0,
+                    duration: 0.2,
+                    base_color: Color::WHITE,
+                })
+                .id(),
+            world
+                .spawn(FloatingTextVfx {
+                    start_pos: Vec2::ZERO,
+                    drift_x: 0.0,
+                    rise_distance: 20.0,
+                    elapsed: 0.0,
+                    duration: 0.5,
+                    base_color: Color::WHITE,
+                })
+                .id(),
+            world
+                .spawn(DebrisShardVfx {
+                    velocity: Vec2::ZERO,
+                    spin_speed: 1.0,
+                    initial_scale: 1.0,
+                    elapsed: 0.0,
+                    duration: 0.5,
+                })
+                .id(),
+            world
+                .spawn(ShieldRippleVfx {
+                    target: None,
+                    origin: Vec2::ZERO,
+                    center_angle: 0.0,
+                    arc_angle: 1.0,
+                    base_radius: 20.0,
+                    expand_px: 5.0,
+                    elapsed: 0.0,
+                    duration: 0.2,
+                    color: Color::WHITE,
+                })
+                .id(),
+            world
+                .spawn(LightPoolVfx {
+                    max_radius: 50.0,
+                    elapsed: 0.0,
+                    duration: 0.3,
+                })
+                .id(),
+            world
+                .spawn(MuzzleFlashVfx {
+                    initial_scale: 1.0,
+                    elapsed: 0.0,
+                    duration: 0.05,
+                })
+                .id(),
+        ];
+
+        for entity in entities {
+            assert!(
+                world.get::<SectorScoped>(entity).is_some(),
+                "transient VFX entity must carry SectorScoped for warp/reset cleanup"
+            );
+        }
+    }
 }

@@ -7,7 +7,7 @@ use domain::industry::{AsteroidGrade, FactoryKind};
 use domain::loot::LootKind;
 use domain::models::{AlienType, Rect as DomainRect};
 use domain::settings::{world_rect_to_minimap, world_to_minimap, world_to_minimap_blip};
-use sim::{AmbientShipKind, PlayerInput, WorldConfig, from_bevy_vec2};
+use sim::{AmbientShipKind, PlayerInput, SimPaused, WorldConfig, from_bevy_vec2};
 
 use crate::settings::AppSettings;
 
@@ -19,15 +19,32 @@ use super::{
     MinimapWaypointLine, MinimapWaypointMarker, MinimapWorldQueries,
 };
 
+#[derive(Default)]
+pub(in super::super) struct MinimapScratch {
+    specs: Vec<BlipSpec>,
+    safe_zone: Option<(bool, [f32; 4])>,
+    viewport: Option<Option<[f32; 4]>>,
+    player_dot: Option<[f32; 3]>,
+    waypoint_marker: Option<[f32; 4]>,
+    waypoint_line: Option<[f32; 4]>,
+}
+
+#[inline]
+fn floats_differ<const N: usize>(a: [f32; N], b: [f32; N]) -> bool {
+    (0..N).any(|i| (a[i] - b[i]).abs() > 1e-3)
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(in super::super) fn update_minimap(
     mut commands: Commands,
     time: Res<Time>,
+    paused: Res<SimPaused>,
+    mut sim_time: Local<f32>,
     config: Res<WorldConfig>,
     settings: Res<AppSettings>,
     player_input: Res<PlayerInput>,
     mut pool: ResMut<MinimapBlipPool>,
-    mut specs: Local<Vec<BlipSpec>>,
+    mut scratch: Local<MinimapScratch>,
     world_q: MinimapWorldQueries,
     camera_q: Query<(&Transform, &Projection), With<Camera2d>>,
     mut resize_btn_q: Query<(&MinimapResizeButton, &mut UiButtonStyle)>,
@@ -42,6 +59,9 @@ pub(in super::super) fn update_minimap(
         Query<(&mut Node, &mut UiTransform), With<MinimapWaypointLine>>,
     )>,
 ) {
+    if !paused.0 {
+        *sim_time += time.delta_secs();
+    }
     let size = settings.hud.minimap_size;
     let (map_w, map_h) = size.dimensions();
     let blip_scale = size.blip_scale();
@@ -62,64 +82,92 @@ pub(in super::super) fn update_minimap(
         &mut resize_txt_q,
     );
 
-    // Safe Zone rectangle (dynamically scaled to current minimap size and active sector bounds)
+    // Safe Zone rectangle (cached to skip redundant Node writes on idle frames)
     if let Ok(mut sz_node) = ui_nodes_q.p1().single_mut() {
-        sync_minimap_safe_zone(&mut sz_node, &config, map_w, map_h);
+        sync_minimap_safe_zone(&mut sz_node, &config, map_w, map_h, &mut scratch.safe_zone);
     }
 
-    // Live camera viewport frame
-    if let Ok(mut vp_node) = ui_nodes_q.p2().single_mut() {
-        if let Ok((cam_tf, Projection::Orthographic(ortho))) = camera_q.single()
-            && ortho.area.width() > 1.0
-            && ortho.area.height() > 1.0
-        {
-            let center = cam_tf.translation.truncate();
-            let min = center + ortho.area.min;
-            let max = center + ortho.area.max;
-            let world_vp = DomainRect::new(min.x, min.y, max.x - min.x, max.y - min.y);
-            let (l, b, w, h) = world_rect_to_minimap(world_vp, bounds, map_w, map_h);
-            vp_node.display = Display::Flex;
+    // Live camera viewport frame (cached with 1e-3 tolerance)
+    let desired_vp = if let Ok((cam_tf, Projection::Orthographic(ortho))) = camera_q.single()
+        && ortho.area.width() > 1.0
+        && ortho.area.height() > 1.0
+    {
+        let center = cam_tf.translation.truncate();
+        let min = center + ortho.area.min;
+        let max = center + ortho.area.max;
+        let world_vp = DomainRect::new(min.x, min.y, max.x - min.x, max.y - min.y);
+        let (l, b, w, h) = world_rect_to_minimap(world_vp, bounds, map_w, map_h);
+        Some([l, b, w.max(4.0), h.max(4.0)])
+    } else {
+        None
+    };
+    let vp_changed = match (scratch.viewport, desired_vp) {
+        (Some(Some(prev)), Some(next)) => floats_differ(prev, next),
+        (Some(None), None) => false,
+        _ => true,
+    };
+    if vp_changed && let Ok(mut vp_node) = ui_nodes_q.p2().single_mut() {
+        scratch.viewport = Some(desired_vp);
+        if let Some([l, b, w, h]) = desired_vp {
+            if vp_node.display != Display::Flex {
+                vp_node.display = Display::Flex;
+            }
             vp_node.left = Val::Px(l);
             vp_node.bottom = Val::Px(b);
-            vp_node.width = Val::Px(w.max(4.0));
-            vp_node.height = Val::Px(h.max(4.0));
-        } else {
+            vp_node.width = Val::Px(w);
+            vp_node.height = Val::Px(h);
+        } else if vp_node.display != Display::None {
             vp_node.display = Display::None;
         }
     }
 
-    // Player cyan dot
+    // Player cyan dot (cached with 1e-3 tolerance)
     let player_world_pos = world_q.player_q.single().ok().map(|p| p.0);
-    if let (Some(p_pos), Ok(mut dot_node)) = (player_world_pos, ui_nodes_q.p3().single_mut()) {
+    if let Some(p_pos) = player_world_pos {
         let dot_size = (5.0 * blip_scale).round();
         let (left, bottom) =
             world_to_minimap_blip(from_bevy_vec2(p_pos), bounds, map_w, map_h, dot_size);
-        dot_node.left = Val::Px(left);
-        dot_node.bottom = Val::Px(bottom);
-        dot_node.width = Val::Px(dot_size);
-        dot_node.height = Val::Px(dot_size);
+        let desired_dot = [left, bottom, dot_size];
+        if scratch
+            .player_dot
+            .is_none_or(|prev| floats_differ(prev, desired_dot))
+            && let Ok(mut dot_node) = ui_nodes_q.p3().single_mut()
+        {
+            scratch.player_dot = Some(desired_dot);
+            dot_node.left = Val::Px(left);
+            dot_node.bottom = Val::Px(bottom);
+            dot_node.width = Val::Px(dot_size);
+            dot_node.height = Val::Px(dot_size);
+        }
     }
 
     // Pulsing autopilot waypoint ring & faint route line on minimap (hidden while suspended in Tactical)
     if !player_input.autopilot_suspended
         && let Some(wp) = player_input.autopilot_target
     {
-        let pulse = 0.5 + 0.5 * (time.elapsed_secs() * 5.0).sin();
+        let pulse = 0.5 + 0.5 * (*sim_time * 5.0).sin();
         let marker_size = ((7.5 + 2.0 * pulse) * blip_scale).round();
         let (wp_left, wp_bottom) =
             world_to_minimap_blip(from_bevy_vec2(wp), bounds, map_w, map_h, marker_size);
-        if let Ok((mut m_node, mut m_border)) = ui_nodes_q.p5().single_mut() {
-            m_node.display = Display::Flex;
+        let marker_alpha = 0.55 + 0.45 * pulse;
+        let desired_marker = [wp_left, wp_bottom, marker_size, marker_alpha];
+        if scratch
+            .waypoint_marker
+            .is_none_or(|prev| floats_differ(prev, desired_marker))
+            && let Ok((mut m_node, mut m_border)) = ui_nodes_q.p5().single_mut()
+        {
+            scratch.waypoint_marker = Some(desired_marker);
+            if m_node.display != Display::Flex {
+                m_node.display = Display::Flex;
+            }
             m_node.left = Val::Px(wp_left);
             m_node.bottom = Val::Px(wp_bottom);
             m_node.width = Val::Px(marker_size);
             m_node.height = Val::Px(marker_size);
-            *m_border = BorderColor::all(Color::srgba(0.35, 0.98, 1.0, 0.55 + 0.45 * pulse));
+            *m_border = BorderColor::all(Color::srgba(0.35, 0.98, 1.0, marker_alpha));
         }
 
-        if let (Some(p_pos), Ok((mut l_node, mut l_tf))) =
-            (player_world_pos, ui_nodes_q.p6().single_mut())
-        {
+        if let Some(p_pos) = player_world_pos {
             let (px, py) = world_to_minimap(from_bevy_vec2(p_pos), bounds, map_w, map_h);
             let (wx, wy) = world_to_minimap(from_bevy_vec2(wp), bounds, map_w, map_h);
             let dx = wx - px;
@@ -128,16 +176,33 @@ pub(in super::super) fn update_minimap(
             if len > 3.0 {
                 let mid_x = (px + wx) * 0.5;
                 let mid_y = (py + wy) * 0.5;
-                l_node.display = Display::Flex;
-                l_node.left = Val::Px(mid_x - len * 0.5);
-                l_node.bottom = Val::Px(mid_y - 0.75);
-                l_node.width = Val::Px(len);
-                l_tf.rotation = Rot2::radians((-dy).atan2(dx));
+                let desired_line = [mid_x - len * 0.5, mid_y - 0.75, len, (-dy).atan2(dx)];
+                if scratch
+                    .waypoint_line
+                    .is_none_or(|prev| floats_differ(prev, desired_line))
+                    && let Ok((mut l_node, mut l_tf)) = ui_nodes_q.p6().single_mut()
+                {
+                    scratch.waypoint_line = Some(desired_line);
+                    if l_node.display != Display::Flex {
+                        l_node.display = Display::Flex;
+                    }
+                    l_node.left = Val::Px(desired_line[0]);
+                    l_node.bottom = Val::Px(desired_line[1]);
+                    l_node.width = Val::Px(desired_line[2]);
+                    l_tf.rotation = Rot2::radians(desired_line[3]);
+                }
             } else {
-                l_node.display = Display::None;
+                scratch.waypoint_line = None;
+                if let Ok((mut l_node, _)) = ui_nodes_q.p6().single_mut()
+                    && l_node.display != Display::None
+                {
+                    l_node.display = Display::None;
+                }
             }
         }
     } else {
+        scratch.waypoint_marker = None;
+        scratch.waypoint_line = None;
         if let Ok((mut m_node, _)) = ui_nodes_q.p5().single_mut()
             && m_node.display != Display::None
         {
@@ -150,6 +215,7 @@ pub(in super::super) fn update_minimap(
         }
     }
 
+    let specs = &mut scratch.specs;
     specs.clear();
     let push_blip = |specs: &mut Vec<BlipSpec>,
                      pos: Vec2,
@@ -175,7 +241,7 @@ pub(in super::super) fn update_minimap(
     // Jump Gate cyan/violet ring markers
     for pos in &world_q.gate_q {
         push_blip(
-            &mut specs,
+            specs,
             pos.0,
             8.0,
             Color::srgba(0.45, 0.15, 0.85, 0.35),
@@ -192,13 +258,13 @@ pub(in super::super) fn update_minimap(
             AsteroidGrade::Rich => Color::srgba(0.95, 0.72, 0.20, 0.88),
             AsteroidGrade::Pristine => Color::srgba(0.85, 0.38, 0.95, 0.90),
         };
-        push_blip(&mut specs, pos.0, 4.0, bg, 0.0, Color::NONE, true);
+        push_blip(specs, pos.0, 4.0, bg, 0.0, Color::NONE, true);
     }
 
     // Mining Hub bright gold-cyan square markers
     for pos in &world_q.hub_q {
         push_blip(
-            &mut specs,
+            specs,
             pos.0,
             6.5,
             Color::srgb(1.0, 0.85, 0.25),
@@ -216,7 +282,7 @@ pub(in super::super) fn update_minimap(
             FactoryKind::FleetShipyard => Color::srgb(0.28, 1.0, 0.65),
         };
         push_blip(
-            &mut specs,
+            specs,
             pos.0,
             5.0,
             bg,
@@ -229,7 +295,7 @@ pub(in super::super) fn update_minimap(
     // Tiny gold-cyan MiningBot blips
     for pos in &world_q.bot_q {
         push_blip(
-            &mut specs,
+            specs,
             pos.0,
             2.5,
             Color::srgb(0.95, 0.90, 0.35),
@@ -245,7 +311,7 @@ pub(in super::super) fn update_minimap(
             continue;
         }
         push_blip(
-            &mut specs,
+            specs,
             pos.0,
             2.5,
             Color::srgb(1.0, 0.85, 0.25),
@@ -261,13 +327,13 @@ pub(in super::super) fn update_minimap(
             AmbientShipKind::CargoFreighter => (Color::srgb(0.45, 0.62, 0.72), 3.5),
             AmbientShipKind::BasePatrolDrone => (Color::srgb(0.38, 0.72, 0.68), 2.5),
         };
-        push_blip(&mut specs, pos.0, base_size, color, 0.0, Color::NONE, false);
+        push_blip(specs, pos.0, base_size, color, 0.0, Color::NONE, false);
     }
 
     // Boss & Shield Pylon blips
     for pos in &world_q.pylon_q {
         push_blip(
-            &mut specs,
+            specs,
             pos.0,
             4.0,
             Color::srgb(0.35, 0.95, 1.0),
@@ -278,7 +344,7 @@ pub(in super::super) fn update_minimap(
     }
     for pos in &world_q.boss_q {
         push_blip(
-            &mut specs,
+            specs,
             pos.0,
             8.5,
             Color::srgb(1.0, 0.18, 0.35),
@@ -291,7 +357,7 @@ pub(in super::super) fn update_minimap(
     // Alien Stronghold fortress, Shield Pylon, and Alien Defense Turret blips
     for pos in &world_q.sh_turret_q {
         push_blip(
-            &mut specs,
+            specs,
             pos.0,
             4.2,
             Color::srgb(0.95, 0.22, 0.55),
@@ -302,7 +368,7 @@ pub(in super::super) fn update_minimap(
     }
     for pos in &world_q.sh_pylon_q {
         push_blip(
-            &mut specs,
+            specs,
             pos.0,
             4.5,
             Color::srgb(0.35, 0.95, 1.0),
@@ -313,7 +379,7 @@ pub(in super::super) fn update_minimap(
     }
     for pos in &world_q.sh_core_q {
         push_blip(
-            &mut specs,
+            specs,
             pos.0,
             10.5,
             Color::srgb(0.92, 0.15, 0.48),
@@ -326,7 +392,7 @@ pub(in super::super) fn update_minimap(
     // Warp Core & Defense Turret blips
     for pos in &world_q.core_q {
         push_blip(
-            &mut specs,
+            specs,
             pos.0,
             7.5,
             Color::srgb(1.0, 0.85, 0.25),
@@ -337,7 +403,7 @@ pub(in super::super) fn update_minimap(
     }
     for pos in &world_q.turret_q {
         push_blip(
-            &mut specs,
+            specs,
             pos.0,
             3.5,
             Color::srgb(0.30, 0.95, 0.85),
@@ -354,7 +420,7 @@ pub(in super::super) fn update_minimap(
             FleetUnitKind::AegisSupportDrone => (Color::srgb(0.25, 1.0, 0.72), 3.5),
             FleetUnitKind::SiegeFrigate => (Color::srgb(0.40, 0.82, 1.0), 4.5),
         };
-        push_blip(&mut specs, pos.0, base_size, color, 0.0, Color::NONE, false);
+        push_blip(specs, pos.0, base_size, color, 0.0, Color::NONE, false);
     }
 
     // Alien enemy blips
@@ -369,7 +435,7 @@ pub(in super::super) fn update_minimap(
             AlienType::Mite => (Color::srgb(1.0, 0.35, 0.15), 2.0),
             AlienType::Sapper => (Color::srgb(1.0, 0.62, 0.15), 3.5),
         };
-        push_blip(&mut specs, pos.0, base_size, color, 0.0, Color::NONE, false);
+        push_blip(specs, pos.0, base_size, color, 0.0, Color::NONE, false);
     }
 
     // Grow pool on demand if active blips exceed current pool capacity

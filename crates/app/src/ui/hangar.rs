@@ -1,5 +1,6 @@
 //! Ship Hangar modal UI: reactor power grid gauge, equip/unequip controls, and Scrap upgrades.
 
+use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use domain::config::{
     MAX_UPGRADE_TIER, UPGRADE_STAT_MULTIPLIER, shield_modulator_def, weapon_emitter_def,
@@ -17,7 +18,9 @@ use super::widgets::{
     ButtonLayout, ModalShellConfig, spawn_card, spawn_label, spawn_modal_shell, spawn_small_button,
     spawn_styled_button_with, spawn_styled_button_with_tooltip,
 };
-use super::{FleetRosterEntry, UiAction, fleet_roster_used_cmd, format_item_stat_line};
+use super::{
+    FleetRosterEntry, UiAction, UiScrollable, fleet_roster_used_cmd, format_item_stat_line,
+};
 
 pub(super) fn spawn_hangar_modal(
     commands: &mut Commands,
@@ -351,13 +354,21 @@ pub(super) fn spawn_hangar_modal(
                     Color::srgb(0.7, 0.8, 0.9),
                 );
             } else {
-                root.spawn(Node {
-                    flex_wrap: FlexWrap::Wrap,
-                    column_gap: Val::Px(8.0),
-                    row_gap: Val::Px(8.0),
-                    overflow: Overflow::clip(),
-                    ..default()
-                })
+                root.spawn((
+                    UiScrollable,
+                    Hovered::default(),
+                    Node {
+                        flex_grow: 1.0,
+                        min_height: Val::Px(0.0),
+                        flex_wrap: FlexWrap::Wrap,
+                        align_content: AlignContent::FlexStart,
+                        column_gap: Val::Px(8.0),
+                        row_gap: Val::Px(8.0),
+                        overflow: Overflow::scroll_y(),
+                        padding: UiRect::right(Val::Px(4.0)),
+                        ..default()
+                    },
+                ))
                 .with_children(|grid| {
                     for item in &loadout.inventory {
                         let equipped = loadout.is_equipped(&item.id);
@@ -477,13 +488,19 @@ pub(super) fn spawn_hangar_modal(
 
                     if !fleet_roster.is_empty() {
                         fleet_box
-                            .spawn(Node {
-                                flex_direction: FlexDirection::Row,
-                                flex_wrap: FlexWrap::Wrap,
-                                column_gap: Val::Px(8.0),
-                                row_gap: Val::Px(4.0),
-                                ..default()
-                            })
+                            .spawn((
+                                UiScrollable,
+                                Hovered::default(),
+                                Node {
+                                    flex_direction: FlexDirection::Row,
+                                    flex_wrap: FlexWrap::Wrap,
+                                    column_gap: Val::Px(8.0),
+                                    row_gap: Val::Px(4.0),
+                                    max_height: Val::Px(120.0),
+                                    overflow: Overflow::scroll_y(),
+                                    ..default()
+                                },
+                            ))
                             .with_children(|row| {
                                 for entry in fleet_roster {
                                     let stats = fleet_unit_stats(entry.kind);

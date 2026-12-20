@@ -6,12 +6,13 @@ use domain::combat::is_destroyed;
 use domain::economy::format_credits_short;
 use domain::fleet::{FleetAssignment, FleetUnitKind};
 use domain::industry::{
-    FactoryKind, MAX_MINING_HUB_TIER, MINING_HUB_CREDIT_COST, MINING_HUB_SCRAP_COST,
-    calculate_structure_repair_cost, factory_stats, hub_bot_cap, mining_hub_upgrade_cost,
+    FactoryKind, ForgeRecipe, MAX_MINING_HUB_TIER, MINING_HUB_CREDIT_COST, MINING_HUB_SCRAP_COST,
+    ShipyardOutputMode, ShipyardRecipe, calculate_structure_repair_cost, factory_stats,
+    hub_bot_cap, mining_hub_upgrade_cost,
 };
 use sim::{
     EmpireOverviewCache, EmpireReserveState, FleetUnit, Health, MiningBot, MiningHub,
-    OutpostFactory, OutpostRaidStartedMessage, PlayerProgression, Shield,
+    OutpostFactory, OutpostRaidStartedMessage, PlayerProgression, Shield, SimPaused,
 };
 
 use crate::input::{ControlMode, FleetSelection};
@@ -23,6 +24,7 @@ use super::*;
 #[derive(SystemParam)]
 pub(in super::super) struct FactoryInspectorRes<'w> {
     time: Res<'w, Time>,
+    paused: Res<'w, SimPaused>,
     control_mode: Res<'w, ControlMode>,
     settings: Res<'w, AppSettings>,
     progression: Res<'w, PlayerProgression>,
@@ -32,12 +34,41 @@ pub(in super::super) struct FactoryInspectorRes<'w> {
     anim: ResMut<'w, HudAnimationState>,
 }
 
+#[derive(PartialEq, Eq)]
+struct FactoryStatsKey {
+    kind: FactoryKind,
+    pct_int: u32,
+    forge_recipe: ForgeRecipe,
+    shipyard_recipe: ShipyardRecipe,
+    hp_cur: u32,
+    hp_max: u32,
+    sh_cur: u32,
+    sh_max: u32,
+}
+
+#[derive(Default)]
+pub(in super::super) struct FactoryInspectorCache {
+    stats_key: Option<FactoryStatsKey>,
+    output_mode: Option<ShipyardOutputMode>,
+    repair_key: Option<(u32, u32)>,
+}
+
+#[derive(Default)]
+pub(in super::super) struct HubInspectorCache {
+    title_tier: Option<u8>,
+    stats_key: Option<(usize, usize, u32, u32, u32, u32)>,
+    garrison_key: Option<(u32, u32, u32)>,
+    upgrade_tier: Option<u8>,
+    repair_key: Option<(u32, u32)>,
+}
+
 /// Keeps the Tactical Factory Inspector card and pulsing Base Raid Warning Banner synced.
 #[allow(clippy::type_complexity)]
 pub(in super::super) fn update_factory_inspector_and_raid_banner_system(
     mut res: FactoryInspectorRes,
     mut raid_msgs: MessageReader<OutpostRaidStartedMessage>,
     factories_q: Query<(&OutpostFactory, &Health, &Shield)>,
+    mut cache: Local<FactoryInspectorCache>,
     mut nodes_q: ParamSet<(
         Query<&mut Node, With<FactoryInspectorCard>>,
         Query<&mut Node, With<FactoryForgeRecipeRow>>,
@@ -66,7 +97,7 @@ pub(in super::super) fn update_factory_inspector_and_raid_banner_system(
     if raid_msgs.read().count() > 0 {
         res.anim.raid_banner_timer = 6.0;
     }
-    if res.anim.raid_banner_timer > 0.0 {
+    if !res.paused.0 && res.anim.raid_banner_timer > 0.0 {
         res.anim.raid_banner_timer = (res.anim.raid_banner_timer - res.time.delta_secs()).max(0.0);
     }
     if let Ok(mut bnode) = nodes_q.p5().single_mut() {
@@ -113,8 +144,20 @@ pub(in super::super) fn update_factory_inspector_and_raid_banner_system(
     if let Ok(mut title) = text_q.p0().single_mut() {
         set_text_if_changed(&mut title, fstats.display_name);
     }
-    if let Ok(mut stats) = text_q.p1().single_mut() {
-        let pct = (factory.cycle_progress * 100.0).clamp(0.0, 100.0);
+    let pct_int = (factory.cycle_progress * 100.0).clamp(0.0, 100.0).round() as u32;
+    let stats_key = FactoryStatsKey {
+        kind: factory.kind,
+        pct_int,
+        forge_recipe: factory.forge_recipe,
+        shipyard_recipe: factory.shipyard_recipe,
+        hp_cur: hp.current.round().max(0.0) as u32,
+        hp_max: hp.max.round().max(0.0) as u32,
+        sh_cur: sh.current.round().max(0.0) as u32,
+        sh_max: sh.max.round().max(0.0) as u32,
+    };
+    if cache.stats_key.as_ref() != Some(&stats_key)
+        && let Ok(mut stats) = text_q.p1().single_mut()
+    {
         let recipe_str = match factory.kind {
             FactoryKind::ScrapSmelter => "25 Ore → +1.8K C / +12 Scrap".to_string(),
             FactoryKind::MunitionsForge => {
@@ -125,9 +168,10 @@ pub(in super::super) fn update_factory_inspector_and_raid_banner_system(
             }
         };
         let next = format!(
-            "Progress: {:.0}%  •  {}\nHP: {:.0}/{:.0}  •  SHD: {:.0}/{:.0}",
-            pct, recipe_str, hp.current, hp.max, sh.current, sh.max
+            "Progress: {pct_int}%  •  {recipe_str}\nHP: {}/{}  •  SHD: {}/{}",
+            stats_key.hp_cur, stats_key.hp_max, stats_key.sh_cur, stats_key.sh_max
         );
+        cache.stats_key = Some(stats_key);
         set_text_if_changed(&mut stats, &next);
     }
 
@@ -204,8 +248,11 @@ pub(in super::super) fn update_factory_inspector_and_raid_banner_system(
         if let Ok(mut t) = text_q.p3().single_mut() {
             set_text_if_changed(&mut t, pause_label);
         }
-        let out_label = format!("[OUTPUT: {}]", factory.output_mode.short_label());
-        if let Ok(mut t) = text_q.p4().single_mut() {
+        if cache.output_mode != Some(factory.output_mode)
+            && let Ok(mut t) = text_q.p4().single_mut()
+        {
+            cache.output_mode = Some(factory.output_mode);
+            let out_label = format!("[OUTPUT: {}]", factory.output_mode.short_label());
             set_text_if_changed(&mut t, &out_label);
         }
         if let Ok(mut style) = btns_q.p2().single_mut() {
@@ -266,12 +313,16 @@ pub(in super::super) fn update_factory_inspector_and_raid_banner_system(
             fstats.scrap_cost,
         );
         let affordable = res.progression.credits >= r_credits && res.progression.scrap >= r_scrap;
-        let label = format!(
-            "REPAIR ({} C + {} Scrap)",
-            format_credits_short(r_credits),
-            r_scrap
-        );
-        if let Ok(mut rtext) = text_q.p5().single_mut() {
+        let repair_key = (r_credits, r_scrap);
+        if cache.repair_key != Some(repair_key)
+            && let Ok(mut rtext) = text_q.p5().single_mut()
+        {
+            cache.repair_key = Some(repair_key);
+            let label = format!(
+                "REPAIR ({} C + {} Scrap)",
+                format_credits_short(r_credits),
+                r_scrap
+            );
             set_text_if_changed(&mut rtext, &label);
         }
         if let Ok(mut rstyle) = btns_q.p4().single_mut() {
@@ -294,6 +345,7 @@ pub(in super::super) fn update_hub_inspector_system(
     settings: Res<AppSettings>,
     progression: Res<PlayerProgression>,
     fleet_selection: Res<FleetSelection>,
+    mut cache: Local<HubInspectorCache>,
     hubs_q: Query<(&MiningHub, &Health, &Shield)>,
     bots_q: Query<(&MiningBot, &Health), Without<MiningHub>>,
     fleet_q: Query<(&FleetUnit, &Health), (Without<MiningHub>, Without<MiningBot>)>,
@@ -379,44 +431,68 @@ pub(in super::super) fn update_hub_inspector_system(
     }
     let gar_total = gar_v + gar_a + gar_f;
 
-    if let Ok(mut title) = text_q.p0().single_mut() {
+    if cache.title_tier != Some(hub.tier)
+        && let Ok(mut title) = text_q.p0().single_mut()
+    {
+        cache.title_tier = Some(hub.tier);
         let next = format!("MINING HUB (TIER {} / {})", hub.tier, MAX_MINING_HUB_TIER);
         set_text_if_changed(&mut title, &next);
     }
-    if let Ok(mut stats) = text_q.p1().single_mut() {
+    let stats_key = (
+        active_bots,
+        bot_cap,
+        hp.current.round().max(0.0) as u32,
+        hp.max.round().max(0.0) as u32,
+        sh.current.round().max(0.0) as u32,
+        sh.max.round().max(0.0) as u32,
+    );
+    if cache.stats_key != Some(stats_key)
+        && let Ok(mut stats) = text_q.p1().single_mut()
+    {
+        cache.stats_key = Some(stats_key);
         let next = format!(
-            "Bots: {} / {}  •  HP: {:.0}/{:.0}  •  SHD: {:.0}/{:.0}",
-            active_bots, bot_cap, hp.current, hp.max, sh.current, sh.max
+            "Bots: {} / {}  •  HP: {}/{}  •  SHD: {}/{}",
+            active_bots, bot_cap, stats_key.2, stats_key.3, stats_key.4, stats_key.5
         );
         set_text_if_changed(&mut stats, &next);
     }
-    if let Ok(mut gtext) = text_q.p2().single_mut() {
+    let gar_key = (gar_v, gar_a, gar_f);
+    if cache.garrison_key != Some(gar_key)
+        && let Ok(mut gtext) = text_q.p2().single_mut()
+    {
+        cache.garrison_key = Some(gar_key);
         let noun = if gar_total == 1 { "ship" } else { "ships" };
         let next = format!("Garrison: {gar_total} {noun} ({gar_v}V / {gar_a}A / {gar_f}F)");
         set_text_if_changed(&mut gtext, &next);
     }
 
-    let (upg_label, can_upgrade) = if hub.tier >= MAX_MINING_HUB_TIER {
-        ("MAX TIER".to_string(), false)
+    let can_upgrade = if hub.tier >= MAX_MINING_HUB_TIER {
+        false
     } else if let Some(cost) = mining_hub_upgrade_cost(hub.tier + 1) {
-        let affordable = progression.credits >= cost.credits
+        progression.credits >= cost.credits
             && progression.scrap >= cost.scrap
-            && progression.ore >= cost.ore;
-        (
+            && progression.ore >= cost.ore
+    } else {
+        false
+    };
+
+    if cache.upgrade_tier != Some(hub.tier)
+        && let Ok(mut utext) = text_q.p3().single_mut()
+    {
+        cache.upgrade_tier = Some(hub.tier);
+        let upg_label = if hub.tier >= MAX_MINING_HUB_TIER {
+            "MAX TIER".to_string()
+        } else if let Some(cost) = mining_hub_upgrade_cost(hub.tier + 1) {
             format!(
                 "UPGRADE TO TIER {} ({}C / {}S / {} Ore)",
                 hub.tier + 1,
                 format_credits_short(cost.credits),
                 cost.scrap,
                 cost.ore
-            ),
-            affordable,
-        )
-    } else {
-        ("MAX TIER".to_string(), false)
-    };
-
-    if let Ok(mut utext) = text_q.p3().single_mut() {
+            )
+        } else {
+            "MAX TIER".to_string()
+        };
         set_text_if_changed(&mut utext, &upg_label);
     }
     if let Ok(mut style) = btn_q.p0().single_mut() {
@@ -490,12 +566,16 @@ pub(in super::super) fn update_hub_inspector_system(
         }
     }
     if damaged {
-        let label = format!(
-            "REPAIR ({} C + {} Scrap)",
-            format_credits_short(r_credits),
-            r_scrap
-        );
-        if let Ok(mut rtext) = text_q.p4().single_mut() {
+        let repair_key = (r_credits, r_scrap);
+        if cache.repair_key != Some(repair_key)
+            && let Ok(mut rtext) = text_q.p4().single_mut()
+        {
+            cache.repair_key = Some(repair_key);
+            let label = format!(
+                "REPAIR ({} C + {} Scrap)",
+                format_credits_short(r_credits),
+                r_scrap
+            );
             set_text_if_changed(&mut rtext, &label);
         }
     }

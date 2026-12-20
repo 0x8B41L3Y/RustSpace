@@ -7,6 +7,7 @@ use domain::loot::LootKind;
 use domain::models::LaserAmmoType;
 use sim::{
     AlienHitMessage, FactoryCycleCompletedMessage, LootCollectedMessage, OreDepositedMessage,
+    SectorScoped,
 };
 
 use crate::settings::AppSettings;
@@ -34,6 +35,7 @@ pub(super) fn spawn_ore_deposit_vfx_system(
         let start_pos = msg.hub_pos + Vec2::new(0.0, 52.0);
         let color = Color::srgb(0.98, 0.84, 0.34);
         commands.spawn((
+            SectorScoped,
             FloatingTextVfx {
                 start_pos,
                 drift_x: 0.0,
@@ -63,6 +65,7 @@ pub(super) fn spawn_ore_deposit_vfx_system(
             domain::industry::FactoryKind::FleetShipyard => Color::srgb(0.45, 1.0, 0.72),
         };
         commands.spawn((
+            SectorScoped,
             FloatingTextVfx {
                 start_pos,
                 drift_x: 0.0,
@@ -135,6 +138,7 @@ pub(super) fn spawn_damage_number(
     let start_pos = msg.position + Vec2::new(scatter_x, 22.0 + rng.range(0.0, 8.0));
 
     commands.spawn((
+        SectorScoped,
         FloatingTextVfx {
             start_pos,
             drift_x: rng.range(-8.0, 8.0),
@@ -185,6 +189,7 @@ pub(super) fn spawn_loot_popup(
     let start_pos = player_pos + Vec2::new(rng.range(-10.0, 10.0), 42.0);
 
     commands.spawn((
+        SectorScoped,
         FloatingTextVfx {
             start_pos,
             drift_x: 0.0,

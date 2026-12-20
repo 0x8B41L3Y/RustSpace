@@ -2,6 +2,7 @@
 
 use bevy::prelude::*;
 use domain::settings::LightPoolMode;
+use sim::{SectorScoped, SimPaused};
 
 use crate::settings::AppSettings;
 use crate::visuals::VectorAssets;
@@ -13,6 +14,7 @@ pub(crate) const MAX_ACTIVE_MUZZLE_FLASHES: usize = 48;
 
 /// Transient radial-falloff glow spawned underneath impacts, explosions, and boss transitions.
 #[derive(Component)]
+#[require(SectorScoped)]
 pub struct LightPoolVfx {
     pub max_radius: f32,
     pub elapsed: f32,
@@ -21,6 +23,7 @@ pub struct LightPoolVfx {
 
 /// Crisp brief 4-point vector star spawned at a projectile's origin and heading.
 #[derive(Component)]
+#[require(SectorScoped)]
 pub struct MuzzleFlashVfx {
     pub initial_scale: f32,
     pub elapsed: f32,
@@ -51,6 +54,7 @@ pub(super) fn spawn_impact_light_pool(
     *budget -= 1;
     let start_radius = max_radius * 0.45;
     commands.spawn((
+        SectorScoped,
         LightPoolVfx {
             max_radius,
             elapsed: 0.0,
@@ -127,10 +131,12 @@ pub(super) fn tick_light_pools_and_muzzle_flashes_vfx(
     }
 }
 
-/// Updates persistent [`AmbientLightPool`] visibility and breathing pulse live (even while paused).
+/// Updates persistent [`AmbientLightPool`] visibility live and breathing pulse while unpaused.
 pub(crate) fn sync_ambient_light_pools_system(
     time: Res<Time>,
+    paused: Res<SimPaused>,
     settings: Res<AppSettings>,
+    mut sim_time: Local<f32>,
     mut pools_q: Query<(&AmbientLightPool, &mut Visibility, &mut Transform)>,
 ) {
     let show = settings.graphics.light_pools == LightPoolMode::All;
@@ -139,13 +145,17 @@ pub(crate) fn sync_ambient_light_pools_system(
     } else {
         Visibility::Hidden
     };
-    let t = time.elapsed_secs();
+    let playing = !paused.0;
+    if playing {
+        *sim_time += time.delta_secs();
+    }
+    let t = *sim_time;
 
     for (pool, mut vis, mut tf) in &mut pools_q {
         if *vis != desired_vis {
             *vis = desired_vis;
         }
-        if show {
+        if show && playing {
             let pulse = 1.0 + pool.pulse_amp * (t * pool.pulse_speed).sin();
             tf.scale = Vec3::splat(pool.base_radius * pulse);
         }

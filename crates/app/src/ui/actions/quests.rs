@@ -32,6 +32,7 @@ pub(super) fn handle_quests(
         }
         UiAction::DismissHint => {
             if let Some(id) = res.ui_state.active_hint.take() {
+                res.ui_state.last_seen_suppress = Some(id);
                 msgs.mark_hint_seen.write(MarkHintSeenMessage(id));
             }
             (FLASH_AMBER, Some(UiSoundEvent::Click))

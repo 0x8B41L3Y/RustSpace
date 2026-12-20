@@ -58,7 +58,10 @@ pub(crate) fn compute_visible_aabb_with_margin(
     }
 }
 
-fn compute_visible_aabb(cam_transform: &Transform, projection: &Projection) -> ViewportAabb {
+pub(crate) fn compute_visible_aabb(
+    cam_transform: &Transform,
+    projection: &Projection,
+) -> ViewportAabb {
     compute_visible_aabb_with_margin(cam_transform, projection, CULL_MARGIN_PX)
 }
 

@@ -9,7 +9,7 @@ use domain::boss::{
 use domain::projectile::calculate_spread_angle;
 use sim::{
     Alien, Boss, BossShieldPylon, BossSweepingBeam, Health, JuggernautBarrage, Position2D, Shield,
-    SwarmerLunge,
+    SimPaused, SwarmerLunge,
 };
 
 use crate::gizmos::compute_visible_aabb_with_margin;
@@ -19,6 +19,8 @@ const CULL_MARGIN_PX: f32 = 220.0;
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn draw_boss_and_telegraph_gizmos(
     time: Res<Time>,
+    paused: Res<SimPaused>,
+    mut sim_time: Local<f32>,
     mut gizmos: Gizmos,
     camera_q: Query<(&Transform, &Projection), With<Camera2d>>,
     lunge_q: Query<(&Position2D, &SwarmerLunge), With<Alien>>,
@@ -32,7 +34,10 @@ pub fn draw_boss_and_telegraph_gizmos(
     )>,
     pylon_q: Query<(&BossShieldPylon, &Position2D, &Health, &Shield)>,
 ) {
-    let t = time.elapsed_secs();
+    if !paused.0 {
+        *sim_time += time.delta_secs();
+    }
+    let t = *sim_time;
     let viewport = camera_q
         .single()
         .ok()

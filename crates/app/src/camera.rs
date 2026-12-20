@@ -4,11 +4,11 @@ use bevy::camera::{Hdr, ScalingMode};
 use bevy::input::mouse::{MouseMotion, MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 use domain::config::PLAYER_SPAWN_POSITION;
-use sim::{Player, Position2D, SectorChangedMessage, WorldConfig, to_bevy_vec2};
+use sim::{Player, Position2D, SectorChangedMessage, SimPaused, WorldConfig, to_bevy_vec2};
 
 use crate::input::ControlMode;
 use crate::settings::{AppSettings, CAMERA_VIEWPORT_HEIGHT, bloom_for_preset};
-use crate::ui::{ActiveModal, UiState};
+use crate::ui::{ActiveModal, UiBlockQuery, UiState, ui_blocks_world_input};
 
 pub const PILOT_ZOOM_MIN: f32 = 0.65;
 pub const PILOT_ZOOM_MAX: f32 = 1.60;
@@ -78,6 +78,7 @@ pub fn handle_camera_zoom_and_pan_system(
     mut wheel_msgs: MessageReader<MouseWheel>,
     mut motion_msgs: MessageReader<MouseMotion>,
     ui_state: Res<UiState>,
+    ui_hovered: UiBlockQuery,
     control_mode: Res<ControlMode>,
     config: Res<WorldConfig>,
     mut live_cam: ResMut<LiveCameraState>,
@@ -90,25 +91,29 @@ pub fn handle_camera_zoom_and_pan_system(
         return;
     }
 
-    // 1. Live mouse-wheel zoom (Pilot: 0.65..=1.6, Tactical: 1.2..=3.2)
-    let mut delta_zoom = 0.0_f32;
-    for msg in wheel_msgs.read() {
-        let step = match msg.unit {
-            MouseScrollUnit::Line => -msg.y * 0.08,
-            MouseScrollUnit::Pixel => -msg.y * 0.002,
-        };
-        delta_zoom += step;
-    }
+    // 1. Live mouse-wheel zoom (Pilot: 0.65..=1.6, Tactical: 1.2..=3.2), gated on HUD panels
+    if ui_blocks_world_input(&ui_state, &ui_hovered) {
+        wheel_msgs.clear();
+    } else {
+        let mut delta_zoom = 0.0_f32;
+        for msg in wheel_msgs.read() {
+            let step = match msg.unit {
+                MouseScrollUnit::Line => -msg.y * 0.08,
+                MouseScrollUnit::Pixel => -msg.y * 0.002,
+            };
+            delta_zoom += step;
+        }
 
-    if delta_zoom.abs() > f32::EPSILON {
-        match *control_mode {
-            ControlMode::Pilot => {
-                live_cam.pilot_zoom =
-                    (live_cam.pilot_zoom + delta_zoom).clamp(PILOT_ZOOM_MIN, PILOT_ZOOM_MAX);
-            }
-            ControlMode::TacticalCommand => {
-                live_cam.tactical_zoom = (live_cam.tactical_zoom + delta_zoom * 1.4)
-                    .clamp(TACTICAL_ZOOM_MIN, TACTICAL_ZOOM_MAX);
+        if delta_zoom.abs() > f32::EPSILON {
+            match *control_mode {
+                ControlMode::Pilot => {
+                    live_cam.pilot_zoom =
+                        (live_cam.pilot_zoom + delta_zoom).clamp(PILOT_ZOOM_MIN, PILOT_ZOOM_MAX);
+                }
+                ControlMode::TacticalCommand => {
+                    live_cam.tactical_zoom = (live_cam.tactical_zoom + delta_zoom * 1.4)
+                        .clamp(TACTICAL_ZOOM_MIN, TACTICAL_ZOOM_MAX);
+                }
             }
         }
     }
@@ -170,10 +175,12 @@ pub fn handle_camera_zoom_and_pan_system(
 #[allow(clippy::too_many_arguments)]
 pub fn update_camera_transform_system(
     time: Res<Time>,
+    paused: Res<SimPaused>,
     settings: Res<AppSettings>,
     control_mode: Res<ControlMode>,
     mut live_cam: ResMut<LiveCameraState>,
     mut shake: ResMut<CameraShake>,
+    mut shake_time: Local<f32>,
     mut sector_msgs: MessageReader<SectorChangedMessage>,
     player_q: Query<&Position2D, With<Player>>,
     mut camera_q: Query<(&mut Transform, &mut Projection), With<Camera2d>>,
@@ -210,8 +217,9 @@ pub fn update_camera_transform_system(
 
     if !settings.screen_shake {
         shake.intensity = 0.0;
-    } else if shake.intensity > 0.05 {
-        let phase = time.elapsed_secs() * 55.0;
+    } else if !paused.0 && shake.intensity > 0.05 {
+        *shake_time += dt;
+        let phase = *shake_time * 55.0;
         let damp = if *control_mode == ControlMode::TacticalCommand {
             0.35
         } else {

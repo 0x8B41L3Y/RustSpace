@@ -1,11 +1,14 @@
 //! Articulated vector details: target-tracking recoil turrets, counter-spinning rings,
 //! pseudo-3D turn banking squash, and velocity-scaled flickering plasma engine flame cones.
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use domain::fleet::FleetUnitKind;
 use domain::math::shortest_angle_diff;
 use domain::models::AlienType;
-use sim::{Alien, Boss, DashState, FireCooldown, FleetUnit, Player, Position2D, SimPaused};
+use sim::{
+    Alien, Boss, DashState, FireCooldown, FleetUnit, Player, Position2D, SimPaused, SpatialIndex,
+};
 
 use crate::settings::AppSettings;
 
@@ -179,16 +182,7 @@ type TurretParentQuery<'w, 's> = Query<
     Without<ArticulatedTurret>,
 >;
 
-type HostileTargetQuery<'w, 's> = Query<
-    'w,
-    's,
-    (
-        &'static Position2D,
-        Option<&'static Alien>,
-        Option<&'static Boss>,
-    ),
-    Or<(With<Alien>, With<Boss>)>,
->;
+type HostileTargetQuery<'w, 's> = Query<'w, 's, &'static Position2D, Or<(With<Alien>, With<Boss>)>>;
 
 type FriendlyTargetQuery<'w, 's> = Query<
     'w,
@@ -201,13 +195,20 @@ type FriendlyTargetQuery<'w, 's> = Query<
     ),
 >;
 
+#[derive(SystemParam)]
+pub struct TurretTargetLookup<'w, 's> {
+    spatial_index: Res<'w, SpatialIndex>,
+    hostile_q: HostileTargetQuery<'w, 's>,
+    friendly_q: FriendlyTargetQuery<'w, 's>,
+    nearby_scratch: Local<'s, Vec<Entity>>,
+}
+
 pub fn update_articulated_turrets_system(
     time: Res<Time>,
     paused: Res<SimPaused>,
     settings: Res<AppSettings>,
     parent_q: TurretParentQuery<'_, '_>,
-    hostile_q: HostileTargetQuery<'_, '_>,
-    friendly_q: FriendlyTargetQuery<'_, '_>,
+    mut targets: TurretTargetLookup<'_, '_>,
     mut turrets_q: Query<(&ChildOf, &mut ArticulatedTurret, &mut Transform)>,
 ) {
     let enabled = settings.graphics.articulated_parts;
@@ -256,18 +257,29 @@ pub fn update_articulated_turrets_system(
         let max_range_sq = turret.max_range * turret.max_range;
         let mut best_target: Option<(f32, Vec2)> = None;
 
+        targets.nearby_scratch.clear();
+        targets.spatial_index.query_radius(
+            world_turret_pos,
+            turret.max_range,
+            &mut targets.nearby_scratch,
+        );
+
         if turret.track_faction_is_player {
-            for (tpos, _, _) in &hostile_q {
-                let d2 = world_turret_pos.distance_squared(tpos.0);
-                if d2 <= max_range_sq && best_target.is_none_or(|(best, _)| d2 < best) {
-                    best_target = Some((d2, tpos.0));
+            for &cand in targets.nearby_scratch.iter() {
+                if let Ok(tpos) = targets.hostile_q.get(cand) {
+                    let d2 = world_turret_pos.distance_squared(tpos.0);
+                    if d2 <= max_range_sq && best_target.is_none_or(|(best, _)| d2 < best) {
+                        best_target = Some((d2, tpos.0));
+                    }
                 }
             }
         } else {
-            for tpos in &friendly_q {
-                let d2 = world_turret_pos.distance_squared(tpos.0);
-                if d2 <= max_range_sq && best_target.is_none_or(|(best, _)| d2 < best) {
-                    best_target = Some((d2, tpos.0));
+            for &cand in targets.nearby_scratch.iter() {
+                if let Ok(tpos) = targets.friendly_q.get(cand) {
+                    let d2 = world_turret_pos.distance_squared(tpos.0);
+                    if d2 <= max_range_sq && best_target.is_none_or(|(best, _)| d2 < best) {
+                        best_target = Some((d2, tpos.0));
+                    }
                 }
             }
         }

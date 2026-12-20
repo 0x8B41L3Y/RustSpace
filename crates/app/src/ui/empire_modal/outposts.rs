@@ -1,5 +1,6 @@
 //! `OUTPOSTS & GARRISONS` tab for the Empire Command Dashboard.
 
+use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use domain::economy::format_credits_short;
 use domain::empire::DefenseRating;
@@ -12,7 +13,7 @@ use super::super::theme::{
 use super::super::widgets::{
     spawn_label, spawn_small_button, spawn_styled_button_with, spawn_tab_pill,
 };
-use super::super::{UiAction, UiState};
+use super::super::{UiAction, UiScrollable, UiState};
 
 pub(super) fn spawn_outposts_tab(
     parent: &mut ChildSpawnerCommands,
@@ -21,14 +22,18 @@ pub(super) fn spawn_outposts_tab(
     transit: &FleetTransitRegistry,
 ) {
     parent
-        .spawn(Node {
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(8.0),
-            max_height: Val::Px(460.0),
-            overflow: Overflow::scroll_y(),
-            padding: UiRect::right(Val::Px(4.0)),
-            ..default()
-        })
+        .spawn((
+            UiScrollable,
+            Hovered::default(),
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(8.0),
+                max_height: Val::Px(460.0),
+                overflow: Overflow::scroll_y(),
+                padding: UiRect::right(Val::Px(4.0)),
+                ..default()
+            },
+        ))
         .with_children(|list| {
             if cache.outposts.is_empty() {
                 list.spawn((

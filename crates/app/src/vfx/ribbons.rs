@@ -359,12 +359,11 @@ pub(super) fn update_and_build_ribbon_mesh_system(
     let mut events_mutated = false;
     if sector_warped || player_died || new_hull.is_some() {
         for (_, mut trail, _, _, _, is_player) in &mut trails_q {
-            if sector_warped {
-                if trail.len > 0 {
-                    trail.clear();
-                    events_mutated = true;
-                }
-            } else if is_player {
+            if sector_warped && trail.len > 0 {
+                trail.clear();
+                events_mutated = true;
+            }
+            if is_player {
                 if let Some(hull) = new_hull {
                     trail.rear_offset = player_hull_rear_offset(hull);
                     trail.clear();
@@ -636,5 +635,71 @@ mod tests {
         assert_eq!(player_hull_rear_offset(ShipHullId::Valkyrie), 18.0);
         assert_eq!(player_hull_rear_offset(ShipHullId::Bastion), 24.0);
         assert_eq!(player_hull_rear_offset(ShipHullId::AegisTitan), 32.0);
+    }
+
+    #[test]
+    fn simultaneous_sector_warp_and_hull_change_updates_player_rear_offset() {
+        let mut app = App::new();
+        let mut meshes = Assets::<Mesh>::default();
+        let mesh_handle = meshes.add(build_empty_ribbon_mesh());
+        let settings = domain::settings::DisplaySettings::default();
+        app.insert_resource(Time::<()>::default())
+            .insert_resource(SimPaused(false))
+            .insert_resource(AppSettings(settings))
+            .insert_resource(meshes)
+            .insert_resource(RibbonBatchState {
+                mesh_handle,
+                positions: Vec::new(),
+                colors: Vec::new(),
+                indices: Vec::new(),
+                candidates: Vec::new(),
+                last_quality: settings.graphics.engine_ribbons,
+                mesh_has_geometry: false,
+            })
+            .add_message::<SectorChangedMessage>()
+            .add_message::<PlayerDestroyedMessage>()
+            .add_message::<ShipHullChangedMessage>()
+            .add_systems(Update, update_and_build_ribbon_mesh_system);
+
+        let mut initial_trail = RibbonTrail::new(
+            [0.45, 2.5, 3.4],
+            5.5,
+            player_hull_rear_offset(ShipHullId::DartMk1),
+            2,
+        );
+        initial_trail.push_point(Vec2::new(10.0, 0.0), MAX_RIBBON_POINTS);
+        initial_trail.push_point(Vec2::new(20.0, 0.0), MAX_RIBBON_POINTS);
+
+        let player_entity = app
+            .world_mut()
+            .spawn((
+                Player,
+                initial_trail,
+                Position2D(Vec2::ZERO),
+                Transform::IDENTITY,
+            ))
+            .id();
+
+        app.world_mut().write_message(SectorChangedMessage {
+            from: domain::sector::SectorId::AmberBelt,
+            to: domain::sector::SectorId::FrontierBay,
+            arrival_pos: Vec2::ZERO,
+        });
+        app.world_mut().write_message(ShipHullChangedMessage {
+            hull: ShipHullId::AegisTitan,
+        });
+
+        app.update();
+
+        let trail = app
+            .world()
+            .get::<RibbonTrail>(player_entity)
+            .expect("player ribbon trail exists");
+        assert_eq!(
+            trail.rear_offset,
+            player_hull_rear_offset(ShipHullId::AegisTitan),
+            "hull swap on the same frame as sector warp must still update rear_offset"
+        );
+        assert_eq!(trail.len, 0, "sector warp must clear stale trail points");
     }
 }

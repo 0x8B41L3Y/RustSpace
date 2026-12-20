@@ -19,7 +19,7 @@ use domain::settings::DisplaySettings;
 use super::super::theme::{EMERALD_BORDER, PANEL_BG, UiButtonStyle, panel_shadow};
 use super::super::tooltips::UiTooltip;
 use super::super::widgets::{spawn_label, spawn_styled_button_with};
-use super::super::{BlocksWorldInput, UiAction};
+use super::super::{BlocksWorldInput, UiAction, UiScrollable};
 use super::*;
 
 pub(super) fn spawn_build_bars(commands: &mut Commands) {
@@ -224,6 +224,7 @@ pub(super) fn spawn_hub_inspector_card(commands: &mut Commands, settings: &Displ
         .spawn((
             HubInspectorCard,
             BlocksWorldInput,
+            UiScrollable,
             Hovered::default(),
             Node {
                 position_type: PositionType::Absolute,
@@ -400,6 +401,7 @@ pub(super) fn spawn_factory_inspector_card(commands: &mut Commands, settings: &D
         .spawn((
             FactoryInspectorCard,
             BlocksWorldInput,
+            UiScrollable,
             Hovered::default(),
             Node {
                 position_type: PositionType::Absolute,

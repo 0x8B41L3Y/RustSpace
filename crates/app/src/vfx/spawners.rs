@@ -15,7 +15,7 @@ use sim::{
     LootCollectedMessage, MineDetonatedMessage, MortarExplodedMessage,
     OutpostStructurePlacedMessage, Player, PlayerDashMessage, PlayerDestroyedMessage,
     PlayerHitMessage, PlayerLoadout, Position2D, RailgunFiredMessage, RocketExplodedMessage,
-    SectorChangedMessage, ShieldDrainMessage, ThornsArcMessage,
+    SectorChangedMessage, SectorScoped, ShieldDrainMessage, ThornsArcMessage,
 };
 
 use crate::camera::CameraShake;
@@ -112,17 +112,20 @@ pub(super) fn spawn_combat_vfx_from_messages(
             } else {
                 rng.range(0.0, TAU)
             };
-            commands.spawn(ShieldRippleVfx {
-                target: Some(msg.alien_entity),
-                origin: msg.position,
-                center_angle,
-                arc_angle: 1.55,
-                base_radius: radius,
-                expand_px: 7.0,
-                elapsed: 0.0,
-                duration: 0.16,
-                color: Color::srgb(0.35, 2.3, 3.4),
-            });
+            commands.spawn((
+                SectorScoped,
+                ShieldRippleVfx {
+                    target: Some(msg.alien_entity),
+                    origin: msg.position,
+                    center_angle,
+                    arc_angle: 1.55,
+                    base_radius: radius,
+                    expand_px: 7.0,
+                    elapsed: 0.0,
+                    duration: 0.16,
+                    color: Color::srgb(0.35, 2.3, 3.4),
+                },
+            ));
         }
 
         if settings.show_damage_numbers && msg.damage >= 1.0 && text_budget > 0 {
@@ -140,22 +143,28 @@ pub(super) fn spawn_combat_vfx_from_messages(
         let class_color = alien_class_hdr_color(msg.alien_type);
 
         // Bright core flash ring
-        commands.spawn(ExpandingRingVfx {
-            origin: msg.position,
-            max_radius: if is_heavy { 135.0 } else { 64.0 },
-            elapsed: 0.0,
-            duration: if is_heavy { 0.42 } else { 0.26 },
-            color: class_color,
-        });
+        commands.spawn((
+            SectorScoped,
+            ExpandingRingVfx {
+                origin: msg.position,
+                max_radius: if is_heavy { 135.0 } else { 64.0 },
+                elapsed: 0.0,
+                duration: if is_heavy { 0.42 } else { 0.26 },
+                color: class_color,
+            },
+        ));
 
         if is_heavy {
-            commands.spawn(ExpandingRingVfx {
-                origin: msg.position,
-                max_radius: 92.0,
-                elapsed: 0.0,
-                duration: 0.30,
-                color: Color::srgb(3.4, 2.6, 1.4),
-            });
+            commands.spawn((
+                SectorScoped,
+                ExpandingRingVfx {
+                    origin: msg.position,
+                    max_radius: 92.0,
+                    elapsed: 0.0,
+                    duration: 0.30,
+                    color: Color::srgb(3.4, 2.6, 1.4),
+                },
+            ));
             if settings.screen_shake {
                 shake.intensity = shake.intensity.max(10.5);
             }
@@ -207,13 +216,16 @@ pub(super) fn spawn_combat_vfx_from_messages(
 
     // --- 2b. Fleet Unit Destroyed: Cyan Hull-Shatter Debris Burst + Shockwave Ring ---
     for msg in msgs.fleet_destroyed.read() {
-        commands.spawn(ExpandingRingVfx {
-            origin: msg.position,
-            max_radius: 60.0,
-            elapsed: 0.0,
-            duration: 0.26,
-            color: Color::srgb(0.35, 2.5, 3.2),
-        });
+        commands.spawn((
+            SectorScoped,
+            ExpandingRingVfx {
+                origin: msg.position,
+                max_radius: 60.0,
+                elapsed: 0.0,
+                duration: 0.26,
+                color: Color::srgb(0.35, 2.5, 3.2),
+            },
+        ));
         let shard_count = ((14.0_f32) * vfx_density.scale()).round().max(3.0) as usize;
         let spawn_count = shard_count.min(debris_budget);
         if spawn_count > 0 {
@@ -237,34 +249,43 @@ pub(super) fn spawn_combat_vfx_from_messages(
         } else {
             Color::srgb(0.25, 2.8, 1.45)
         };
-        commands.spawn(ExpandingRingVfx {
-            origin: msg.target_pos,
-            max_radius: 42.0,
-            elapsed: 0.0,
-            duration: 0.32,
-            color,
-        });
+        commands.spawn((
+            SectorScoped,
+            ExpandingRingVfx {
+                origin: msg.target_pos,
+                max_radius: 42.0,
+                elapsed: 0.0,
+                duration: 0.32,
+                color,
+            },
+        ));
     }
 
     // --- 2d. Explicit Structure/Turret Placement & Wave Cleared Bloom Rings ---
     for msg in msgs.structure_placed.read() {
-        commands.spawn(ExpandingRingVfx {
-            origin: msg.position,
-            max_radius: 68.0,
-            elapsed: 0.0,
-            duration: 0.34,
-            color: Color::srgb(0.35, 2.9, 2.2),
-        });
+        commands.spawn((
+            SectorScoped,
+            ExpandingRingVfx {
+                origin: msg.position,
+                max_radius: 68.0,
+                elapsed: 0.0,
+                duration: 0.34,
+                color: Color::srgb(0.35, 2.9, 2.2),
+            },
+        ));
     }
     for _ in msgs.wave_cleared.read() {
         if let Some((_, p_pos)) = player_info {
-            commands.spawn(ExpandingRingVfx {
-                origin: p_pos,
-                max_radius: 160.0,
-                elapsed: 0.0,
-                duration: 0.55,
-                color: Color::srgb(3.2, 2.4, 0.45),
-            });
+            commands.spawn((
+                SectorScoped,
+                ExpandingRingVfx {
+                    origin: p_pos,
+                    max_radius: 160.0,
+                    elapsed: 0.0,
+                    duration: 0.55,
+                    color: Color::srgb(3.2, 2.4, 0.45),
+                },
+            ));
         }
     }
 
@@ -276,27 +297,33 @@ pub(super) fn spawn_combat_vfx_from_messages(
 
         if msg.shield_damage > 0.0 {
             let angle = rng.range(0.0, TAU);
-            commands.spawn(ShieldRippleVfx {
-                target: target_entity,
-                origin,
-                center_angle: angle,
-                arc_angle: 1.85,
-                base_radius: hull_radius + 10.0,
-                expand_px: 10.0,
-                elapsed: 0.0,
-                duration: 0.20,
-                color: Color::srgb(0.35, 2.8, 3.8),
-            });
+            commands.spawn((
+                SectorScoped,
+                ShieldRippleVfx {
+                    target: target_entity,
+                    origin,
+                    center_angle: angle,
+                    arc_angle: 1.85,
+                    base_radius: hull_radius + 10.0,
+                    expand_px: 10.0,
+                    elapsed: 0.0,
+                    duration: 0.20,
+                    color: Color::srgb(0.35, 2.8, 3.8),
+                },
+            ));
         }
 
         if msg.hp_damage > 0.0 {
-            commands.spawn(ExpandingRingVfx {
-                origin,
-                max_radius: hull_radius + 28.0,
-                elapsed: 0.0,
-                duration: 0.22,
-                color: Color::srgb(3.4, 0.28, 0.32),
-            });
+            commands.spawn((
+                SectorScoped,
+                ExpandingRingVfx {
+                    origin,
+                    max_radius: hull_radius + 28.0,
+                    elapsed: 0.0,
+                    duration: 0.22,
+                    color: Color::srgb(3.4, 0.28, 0.32),
+                },
+            ));
             if settings.screen_shake {
                 shake.intensity = shake.intensity.max(4.5);
             }
@@ -306,20 +333,26 @@ pub(super) fn spawn_combat_vfx_from_messages(
     // --- 4. Player Destroyed: Heavy Debris Burst + Double Shockwave + Shake ---
     for msg in msgs.player_destroyed.read() {
         let hull_color = Color::srgb(0.45, 2.4, 3.2);
-        commands.spawn(ExpandingRingVfx {
-            origin: msg.position,
-            max_radius: 150.0,
-            elapsed: 0.0,
-            duration: 0.48,
-            color: hull_color,
-        });
-        commands.spawn(ExpandingRingVfx {
-            origin: msg.position,
-            max_radius: 96.0,
-            elapsed: 0.0,
-            duration: 0.34,
-            color: Color::srgb(3.6, 1.2, 0.35),
-        });
+        commands.spawn((
+            SectorScoped,
+            ExpandingRingVfx {
+                origin: msg.position,
+                max_radius: 150.0,
+                elapsed: 0.0,
+                duration: 0.48,
+                color: hull_color,
+            },
+        ));
+        commands.spawn((
+            SectorScoped,
+            ExpandingRingVfx {
+                origin: msg.position,
+                max_radius: 96.0,
+                elapsed: 0.0,
+                duration: 0.34,
+                color: Color::srgb(3.6, 1.2, 0.35),
+            },
+        ));
         let shard_count = ((22.0_f32) * vfx_density.scale()).round().max(3.0) as usize;
         let spawn_count = shard_count.min(debris_budget);
         if spawn_count > 0 {
@@ -367,6 +400,7 @@ pub(super) fn spawn_combat_vfx_from_messages(
             let t = i as f32 / 4.0;
             let p = msg.start.lerp(msg.end, t);
             commands.spawn((
+                SectorScoped,
                 Sprite::from_color(Color::srgba(0.3, 2.4, 3.2, 0.75), Vec2::splat(12.0)),
                 Transform::from_xyz(p.x, p.y, 6.0),
                 ParticleVfx {
@@ -381,13 +415,16 @@ pub(super) fn spawn_combat_vfx_from_messages(
     }
 
     for msg in msgs.rocket.read() {
-        commands.spawn(ExpandingRingVfx {
-            origin: msg.pos,
-            max_radius: 55.0,
-            elapsed: 0.0,
-            duration: 0.28,
-            color: Color::srgb(3.2, 1.3, 0.2),
-        });
+        commands.spawn((
+            SectorScoped,
+            ExpandingRingVfx {
+                origin: msg.pos,
+                max_radius: 55.0,
+                elapsed: 0.0,
+                duration: 0.28,
+                color: Color::srgb(3.2, 1.3, 0.2),
+            },
+        ));
         spawn_impact_light_pool(
             &mut commands,
             &vector_assets,
@@ -400,13 +437,16 @@ pub(super) fn spawn_combat_vfx_from_messages(
     }
 
     for msg in msgs.emp.read() {
-        commands.spawn(ExpandingRingVfx {
-            origin: msg.pos,
-            max_radius: msg.radius,
-            elapsed: 0.0,
-            duration: 0.45,
-            color: Color::srgb(0.3, 2.6, 3.4),
-        });
+        commands.spawn((
+            SectorScoped,
+            ExpandingRingVfx {
+                origin: msg.pos,
+                max_radius: msg.radius,
+                elapsed: 0.0,
+                duration: 0.45,
+                color: Color::srgb(0.3, 2.6, 3.4),
+            },
+        ));
         spawn_impact_light_pool(
             &mut commands,
             &vector_assets,
@@ -419,27 +459,33 @@ pub(super) fn spawn_combat_vfx_from_messages(
     }
 
     for msg in msgs.railgun.read() {
-        commands.spawn(BeamVfx {
-            start: msg.start,
-            end: msg.end,
-            elapsed: 0.0,
-            duration: 0.22,
-            color: Color::srgb(1.4, 3.0, 3.6),
-            jagged: false,
-        });
+        commands.spawn((
+            SectorScoped,
+            BeamVfx {
+                start: msg.start,
+                end: msg.end,
+                elapsed: 0.0,
+                duration: 0.22,
+                color: Color::srgb(1.4, 3.0, 3.6),
+                jagged: false,
+            },
+        ));
         if settings.screen_shake {
             shake.intensity = shake.intensity.max(7.0);
         }
     }
 
     for msg in msgs.mortar.read() {
-        commands.spawn(ExpandingRingVfx {
-            origin: msg.pos,
-            max_radius: msg.radius,
-            elapsed: 0.0,
-            duration: 0.35,
-            color: Color::srgb(3.2, 1.1, 0.2),
-        });
+        commands.spawn((
+            SectorScoped,
+            ExpandingRingVfx {
+                origin: msg.pos,
+                max_radius: msg.radius,
+                elapsed: 0.0,
+                duration: 0.35,
+                color: Color::srgb(3.2, 1.1, 0.2),
+            },
+        ));
         spawn_impact_light_pool(
             &mut commands,
             &vector_assets,
@@ -452,63 +498,81 @@ pub(super) fn spawn_combat_vfx_from_messages(
     }
 
     for msg in msgs.chain.read() {
-        commands.spawn(BeamVfx {
-            start: msg.from,
-            end: msg.to,
-            elapsed: 0.0,
-            duration: 0.2,
-            color: Color::srgb(3.2, 2.6, 0.4),
-            jagged: true,
-        });
+        commands.spawn((
+            SectorScoped,
+            BeamVfx {
+                start: msg.from,
+                end: msg.to,
+                elapsed: 0.0,
+                duration: 0.2,
+                color: Color::srgb(3.2, 2.6, 0.4),
+                jagged: true,
+            },
+        ));
     }
 
     for msg in msgs.drain.read() {
-        commands.spawn(BeamVfx {
-            start: msg.from,
-            end: msg.to,
-            elapsed: 0.0,
-            duration: 0.22,
-            color: Color::srgb(2.2, 0.4, 3.2),
-            jagged: false,
-        });
+        commands.spawn((
+            SectorScoped,
+            BeamVfx {
+                start: msg.from,
+                end: msg.to,
+                elapsed: 0.0,
+                duration: 0.22,
+                color: Color::srgb(2.2, 0.4, 3.2),
+                jagged: false,
+            },
+        ));
     }
 
     for msg in msgs.thorns.read() {
-        commands.spawn(BeamVfx {
-            start: msg.from,
-            end: msg.to,
-            elapsed: 0.0,
-            duration: 0.22,
-            color: Color::srgb(0.3, 2.8, 3.4),
-            jagged: true,
-        });
+        commands.spawn((
+            SectorScoped,
+            BeamVfx {
+                start: msg.from,
+                end: msg.to,
+                elapsed: 0.0,
+                duration: 0.22,
+                color: Color::srgb(0.3, 2.8, 3.4),
+                jagged: true,
+            },
+        ));
     }
 
     for msg in msgs.sector.read() {
-        commands.spawn(ExpandingRingVfx {
-            origin: msg.arrival_pos,
-            max_radius: 280.0,
-            elapsed: 0.0,
-            duration: 0.55,
-            color: Color::srgb(0.45, 2.8, 3.6),
-        });
-        commands.spawn(ExpandingRingVfx {
-            origin: msg.arrival_pos,
-            max_radius: 190.0,
-            elapsed: 0.0,
-            duration: 0.42,
-            color: Color::srgb(2.2, 0.5, 3.4),
-        });
+        commands.spawn((
+            SectorScoped,
+            ExpandingRingVfx {
+                origin: msg.arrival_pos,
+                max_radius: 280.0,
+                elapsed: 0.0,
+                duration: 0.55,
+                color: Color::srgb(0.45, 2.8, 3.6),
+            },
+        ));
+        commands.spawn((
+            SectorScoped,
+            ExpandingRingVfx {
+                origin: msg.arrival_pos,
+                max_radius: 190.0,
+                elapsed: 0.0,
+                duration: 0.42,
+                color: Color::srgb(2.2, 0.5, 3.4),
+            },
+        ));
     }
 
     for msg in msgs.mine.read() {
-        commands.spawn(ExpandingRingVfx {
-            origin: msg.pos,
-            max_radius: msg.radius,
-            elapsed: 0.0,
-            duration: 0.38,
-            color: Color::srgb(3.4, 0.25, 0.30),
-        });
+        commands.spawn((
+            SectorScoped,
+            ExpandingRingVfx {
+                origin: msg.pos,
+                max_radius: msg.radius,
+                elapsed: 0.0,
+                duration: 0.38,
+                color: Color::srgb(3.4, 0.25, 0.30),
+            },
+        ));
         spawn_impact_light_pool(
             &mut commands,
             &vector_assets,
@@ -547,6 +611,7 @@ pub(super) fn spawn_debris_burst(
         };
 
         commands.spawn((
+            SectorScoped,
             DebrisShardVfx {
                 velocity: vel,
                 spin_speed,

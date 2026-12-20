@@ -94,6 +94,7 @@ impl Plugin for DisplaySettingsPlugin {
                     update_fps_overlay_system,
                 )
                     .chain()
+                    .after(crate::ui::modals::rebuild_modal_if_dirty)
                     .in_set(AppSet::Ui),
             )
             .add_systems(Last, frame_pacer_system);
@@ -140,9 +141,16 @@ fn spawn_fps_overlay_pill(mut commands: Commands, settings: Res<AppSettings>) {
 fn sync_camera_zoom_from_settings_system(
     settings: Res<AppSettings>,
     mut live_cam: ResMut<LiveCameraState>,
+    mut last_setting_zoom: Local<f32>,
 ) {
-    if settings.is_changed() {
-        live_cam.pilot_zoom = settings.0.sanitized().camera_zoom;
+    let clean_zoom = settings.0.sanitized().camera_zoom;
+    if *last_setting_zoom == 0.0 {
+        *last_setting_zoom = clean_zoom;
+        return;
+    }
+    if settings.is_changed() && (clean_zoom - *last_setting_zoom).abs() > 1e-4 {
+        *last_setting_zoom = clean_zoom;
+        live_cam.pilot_zoom = clean_zoom;
     }
 }
 
@@ -287,5 +295,38 @@ mod tests {
         settings.apply_graphics_preset(GraphicsPreset::Performance);
         assert_eq!(settings.bloom_preset, BloomPreset::Off);
         assert!(bloom_for_preset(settings.bloom_preset).is_none());
+    }
+
+    #[test]
+    fn sync_camera_zoom_preserves_live_zoom_on_unrelated_setting_edits() {
+        let mut app = App::new();
+        let initial = DisplaySettings::default();
+        app.insert_resource(AppSettings(initial))
+            .insert_resource(LiveCameraState::from_pilot_zoom(initial.camera_zoom))
+            .add_systems(Update, sync_camera_zoom_from_settings_system);
+
+        // First run initializes last_setting_zoom without clobbering live zoom.
+        app.update();
+        app.world_mut().resource_mut::<LiveCameraState>().pilot_zoom = 1.42;
+
+        // Unrelated setting changes (tooltips, minimap size) must preserve live zoom.
+        {
+            let mut settings = app.world_mut().resource_mut::<AppSettings>();
+            settings.show_tooltips = !settings.show_tooltips;
+            settings.hud.minimap_size = domain::settings::MinimapSize::Large;
+        }
+        app.update();
+        assert!(
+            (app.world().resource::<LiveCameraState>().pilot_zoom - 1.42).abs() < 1e-4,
+            "unrelated AppSettings edit must not reset live mouse-wheel zoom"
+        );
+
+        // Explicitly changing camera_zoom in settings must update live_cam.pilot_zoom.
+        app.world_mut().resource_mut::<AppSettings>().camera_zoom = 1.25;
+        app.update();
+        assert!(
+            (app.world().resource::<LiveCameraState>().pilot_zoom - 1.25).abs() < 1e-4,
+            "explicit camera_zoom setting change must propagate to live camera"
+        );
     }
 }

@@ -6,8 +6,8 @@ use domain::boss::{BossPhase, boss_profile};
 use domain::settings::LightPoolMode;
 use sim::{
     BossDefeatedMessage, BossLockdownBrokenMessage, BossPhaseChangedMessage,
-    BossPylonDestroyedMessage, StrongholdBarrierBrokenMessage, StrongholdCoreDestroyedMessage,
-    StrongholdPylonDestroyedMessage,
+    BossPylonDestroyedMessage, SectorScoped, StrongholdBarrierBrokenMessage,
+    StrongholdCoreDestroyedMessage, StrongholdPylonDestroyedMessage,
 };
 
 use crate::camera::CameraShake;
@@ -65,13 +65,16 @@ pub(super) fn spawn_boss_vfx_system(
             BossPhase::Phase2ShieldLockdown => vector_assets.light_pool_cyan_mat.clone(),
             BossPhase::Phase3Overdrive => vector_assets.light_pool_crimson_mat.clone(),
         };
-        commands.spawn(ExpandingRingVfx {
-            origin: msg.pos,
-            max_radius: 220.0,
-            elapsed: 0.0,
-            duration: 0.55,
-            color,
-        });
+        commands.spawn((
+            SectorScoped,
+            ExpandingRingVfx {
+                origin: msg.pos,
+                max_radius: 220.0,
+                elapsed: 0.0,
+                duration: 0.55,
+                color,
+            },
+        ));
         spawn_impact_light_pool(
             &mut commands,
             &vector_assets,
@@ -89,6 +92,7 @@ pub(super) fn spawn_boss_vfx_system(
         let start_pos = msg.pos + Vec2::new(0.0, 74.0);
         let text_color = Color::srgb(1.0, 0.86, 0.38);
         commands.spawn((
+            SectorScoped,
             FloatingTextVfx {
                 start_pos,
                 drift_x: 0.0,
@@ -108,13 +112,16 @@ pub(super) fn spawn_boss_vfx_system(
     }
 
     for msg in msgs.pylon.read() {
-        commands.spawn(ExpandingRingVfx {
-            origin: msg.pos,
-            max_radius: 95.0,
-            elapsed: 0.0,
-            duration: 0.34,
-            color: Color::srgb(0.45, 2.9, 3.6),
-        });
+        commands.spawn((
+            SectorScoped,
+            ExpandingRingVfx {
+                origin: msg.pos,
+                max_radius: 95.0,
+                elapsed: 0.0,
+                duration: 0.34,
+                color: Color::srgb(0.45, 2.9, 3.6),
+            },
+        ));
         let shard_count = ((14.0_f32) * vfx_density.scale()).round().max(3.0) as usize;
         let spawn_count = shard_count.min(debris_budget);
         if spawn_count > 0 {
@@ -132,19 +139,23 @@ pub(super) fn spawn_boss_vfx_system(
     }
 
     for msg in msgs.lockdown.read() {
-        commands.spawn(ExpandingRingVfx {
-            origin: msg.pos,
-            max_radius: 260.0,
-            elapsed: 0.0,
-            duration: 0.58,
-            color: Color::srgb(3.4, 2.5, 0.55),
-        });
+        commands.spawn((
+            SectorScoped,
+            ExpandingRingVfx {
+                origin: msg.pos,
+                max_radius: 260.0,
+                elapsed: 0.0,
+                duration: 0.58,
+                color: Color::srgb(3.4, 2.5, 0.55),
+            },
+        ));
         if settings.screen_shake {
             shake.intensity = shake.intensity.max(9.0);
         }
         let start_pos = msg.pos + Vec2::new(0.0, 82.0);
         let text_color = Color::srgb(0.45, 0.96, 1.0);
         commands.spawn((
+            SectorScoped,
             FloatingTextVfx {
                 start_pos,
                 drift_x: 0.0,
@@ -175,13 +186,16 @@ pub(super) fn spawn_boss_vfx_system(
             (190.0, 0.50, Color::srgb(3.6, 2.4, 0.65)),
             (120.0, 0.36, Color::srgb(3.8, 3.6, 3.2)),
         ] {
-            commands.spawn(ExpandingRingVfx {
-                origin: msg.pos,
-                max_radius: radius,
-                elapsed: 0.0,
-                duration: dur,
-                color,
-            });
+            commands.spawn((
+                SectorScoped,
+                ExpandingRingVfx {
+                    origin: msg.pos,
+                    max_radius: radius,
+                    elapsed: 0.0,
+                    duration: dur,
+                    color,
+                },
+            ));
         }
         let shard_count = ((34.0_f32) * vfx_density.scale()).round().max(4.0) as usize;
         let spawn_count = shard_count.min(debris_budget);
@@ -223,13 +237,16 @@ pub(super) fn spawn_boss_vfx_system(
     }
 
     for msg in msgs.sh_pylon.read() {
-        commands.spawn(ExpandingRingVfx {
-            origin: msg.pos,
-            max_radius: 105.0,
-            elapsed: 0.0,
-            duration: 0.36,
-            color: Color::srgb(0.45, 2.9, 3.6),
-        });
+        commands.spawn((
+            SectorScoped,
+            ExpandingRingVfx {
+                origin: msg.pos,
+                max_radius: 105.0,
+                elapsed: 0.0,
+                duration: 0.36,
+                color: Color::srgb(0.45, 2.9, 3.6),
+            },
+        ));
         let shard_count = ((14.0_f32) * vfx_density.scale()).round().max(3.0) as usize;
         let spawn_count = shard_count.min(debris_budget);
         if spawn_count > 0 {
@@ -247,13 +264,16 @@ pub(super) fn spawn_boss_vfx_system(
     }
 
     for msg in msgs.sh_barrier.read() {
-        commands.spawn(ExpandingRingVfx {
-            origin: msg.core_pos,
-            max_radius: 260.0,
-            elapsed: 0.0,
-            duration: 0.56,
-            color: Color::srgb(3.4, 2.5, 0.55),
-        });
+        commands.spawn((
+            SectorScoped,
+            ExpandingRingVfx {
+                origin: msg.core_pos,
+                max_radius: 260.0,
+                elapsed: 0.0,
+                duration: 0.56,
+                color: Color::srgb(3.4, 2.5, 0.55),
+            },
+        ));
         if settings.screen_shake {
             shake.intensity = shake.intensity.max(9.0);
         }
@@ -270,13 +290,16 @@ pub(super) fn spawn_boss_vfx_system(
             (310.0, 0.78, primary),
             (205.0, 0.52, Color::srgb(3.6, 2.4, 0.65)),
         ] {
-            commands.spawn(ExpandingRingVfx {
-                origin: msg.core_pos,
-                max_radius: radius,
-                elapsed: 0.0,
-                duration: dur,
-                color,
-            });
+            commands.spawn((
+                SectorScoped,
+                ExpandingRingVfx {
+                    origin: msg.core_pos,
+                    max_radius: radius,
+                    elapsed: 0.0,
+                    duration: dur,
+                    color,
+                },
+            ));
         }
         let shard_count = ((30.0_f32) * vfx_density.scale()).round().max(4.0) as usize;
         let spawn_count = shard_count.min(debris_budget);

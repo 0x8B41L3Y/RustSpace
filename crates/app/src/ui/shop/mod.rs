@@ -1,5 +1,6 @@
 //! Station Shop modal UI: equipment catalog, reactor cores, and repeatable ammo packs.
 
+use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use domain::config::{
@@ -27,7 +28,9 @@ use super::tooltips::UiTooltip;
 use super::widgets::{
     ModalShellConfig, spawn_modal_shell, spawn_small_button, spawn_tab_pill_with_tooltip,
 };
-use super::{FleetRosterEntry, ShopTab, UiAction, fleet_roster_used_cmd, format_item_stat_line};
+use super::{
+    FleetRosterEntry, ShopTab, UiAction, UiScrollable, fleet_roster_used_cmd, format_item_stat_line,
+};
 use cards::{ShopCardAction, spawn_section_header, spawn_shop_card, spawn_wide_shop_card};
 
 fn ammo_pack_tooltip(pack: AmmoPack) -> UiTooltip {
@@ -135,14 +138,22 @@ pub(super) fn spawn_shop_modal(
                 }
             });
 
-            // Cards grid
-            root.spawn(Node {
-                flex_wrap: FlexWrap::Wrap,
-                column_gap: Val::Px(8.0),
-                row_gap: Val::Px(8.0),
-                overflow: Overflow::clip(),
-                ..default()
-            })
+            // Cards grid (scrollable for large Fleet rosters and 140-150% UI scale)
+            root.spawn((
+                UiScrollable,
+                Hovered::default(),
+                Node {
+                    flex_grow: 1.0,
+                    min_height: Val::Px(0.0),
+                    flex_wrap: FlexWrap::Wrap,
+                    align_content: AlignContent::FlexStart,
+                    column_gap: Val::Px(8.0),
+                    row_gap: Val::Px(8.0),
+                    overflow: Overflow::scroll_y(),
+                    padding: UiRect::right(Val::Px(4.0)),
+                    ..default()
+                },
+            ))
             .with_children(|grid| match active_tab {
                         ShopTab::Ships => {
                             for hull in ship_hull_catalog() {

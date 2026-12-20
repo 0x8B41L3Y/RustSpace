@@ -13,9 +13,9 @@ use domain::sector::SectorId;
 use sim::{
     ActiveSector, AssignFleetToGarrisonMessage, AssignUnitsToSweepMessage, Combatant,
     DefenseTurret, FleetOrderCommand, FleetStance, FleetUnit, FleetUnitDestroyedMessage, Health,
-    IssueFleetOrderMessage, MiningHub, OutpostFactory, PlaceOutpostStructureMessage,
-    PlaceTurretMessage, PlayerInput, Position2D, SellTurretMessage, SetFleetStanceMessage,
-    from_bevy_vec2,
+    IssueFleetOrderMessage, IssueStanceOrderMessage, MiningHub, OutpostFactory,
+    PlaceOutpostStructureMessage, PlaceTurretMessage, PlayerInput, Position2D, SectorScoped,
+    SellTurretMessage, SetFleetStanceMessage, from_bevy_vec2,
 };
 
 use crate::audio::UiSoundEvent;
@@ -34,6 +34,7 @@ pub struct RtsInputMessages<'w, 's> {
     fleet_destroyed: MessageReader<'w, 's, FleetUnitDestroyedMessage>,
     order_msgs: MessageWriter<'w, IssueFleetOrderMessage>,
     stance_msgs: MessageWriter<'w, SetFleetStanceMessage>,
+    stance_order_msgs: MessageWriter<'w, IssueStanceOrderMessage>,
     assign_garrison_msgs: MessageWriter<'w, AssignFleetToGarrisonMessage>,
     assign_sweep_msgs: MessageWriter<'w, AssignUnitsToSweepMessage>,
     place_turret_msgs: MessageWriter<'w, PlaceTurretMessage>,
@@ -212,24 +213,21 @@ pub fn tactical_rts_input_system(
             msgs.stance_msgs.write(SetFleetStanceMessage {
                 stance: FleetStance::Escort,
             });
-            msgs.order_msgs.write(IssueFleetOrderMessage {
-                unit_ids: Vec::new(),
+            msgs.stance_order_msgs.write(IssueStanceOrderMessage {
                 order_kind: FleetOrderCommand::EscortFlagship,
             });
         } else if keys.just_pressed(KeyCode::KeyX) {
             msgs.stance_msgs.write(SetFleetStanceMessage {
                 stance: FleetStance::Engage,
             });
-            msgs.order_msgs.write(IssueFleetOrderMessage {
-                unit_ids: Vec::new(),
+            msgs.stance_order_msgs.write(IssueStanceOrderMessage {
                 order_kind: FleetOrderCommand::AttackMove(world_pos),
             });
         } else if keys.just_pressed(KeyCode::KeyV) {
             msgs.stance_msgs.write(SetFleetStanceMessage {
                 stance: FleetStance::Hold,
             });
-            msgs.order_msgs.write(IssueFleetOrderMessage {
-                unit_ids: Vec::new(),
+            msgs.stance_order_msgs.write(IssueStanceOrderMessage {
                 order_kind: FleetOrderCommand::HoldPosition,
             });
         }
@@ -370,24 +368,21 @@ pub fn tactical_rts_input_system(
         msgs.stance_msgs.write(SetFleetStanceMessage {
             stance: FleetStance::Escort,
         });
-        msgs.order_msgs.write(IssueFleetOrderMessage {
-            unit_ids: Vec::new(),
+        msgs.stance_order_msgs.write(IssueStanceOrderMessage {
             order_kind: FleetOrderCommand::EscortFlagship,
         });
     } else if keys.just_pressed(KeyCode::KeyX) {
         msgs.stance_msgs.write(SetFleetStanceMessage {
             stance: FleetStance::Engage,
         });
-        msgs.order_msgs.write(IssueFleetOrderMessage {
-            unit_ids: Vec::new(),
+        msgs.stance_order_msgs.write(IssueStanceOrderMessage {
             order_kind: FleetOrderCommand::AttackMove(world_pos),
         });
     } else if keys.just_pressed(KeyCode::KeyV) {
         msgs.stance_msgs.write(SetFleetStanceMessage {
             stance: FleetStance::Hold,
         });
-        msgs.order_msgs.write(IssueFleetOrderMessage {
-            unit_ids: Vec::new(),
+        msgs.stance_order_msgs.write(IssueStanceOrderMessage {
             order_kind: FleetOrderCommand::HoldPosition,
         });
     }
@@ -569,13 +564,16 @@ pub fn tactical_rts_input_system(
                     unit_ids: selection.selected_unit_ids.clone(),
                     hub_id,
                 });
-            commands.spawn(ExpandingRingVfx {
-                origin: hub_pos,
-                max_radius: 120.0,
-                elapsed: 0.0,
-                duration: 0.36,
-                color: Color::srgb(0.35, 2.6, 3.4),
-            });
+            commands.spawn((
+                SectorScoped,
+                ExpandingRingVfx {
+                    origin: hub_pos,
+                    max_radius: 120.0,
+                    elapsed: 0.0,
+                    duration: 0.36,
+                    color: Color::srgb(0.35, 2.6, 3.4),
+                },
+            ));
             let noun = if count == 1 { "ship" } else { "ships" };
             msgs.toasts.write(UiToastMessage {
                 kind: ToastKind::Info,

@@ -1,5 +1,6 @@
 //! `DISPLAY` and `HUD` tab builders for the Settings modal.
 
+use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use domain::settings::{
@@ -7,9 +8,9 @@ use domain::settings::{
     UI_SCALE_STEP,
 };
 
-use super::super::UiAction;
 use super::super::theme::{CYAN_BORDER, UiButtonStyle};
 use super::super::widgets::spawn_styled_button;
+use super::super::{UiAction, UiScrollable};
 use super::{
     spawn_on_off_row, spawn_preset_pill, spawn_setting_row, spawn_settings_footer,
     spawn_stepper_button,
@@ -122,110 +123,124 @@ pub(super) fn spawn_hud_tab(root: &mut ChildSpawnerCommands, settings: &DisplayS
     let hud = &settings.hud;
     let (mw, mh) = hud.minimap_size.dimensions();
 
-    // Row 1: Minimap Size
-    spawn_setting_row(
-        root,
-        &format!("Minimap Size ({mw:.0} × {mh:.0})"),
-        "Resizes the tactical minimap (also adjustable live via - / + in its top corner).",
-        |pills| {
-            for size in ALL_MINIMAP_SIZES {
-                let selected = hud.minimap_size == size;
-                spawn_preset_pill(
-                    pills,
-                    size.label(),
-                    selected,
-                    UiAction::SetMinimapSize(size),
+    root.spawn((
+        UiScrollable,
+        Hovered::default(),
+        Node {
+            width: Val::Percent(100.0),
+            max_height: Val::Px(500.0),
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(8.0),
+            overflow: Overflow::scroll_y(),
+            ..default()
+        },
+    ))
+    .with_children(|list| {
+        // Row 1: Minimap Size
+        spawn_setting_row(
+            list,
+            &format!("Minimap Size ({mw:.0} × {mh:.0})"),
+            "Resizes the tactical minimap (also adjustable live via - / + in its top corner).",
+            |pills| {
+                for size in ALL_MINIMAP_SIZES {
+                    let selected = hud.minimap_size == size;
+                    spawn_preset_pill(
+                        pills,
+                        size.label(),
+                        selected,
+                        UiAction::SetMinimapSize(size),
+                    );
+                }
+            },
+        );
+
+        // Row 2: Ship Hull & Shield Bars
+        spawn_on_off_row(
+            list,
+            "Ship Hull & Shield Bars",
+            "Shows HULL and SHLD bars in the top-left telemetry card (world bars over your ship stay active).",
+            hud.show_ship_bars,
+            UiAction::SetShowShipBars,
+        );
+
+        // Row 3: Fleet Command Strip
+        spawn_on_off_row(
+            list,
+            "Fleet Command Strip",
+            "Shows the bottom-left Fleet Stance & Selected Units panel (Z/X/V, Q, and 1–4 hotkeys still work).",
+            hud.show_fleet_strip,
+            UiAction::SetShowFleetStrip,
+        );
+
+        // Row 4: Mode Pill ([PILOT • TAB])
+        spawn_on_off_row(
+            list,
+            "Mode Pill ([PILOT • TAB])",
+            "Shows the top-center Pilot / Tactical Command mode button (Tab still toggles modes).",
+            hud.show_mode_pill,
+            UiAction::SetShowModePill,
+        );
+
+        // Row 5: Controls Button ([? CONTROLS])
+        spawn_on_off_row(
+            list,
+            "Controls Button ([? CONTROLS])",
+            "Shows the top-left controls reference toggle button.",
+            hud.show_controls_button,
+            UiAction::SetShowControlsButton,
+        );
+
+        // Row 6: FPS Counter (relocated from DISPLAY)
+        spawn_on_off_row(
+            list,
+            "FPS Counter",
+            "Shows a compact live FPS and frame-time telemetry pill on the HUD.",
+            settings.show_fps_overlay,
+            UiAction::SetShowFpsOverlay,
+        );
+
+        // Row 7: Floating Damage Numbers (relocated from DISPLAY)
+        spawn_on_off_row(
+            list,
+            "Floating Damage Numbers",
+            "Displays crisp world-space hit damage and loot pickup pop-ups during combat.",
+            settings.show_damage_numbers,
+            UiAction::SetShowDamageNumbers,
+        );
+
+        // Row 8: Hover Tooltips
+        spawn_on_off_row(
+            list,
+            "Hover Tooltips",
+            "Shows live stat tooltips when hovering Shop, Hangar, and HUD controls.",
+            settings.show_tooltips,
+            UiAction::SetShowTooltips,
+        );
+
+        // Row 9: Contextual Hints
+        spawn_on_off_row(
+            list,
+            "Contextual Hints",
+            "Shows one-shot contextual guidance banners when opening key screens.",
+            settings.show_hints,
+            UiAction::SetShowHints,
+        );
+
+        // Row 10: Reset Seen Hints
+        spawn_setting_row(
+            list,
+            "Reset Contextual Hints",
+            "Clears seen one-shot hints so they replay without resetting quest or save progress.",
+            |btns| {
+                spawn_styled_button(
+                    btns,
+                    "RESET HINTS",
+                    UiButtonStyle::amber(),
+                    UiAction::ResetHints,
                 );
-            }
-        },
-    );
-
-    // Row 2: Ship Hull & Shield Bars
-    spawn_on_off_row(
-        root,
-        "Ship Hull & Shield Bars",
-        "Shows HULL and SHLD bars in the top-left telemetry card (world bars over your ship stay active).",
-        hud.show_ship_bars,
-        UiAction::SetShowShipBars,
-    );
-
-    // Row 3: Fleet Command Strip
-    spawn_on_off_row(
-        root,
-        "Fleet Command Strip",
-        "Shows the bottom-left Fleet Stance & Selected Units panel (Z/X/V, Q, and 1–4 hotkeys still work).",
-        hud.show_fleet_strip,
-        UiAction::SetShowFleetStrip,
-    );
-
-    // Row 4: Mode Pill ([PILOT • TAB])
-    spawn_on_off_row(
-        root,
-        "Mode Pill ([PILOT • TAB])",
-        "Shows the top-center Pilot / Tactical Command mode button (Tab still toggles modes).",
-        hud.show_mode_pill,
-        UiAction::SetShowModePill,
-    );
-
-    // Row 5: Controls Button ([? CONTROLS])
-    spawn_on_off_row(
-        root,
-        "Controls Button ([? CONTROLS])",
-        "Shows the top-left controls reference toggle button.",
-        hud.show_controls_button,
-        UiAction::SetShowControlsButton,
-    );
-
-    // Row 6: FPS Counter (relocated from DISPLAY)
-    spawn_on_off_row(
-        root,
-        "FPS Counter",
-        "Shows a compact live FPS and frame-time telemetry pill on the HUD.",
-        settings.show_fps_overlay,
-        UiAction::SetShowFpsOverlay,
-    );
-
-    // Row 7: Floating Damage Numbers (relocated from DISPLAY)
-    spawn_on_off_row(
-        root,
-        "Floating Damage Numbers",
-        "Displays crisp world-space hit damage and loot pickup pop-ups during combat.",
-        settings.show_damage_numbers,
-        UiAction::SetShowDamageNumbers,
-    );
-
-    // Row 8: Hover Tooltips
-    spawn_on_off_row(
-        root,
-        "Hover Tooltips",
-        "Shows live stat tooltips when hovering Shop, Hangar, and HUD controls.",
-        settings.show_tooltips,
-        UiAction::SetShowTooltips,
-    );
-
-    // Row 9: Contextual Hints
-    spawn_on_off_row(
-        root,
-        "Contextual Hints",
-        "Shows one-shot contextual guidance banners when opening key screens.",
-        settings.show_hints,
-        UiAction::SetShowHints,
-    );
-
-    // Row 10: Reset Seen Hints
-    spawn_setting_row(
-        root,
-        "Reset Contextual Hints",
-        "Clears seen one-shot hints so they replay without resetting quest or save progress.",
-        |btns| {
-            spawn_styled_button(
-                btns,
-                "RESET HINTS",
-                UiButtonStyle::amber(),
-                UiAction::ResetHints,
-            );
-        },
-    );
+            },
+        );
+    });
 
     spawn_settings_footer(root);
 }

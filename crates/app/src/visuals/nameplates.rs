@@ -166,6 +166,22 @@ pub fn spawn_npc_nameplates(
     }
 }
 
+#[inline]
+fn sync_plate_transform(transform: &mut Mut<Transform>, pos: Vec2, y_offset: f32) {
+    let target = Vec2::new(pos.x, pos.y - y_offset);
+    if transform
+        .as_ref()
+        .translation
+        .truncate()
+        .distance_squared(target)
+        > 1e-4
+    {
+        transform.translation.x = target.x;
+        transform.translation.y = target.y;
+        transform.rotation = Quat::IDENTITY;
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_npc_nameplates(
     mut commands: Commands,
@@ -218,9 +234,7 @@ pub fn sync_npc_nameplates(
             if desired_vis == Visibility::Hidden {
                 continue;
             }
-            transform.translation.x = pos.0.x;
-            transform.translation.y = pos.0.y - plate.y_offset;
-            transform.rotation = Quat::IDENTITY;
+            sync_plate_transform(&mut transform, pos.0, plate.y_offset);
 
             let chilled = status
                 .active
@@ -252,9 +266,7 @@ pub fn sync_npc_nameplates(
                 *vis = desired_vis;
             }
             if desired_vis != Visibility::Hidden {
-                transform.translation.x = pos.0.x;
-                transform.translation.y = pos.0.y - plate.y_offset;
-                transform.rotation = Quat::IDENTITY;
+                sync_plate_transform(&mut transform, pos.0, plate.y_offset);
             }
         } else if let Ok((unit, pos)) = fleet_q.get(plate.target) {
             let is_selected = fleet_selection.is_selected(unit.id);
@@ -267,9 +279,7 @@ pub fn sync_npc_nameplates(
                 *vis = desired_vis;
             }
             if desired_vis != Visibility::Hidden {
-                transform.translation.x = pos.0.x;
-                transform.translation.y = pos.0.y - plate.y_offset;
-                transform.rotation = Quat::IDENTITY;
+                sync_plate_transform(&mut transform, pos.0, plate.y_offset);
             }
         } else if let Ok(pos) = hub_q.get(plate.target) {
             let desired_vis = if in_view(pos.0) {
@@ -281,9 +291,7 @@ pub fn sync_npc_nameplates(
                 *vis = desired_vis;
             }
             if desired_vis != Visibility::Hidden {
-                transform.translation.x = pos.0.x;
-                transform.translation.y = pos.0.y - plate.y_offset;
-                transform.rotation = Quat::IDENTITY;
+                sync_plate_transform(&mut transform, pos.0, plate.y_offset);
             }
         } else if let Ok(pos) = factory_q.get(plate.target) {
             let desired_vis = if in_view(pos.0) {
@@ -295,9 +303,7 @@ pub fn sync_npc_nameplates(
                 *vis = desired_vis;
             }
             if desired_vis != Visibility::Hidden {
-                transform.translation.x = pos.0.x;
-                transform.translation.y = pos.0.y - plate.y_offset;
-                transform.rotation = Quat::IDENTITY;
+                sync_plate_transform(&mut transform, pos.0, plate.y_offset);
             }
         } else if let Ok(pos) = asteroid_q.get(plate.target) {
             let desired_vis = if in_view(pos.0) {
@@ -309,9 +315,7 @@ pub fn sync_npc_nameplates(
                 *vis = desired_vis;
             }
             if desired_vis != Visibility::Hidden {
-                transform.translation.x = pos.0.x;
-                transform.translation.y = pos.0.y - plate.y_offset;
-                transform.rotation = Quat::IDENTITY;
+                sync_plate_transform(&mut transform, pos.0, plate.y_offset);
             }
         } else {
             commands.entity(plate_entity).despawn();

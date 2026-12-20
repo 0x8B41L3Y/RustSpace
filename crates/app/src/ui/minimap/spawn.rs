@@ -296,7 +296,23 @@ pub(super) fn sync_minimap_safe_zone(
     config: &WorldConfig,
     map_w: f32,
     map_h: f32,
+    cached: &mut Option<(bool, [f32; 4])>,
 ) {
+    let geom = if config.has_safe_zone {
+        let bounds = config.world_bounds();
+        let (l, b, w, h) = world_rect_to_minimap(config.safe_zone_rect(), bounds, map_w, map_h);
+        [l, b, w, h]
+    } else {
+        [0.0; 4]
+    };
+    if let Some((prev_has, prev_geom)) = *cached
+        && prev_has == config.has_safe_zone
+        && (!config.has_safe_zone || (0..4).all(|i| (prev_geom[i] - geom[i]).abs() <= 1e-3))
+    {
+        return;
+    }
+    *cached = Some((config.has_safe_zone, geom));
+
     let next_display = if config.has_safe_zone {
         Display::Flex
     } else {
@@ -306,12 +322,10 @@ pub(super) fn sync_minimap_safe_zone(
         sz_node.display = next_display;
     }
     if config.has_safe_zone {
-        let bounds = config.world_bounds();
-        let (l, b, w, h) = world_rect_to_minimap(config.safe_zone_rect(), bounds, map_w, map_h);
-        sz_node.left = Val::Px(l);
-        sz_node.bottom = Val::Px(b);
-        sz_node.width = Val::Px(w);
-        sz_node.height = Val::Px(h);
+        sz_node.left = Val::Px(geom[0]);
+        sz_node.bottom = Val::Px(geom[1]);
+        sz_node.width = Val::Px(geom[2]);
+        sz_node.height = Val::Px(geom[3]);
     }
 }
 

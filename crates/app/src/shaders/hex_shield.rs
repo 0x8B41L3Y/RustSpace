@@ -263,6 +263,18 @@ impl HexShieldAssets {
             .iter()
             .position(|entry| *entry == Some(owner))
     }
+
+    pub(crate) fn clear_all_flares(&mut self, materials: &mut Assets<HexShieldMaterial>) {
+        for slot in 0..INTERACTIVE_POOL_SIZE {
+            self.flare_timer[slot] = 0.0;
+            self.hit_dir[slot] = Vec2::X;
+            if let Some(mut mat) = materials.get_mut(&self.interactive_slots[slot]) {
+                mat.uniforms.time_and_params.z = 0.0;
+                mat.uniforms.hit_dir_and_style.x = 1.0;
+                mat.uniforms.hit_dir_and_style.y = 0.0;
+            }
+        }
+    }
 }
 
 /// Pure visibility rule shared by spawn initialization, live syncing, and unit tests.
