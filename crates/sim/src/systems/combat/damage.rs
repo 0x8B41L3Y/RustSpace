@@ -74,6 +74,7 @@ pub(crate) fn apply_combat_hit(
     attacker_faction: Faction,
     owner_entity: Option<Entity>,
     target_entity: Entity,
+    hit_origin: Option<Vec2>,
     damage: f32,
     ammo_type: LaserAmmoType,
     now_secs: f64,
@@ -173,6 +174,10 @@ pub(crate) fn apply_combat_hit(
             }
         }
     }
+
+    let resolved_hit_origin = hit_origin.or_else(|| {
+        owner_entity.and_then(|owner| combatants_q.get(owner).ok().map(|(_, _, pos, ..)| pos.0))
+    });
 
     // Read owner shield state before mutating target when applying SAB (X5) shield drain
     let owner_shield_info = if ammo_stats.shield_drain {
@@ -277,6 +282,7 @@ pub(crate) fn apply_combat_hit(
     if is_player {
         msgs.player_hit.write(PlayerHitMessage {
             position: target_pos,
+            hit_origin: resolved_hit_origin,
             damage: if ammo_stats.shield_drain {
                 shield_damage + hp_damage
             } else {
@@ -292,6 +298,7 @@ pub(crate) fn apply_combat_hit(
             alien_entity: target_entity,
             alien_id,
             position: target_pos,
+            hit_origin: resolved_hit_origin,
             damage: shield_damage + hp_damage,
             shield_damage,
             hp_damage,
@@ -394,6 +401,7 @@ pub(crate) fn apply_combat_hit(
                     alien_entity: te,
                     alien_id: id,
                     position: tpos.0,
+                    hit_origin: Some(target_pos),
                     damage: tdmg.shield_damage + hp_delta,
                     shield_damage: tdmg.shield_damage,
                     hp_damage: hp_delta,
@@ -403,6 +411,7 @@ pub(crate) fn apply_combat_hit(
             if tplayer.is_some() {
                 msgs.player_hit.write(PlayerHitMessage {
                     position: tpos.0,
+                    hit_origin: Some(target_pos),
                     damage: thorns_dmg,
                     shield_damage: tdmg.shield_damage,
                     hp_damage: hp_delta,
@@ -489,6 +498,7 @@ pub(crate) fn apply_combat_hit(
                         alien_entity: je,
                         alien_id: id,
                         position: jp.0,
+                        hit_origin: Some(prev_pos),
                         damage: dmg.shield_damage + hp_delta,
                         shield_damage: dmg.shield_damage,
                         hp_damage: hp_delta,
@@ -498,6 +508,7 @@ pub(crate) fn apply_combat_hit(
                 if jplayer.is_some() {
                     msgs.player_hit.write(PlayerHitMessage {
                         position: jp.0,
+                        hit_origin: Some(prev_pos),
                         damage: chain_damage,
                         shield_damage: dmg.shield_damage,
                         hp_damage: hp_delta,

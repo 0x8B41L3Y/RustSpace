@@ -109,8 +109,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let angle = atan2(d.y, d.x);
         let swirl = angle + 2.6 / (dist + 0.32) - t * 0.35;
         let arms = 0.5 + 0.5 * sin(swirl * 3.0 + n_bg * 2.8);
-        let ring = exp(-pow((dist - 0.52) / 0.24, 2.0));
-        let lens = exp(-pow((dist - 0.28) / 0.11, 2.0));
+        let ring_d = (dist - 0.52) / 0.24;
+        let ring = exp(-(ring_d * ring_d));
+        let lens_d = (dist - 0.28) / 0.11;
+        let lens = exp(-(lens_d * lens_d));
         let core_void = smoothstep(0.14, 0.34, dist);
 
         col += u.color_secondary.rgb * (ring * (0.38 + 0.52 * arms));

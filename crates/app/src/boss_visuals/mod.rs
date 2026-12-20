@@ -11,7 +11,7 @@ use sim::{Boss, BossShieldPylon, StatusEffects};
 
 use crate::meshes::{ColorMeshBuilder, Z_ACCENT, Z_ARMOR, Z_BEVEL, Z_RECESS};
 use crate::settings::AppSettings;
-use crate::shaders::{PlasmaCoreAssets, spawn_plasma_core_child};
+use crate::shaders::{HullTintAssets, HullTintMaterial, PlasmaCoreAssets, spawn_plasma_core_child};
 use crate::vfx::{HitFlash, spawn_ambient_light_pool_child};
 use crate::visuals::{ArticulatedTurret, VectorAssets};
 
@@ -33,16 +33,10 @@ pub struct BossVectorAssets {
     pub pylon_mesh: Handle<Mesh>,
     pub pylon_core_mesh: Handle<Mesh>,
 
-    pub amber_hull_mat: Handle<ColorMaterial>,
     pub amber_accent_mat: Handle<ColorMaterial>,
-    pub crimson_hull_mat: Handle<ColorMaterial>,
     pub crimson_accent_mat: Handle<ColorMaterial>,
-    pub warden_hull_mat: Handle<ColorMaterial>,
     pub warden_accent_mat: Handle<ColorMaterial>,
-    pub pylon_mat: Handle<ColorMaterial>,
     pub pylon_core_mat: Handle<ColorMaterial>,
-    pub invulnerable_hull_mat: Handle<ColorMaterial>,
-    pub overdrive_hull_mat: Handle<ColorMaterial>,
 }
 
 impl BossVectorAssets {
@@ -52,15 +46,6 @@ impl BossVectorAssets {
             BossProfileId::AmberOverseer => self.amber_overseer_mesh.clone(),
             BossProfileId::CrimsonLeviathan => self.crimson_leviathan_mesh.clone(),
             BossProfileId::GalaxyGateWarden => self.galaxy_warden_mesh.clone(),
-        }
-    }
-
-    #[must_use]
-    pub fn hull_mat(&self, profile: BossProfileId) -> Handle<ColorMaterial> {
-        match profile {
-            BossProfileId::AmberOverseer => self.amber_hull_mat.clone(),
-            BossProfileId::CrimsonLeviathan => self.crimson_hull_mat.clone(),
-            BossProfileId::GalaxyGateWarden => self.warden_hull_mat.clone(),
         }
     }
 
@@ -303,34 +288,36 @@ pub fn init_boss_vector_assets(
         pylon_mesh: meshes.add(build_shield_pylon_mesh()),
         pylon_core_mesh: meshes.add(Circle::new(7.5)),
 
-        amber_hull_mat: materials.add(ColorMaterial::from_color(Color::WHITE)),
         amber_accent_mat: materials.add(ColorMaterial::from_color(to_hdr(amber.accent_color_rgb))),
-        crimson_hull_mat: materials.add(ColorMaterial::from_color(Color::WHITE)),
         crimson_accent_mat: materials
             .add(ColorMaterial::from_color(to_hdr(crimson.accent_color_rgb))),
-        warden_hull_mat: materials.add(ColorMaterial::from_color(Color::WHITE)),
         warden_accent_mat: materials
             .add(ColorMaterial::from_color(to_hdr(warden.accent_color_rgb))),
-        pylon_mat: materials.add(ColorMaterial::from_color(Color::WHITE)),
         pylon_core_mat: materials.add(ColorMaterial::from_color(Color::srgb(2.6, 3.2, 3.8))),
-        invulnerable_hull_mat: materials
-            .add(ColorMaterial::from_color(Color::linear_rgb(2.6, 2.2, 0.75))),
-        overdrive_hull_mat: materials
-            .add(ColorMaterial::from_color(Color::linear_rgb(3.2, 0.45, 1.2))),
     });
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct BossAttachResources<'w> {
+    boss_assets: Res<'w, BossVectorAssets>,
+    vector_assets: Res<'w, VectorAssets>,
+    hull_tint: Res<'w, HullTintAssets>,
+    plasma_assets: Res<'w, PlasmaCoreAssets>,
+    settings: Res<'w, AppSettings>,
 }
 
 pub fn attach_boss_and_pylon_visuals(
     mut commands: Commands,
-    boss_assets: Res<BossVectorAssets>,
-    vector_assets: Res<VectorAssets>,
-    plasma_assets: Res<PlasmaCoreAssets>,
-    settings: Res<AppSettings>,
+    res: BossAttachResources,
     boss_q: Query<(Entity, &Boss), Without<Mesh2d>>,
     pylon_q: Query<Entity, (With<BossShieldPylon>, Without<Mesh2d>)>,
 ) {
-    let light_mode = settings.graphics.light_pools;
-    let bg_quality = settings.graphics.backdrop_quality;
+    let boss_assets = &res.boss_assets;
+    let vector_assets = &res.vector_assets;
+    let hull_tint = &res.hull_tint;
+    let plasma_assets = &res.plasma_assets;
+    let light_mode = res.settings.graphics.light_pools;
+    let bg_quality = res.settings.graphics.backdrop_quality;
     for (entity, boss) in &boss_q {
         let pool_mat = match boss.profile {
             BossProfileId::AmberOverseer => vector_assets.light_pool_amber_mat.clone(),
@@ -341,7 +328,7 @@ pub fn attach_boss_and_pylon_visuals(
             .entity(entity)
             .insert((
                 Mesh2d(boss_assets.hull_mesh(boss.profile)),
-                MeshMaterial2d(boss_assets.hull_mat(boss.profile)),
+                MeshMaterial2d(hull_tint.normal_mat.clone()),
             ))
             .with_children(|parent| {
                 parent.spawn((
@@ -365,7 +352,7 @@ pub fn attach_boss_and_pylon_visuals(
                 }
                 spawn_plasma_core_child(
                     parent,
-                    &plasma_assets,
+                    plasma_assets,
                     plasma_assets.boss_core_mat.clone(),
                     48.0,
                     0.9,
@@ -373,7 +360,7 @@ pub fn attach_boss_and_pylon_visuals(
                 );
                 spawn_ambient_light_pool_child(
                     parent,
-                    &vector_assets,
+                    vector_assets,
                     pool_mat,
                     155.0,
                     2.0,
@@ -388,7 +375,7 @@ pub fn attach_boss_and_pylon_visuals(
             .entity(entity)
             .insert((
                 Mesh2d(boss_assets.pylon_mesh.clone()),
-                MeshMaterial2d(boss_assets.pylon_mat.clone()),
+                MeshMaterial2d(hull_tint.normal_mat.clone()),
             ))
             .with_children(|parent| {
                 parent.spawn((
@@ -404,12 +391,11 @@ pub fn attach_boss_and_pylon_visuals(
 pub fn animate_boss_and_pylons_and_hit_flash(
     mut commands: Commands,
     time: Res<Time>,
-    vector_assets: Res<VectorAssets>,
-    boss_assets: Res<BossVectorAssets>,
+    hull_tint: Res<HullTintAssets>,
     mut boss_q: Query<(
         Entity,
         &Boss,
-        &mut MeshMaterial2d<ColorMaterial>,
+        &mut MeshMaterial2d<HullTintMaterial>,
         &StatusEffects,
         Option<&mut HitFlash>,
     )>,
@@ -417,7 +403,7 @@ pub fn animate_boss_and_pylons_and_hit_flash(
     mut pylon_q: Query<
         (
             Entity,
-            &mut MeshMaterial2d<ColorMaterial>,
+            &mut MeshMaterial2d<HullTintMaterial>,
             &mut Transform,
             Option<&mut HitFlash>,
         ),
@@ -443,29 +429,29 @@ pub fn animate_boss_and_pylons_and_hit_flash(
         }
 
         let desired = if is_flashing {
-            vector_assets.hit_flash_mat.clone()
+            &hull_tint.hit_flash_mat
         } else if boss.is_invulnerable() {
-            boss_assets.invulnerable_hull_mat.clone()
+            &hull_tint.invulnerable_mat
         } else if status
             .active
             .iter()
             .any(|e| e.kind == StatusEffectKind::Chill && e.remaining_ms > 0.0)
         {
-            vector_assets.chilled_mat.clone()
+            &hull_tint.chilled_mat
         } else if status
             .active
             .iter()
             .any(|e| e.kind == StatusEffectKind::Corrode && e.remaining_ms > 0.0)
         {
-            vector_assets.corroded_mat.clone()
+            &hull_tint.corroded_mat
         } else if boss.phase == BossPhase::Phase3Overdrive && (elapsed * 6.0).sin() > 0.2 {
-            boss_assets.overdrive_hull_mat.clone()
+            &hull_tint.overdrive_mat
         } else {
-            boss_assets.hull_mat(boss.profile)
+            &hull_tint.normal_mat
         };
 
-        if mat_handle.0 != desired {
-            mat_handle.0 = desired;
+        if mat_handle.0 != *desired {
+            mat_handle.0 = desired.clone();
         }
     }
 
@@ -481,12 +467,12 @@ pub fn animate_boss_and_pylons_and_hit_flash(
             }
         }
         let desired = if is_flashing {
-            vector_assets.hit_flash_mat.clone()
+            &hull_tint.hit_flash_mat
         } else {
-            boss_assets.pylon_mat.clone()
+            &hull_tint.normal_mat
         };
-        if mat_handle.0 != desired {
-            mat_handle.0 = desired;
+        if mat_handle.0 != *desired {
+            mat_handle.0 = desired.clone();
         }
     }
 }

@@ -68,9 +68,9 @@ pub struct VectorAssets {
     pub gate_inner_ring_mesh: Handle<Mesh>,
     pub gate_core_mesh: Handle<Mesh>,
 
-    // Shared white material for multi-toned vertex-colored meshes (single 2D batch)
+    // Shared opaque white material for solid multi-toned vertex-colored ships & structures
     pub vertex_color_mat: Handle<ColorMaterial>,
-    // Dedicated alpha-blended white material for batched ribbon trails and engine flame cones
+    // Dedicated alpha-blended white material for laser bolts, muzzle stars, ribbons & flame cones
     pub ribbon_mat: Handle<ColorMaterial>,
 
     // Shared hull & prop materials
@@ -98,10 +98,7 @@ pub struct VectorAssets {
     pub mite_mat: Handle<ColorMaterial>,
     pub sapper_mat: Handle<ColorMaterial>,
 
-    // Shared combat state & mine materials
-    pub hit_flash_mat: Handle<ColorMaterial>,
-    pub chilled_mat: Handle<ColorMaterial>,
-    pub corroded_mat: Handle<ColorMaterial>,
+    // Shared mine & debris materials
     pub mine_unarmed_mat: Handle<ColorMaterial>,
     pub mine_armed_mat: Handle<ColorMaterial>,
     pub debris_player_mat: Handle<ColorMaterial>,
@@ -225,7 +222,7 @@ pub fn init_vector_assets(
 
         vertex_color_mat: materials.add(ColorMaterial {
             color: Color::WHITE,
-            alpha_mode: AlphaMode2d::Blend,
+            alpha_mode: AlphaMode2d::Opaque,
             ..default()
         }),
         ribbon_mat: materials.add(ColorMaterial {
@@ -294,11 +291,6 @@ pub fn init_vector_assets(
             AlienType::Sapper,
         ))),
 
-        hit_flash_mat: materials.add(ColorMaterial::from_color(Color::linear_rgb(9.0, 9.0, 9.0))),
-        chilled_mat: materials.add(ColorMaterial::from_color(Color::linear_rgb(0.45, 2.2, 3.8))),
-        corroded_mat: materials.add(ColorMaterial::from_color(Color::linear_rgb(
-            0.55, 3.0, 0.45,
-        ))),
         mine_unarmed_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.85, 0.14, 0.18))),
         mine_armed_mat: materials.add(ColorMaterial::from_color(Color::srgb(3.2, 0.28, 0.30))),
         debris_player_mat: materials.add(ColorMaterial::from_color(Color::srgb(0.45, 2.4, 3.2))),

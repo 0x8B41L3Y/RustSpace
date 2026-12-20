@@ -4,6 +4,7 @@ use domain::models::AlienType;
 use domain::status_effects::StatusEffectKind;
 use sim::{AimState, Alien, JumpGate, LootPickup, Player, ProximityMine, StatusEffects};
 
+use crate::shaders::{HullTintAssets, HullTintMaterial};
 use crate::vfx::HitFlash;
 
 use super::assets::VectorAssets;
@@ -81,16 +82,16 @@ pub fn sync_player_orientation_and_thrusters(
     transform.rotation = Quat::from_rotation_z(aim.angle);
 }
 
-/// Swaps shared `MeshMaterial2d<ColorMaterial>` handles on aliens for hit-flash and status effects.
+/// Swaps shared opaque `MeshMaterial2d<HullTintMaterial>` handles on aliens for hit-flash and status effects.
 #[allow(clippy::type_complexity)]
 pub fn update_alien_materials_and_hit_flash(
     mut commands: Commands,
     time: Res<Time>,
-    assets: Res<VectorAssets>,
+    hull_tint: Res<HullTintAssets>,
     mut alien_q: Query<
         (
             Entity,
-            &mut MeshMaterial2d<ColorMaterial>,
+            &mut MeshMaterial2d<HullTintMaterial>,
             &StatusEffects,
             Option<&mut HitFlash>,
         ),
@@ -110,25 +111,25 @@ pub fn update_alien_materials_and_hit_flash(
         }
 
         let desired = if is_flashing {
-            assets.hit_flash_mat.clone()
+            &hull_tint.hit_flash_mat
         } else if status
             .active
             .iter()
             .any(|e| e.kind == StatusEffectKind::Chill && e.remaining_ms > 0.0)
         {
-            assets.chilled_mat.clone()
+            &hull_tint.chilled_mat
         } else if status
             .active
             .iter()
             .any(|e| e.kind == StatusEffectKind::Corrode && e.remaining_ms > 0.0)
         {
-            assets.corroded_mat.clone()
+            &hull_tint.corroded_mat
         } else {
-            assets.vertex_color_mat.clone()
+            &hull_tint.normal_mat
         };
 
-        if mat_handle.0 != desired {
-            mat_handle.0 = desired;
+        if mat_handle.0 != *desired {
+            mat_handle.0 = desired.clone();
         }
     }
 }

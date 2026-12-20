@@ -11,7 +11,7 @@ use sim::{AlienDefenseTurret, Health, Position2D, StrongholdCore, StrongholdShie
 
 use crate::meshes::{ColorMeshBuilder, Z_ACCENT, Z_ARMOR, Z_BEVEL, Z_RECESS};
 use crate::settings::AppSettings;
-use crate::shaders::{PlasmaCoreAssets, spawn_plasma_core_child};
+use crate::shaders::{HullTintAssets, HullTintMaterial, PlasmaCoreAssets, spawn_plasma_core_child};
 use crate::vfx::{HitFlash, spawn_ambient_light_pool_child};
 use crate::visuals::VectorAssets;
 
@@ -30,13 +30,8 @@ pub struct StrongholdVectorAssets {
     pub turret_plasma_mesh: Handle<Mesh>,
     pub turret_beam_mesh: Handle<Mesh>,
 
-    pub amber_core_mat: Handle<ColorMaterial>,
-    pub crimson_core_mat: Handle<ColorMaterial>,
     pub inner_locked_mat: Handle<ColorMaterial>,
     pub inner_vulnerable_mat: Handle<ColorMaterial>,
-    pub pylon_mat: Handle<ColorMaterial>,
-    pub turret_plasma_mat: Handle<ColorMaterial>,
-    pub turret_beam_mat: Handle<ColorMaterial>,
 }
 
 fn build_stronghold_core_hull_mesh(is_crimson: bool) -> Mesh {
@@ -234,7 +229,6 @@ pub fn init_stronghold_vector_assets(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
 ) {
-    let white_mat = materials.add(ColorMaterial::from(Color::WHITE));
     let assets = StrongholdVectorAssets {
         amber_core_hull_mesh: meshes.add(build_stronghold_core_hull_mesh(false)),
         crimson_core_hull_mesh: meshes.add(build_stronghold_core_hull_mesh(true)),
@@ -243,13 +237,8 @@ pub fn init_stronghold_vector_assets(
         turret_plasma_mesh: meshes.add(build_alien_plasma_turret_mesh()),
         turret_beam_mesh: meshes.add(build_alien_beam_pylon_mesh()),
 
-        amber_core_mat: white_mat.clone(),
-        crimson_core_mat: white_mat.clone(),
         inner_locked_mat: materials.add(ColorMaterial::from(Color::srgb(0.45, 2.8, 3.6))),
         inner_vulnerable_mat: materials.add(ColorMaterial::from(Color::srgb(3.8, 0.55, 0.40))),
-        pylon_mat: white_mat.clone(),
-        turret_plasma_mat: white_mat.clone(),
-        turret_beam_mat: white_mat,
     };
     commands.insert_resource(assets);
 }
@@ -258,6 +247,7 @@ pub fn init_stronghold_vector_assets(
 pub struct StrongholdAttachResources<'w> {
     assets: Res<'w, StrongholdVectorAssets>,
     vector_assets: Res<'w, VectorAssets>,
+    hull_tint: Res<'w, HullTintAssets>,
     plasma_assets: Res<'w, PlasmaCoreAssets>,
     settings: Res<'w, AppSettings>,
 }
@@ -273,20 +263,19 @@ pub fn attach_stronghold_visuals(
 ) {
     let assets = &res.assets;
     let vector_assets = &res.vector_assets;
+    let hull_tint = &res.hull_tint;
     let plasma_assets = &res.plasma_assets;
     let light_mode = res.settings.graphics.light_pools;
     let bg_quality = res.settings.graphics.backdrop_quality;
     for (entity, core) in &cores_q {
-        let (hull_mesh, hull_mat, pool_mat, plasma_mat) = match core.sector {
+        let (hull_mesh, pool_mat, plasma_mat) = match core.sector {
             SectorId::CrimsonRift => (
                 assets.crimson_core_hull_mesh.clone(),
-                assets.crimson_core_mat.clone(),
                 vector_assets.light_pool_crimson_mat.clone(),
                 plasma_assets.stronghold_crimson_mat.clone(),
             ),
             _ => (
                 assets.amber_core_hull_mesh.clone(),
-                assets.amber_core_mat.clone(),
                 vector_assets.light_pool_amber_mat.clone(),
                 plasma_assets.stronghold_amber_mat.clone(),
             ),
@@ -298,7 +287,11 @@ pub fn attach_stronghold_visuals(
         };
         commands
             .entity(entity)
-            .insert((Mesh2d(hull_mesh), MeshMaterial2d(hull_mat), HitFlash(0.0)))
+            .insert((
+                Mesh2d(hull_mesh),
+                MeshMaterial2d(hull_tint.normal_mat.clone()),
+                HitFlash(0.0),
+            ))
             .with_children(|p| {
                 p.spawn((
                     StrongholdCoreInner,
@@ -322,25 +315,21 @@ pub fn attach_stronghold_visuals(
     for entity in &pylons_q {
         commands.entity(entity).insert((
             Mesh2d(assets.pylon_mesh.clone()),
-            MeshMaterial2d(assets.pylon_mat.clone()),
+            MeshMaterial2d(hull_tint.normal_mat.clone()),
             HitFlash(0.0),
         ));
     }
 
     for (entity, turret) in &turrets_q {
-        let (mesh, mat) = match turret.kind {
-            AlienTurretKind::PlasmaBattery => (
-                assets.turret_plasma_mesh.clone(),
-                assets.turret_plasma_mat.clone(),
-            ),
-            AlienTurretKind::BeamPylon => (
-                assets.turret_beam_mesh.clone(),
-                assets.turret_beam_mat.clone(),
-            ),
+        let mesh = match turret.kind {
+            AlienTurretKind::PlasmaBattery => assets.turret_plasma_mesh.clone(),
+            AlienTurretKind::BeamPylon => assets.turret_beam_mesh.clone(),
         };
-        commands
-            .entity(entity)
-            .insert((Mesh2d(mesh), MeshMaterial2d(mat), HitFlash(0.0)));
+        commands.entity(entity).insert((
+            Mesh2d(mesh),
+            MeshMaterial2d(hull_tint.normal_mat.clone()),
+            HitFlash(0.0),
+        ));
     }
 }
 
@@ -350,7 +339,7 @@ pub fn attach_stronghold_visuals(
 pub fn animate_stronghold_and_draw_gizmos(
     time: Res<Time>,
     assets: Res<StrongholdVectorAssets>,
-    vector_assets: Res<VectorAssets>,
+    hull_tint: Res<HullTintAssets>,
     mut gizmos: Gizmos,
     camera_q: Query<(&Transform, &Projection), With<Camera2d>>,
     mut cores_q: Query<
@@ -360,7 +349,7 @@ pub fn animate_stronghold_and_draw_gizmos(
             &Health,
             &mut Transform,
             &mut HitFlash,
-            &mut MeshMaterial2d<ColorMaterial>,
+            &mut MeshMaterial2d<HullTintMaterial>,
         ),
         (
             Without<Camera2d>,
@@ -385,7 +374,7 @@ pub fn animate_stronghold_and_draw_gizmos(
             &Position2D,
             &Health,
             &mut HitFlash,
-            &mut MeshMaterial2d<ColorMaterial>,
+            &mut MeshMaterial2d<HullTintMaterial>,
         ),
         (
             Without<StrongholdCore>,
@@ -399,7 +388,7 @@ pub fn animate_stronghold_and_draw_gizmos(
             &Position2D,
             &Health,
             &mut HitFlash,
-            &mut MeshMaterial2d<ColorMaterial>,
+            &mut MeshMaterial2d<HullTintMaterial>,
         ),
         (
             Without<StrongholdCore>,
@@ -425,12 +414,9 @@ pub fn animate_stronghold_and_draw_gizmos(
             flash.0 = (flash.0 - dt).max(0.0);
         }
         let target_mat = if flash.0 > 0.0 {
-            &vector_assets.hit_flash_mat
+            &hull_tint.hit_flash_mat
         } else {
-            match core.sector {
-                SectorId::CrimsonRift => &assets.crimson_core_mat,
-                _ => &assets.amber_core_mat,
-            }
+            &hull_tint.normal_mat
         };
         if mat.0 != *target_mat {
             mat.0 = target_mat.clone();
@@ -503,9 +489,9 @@ pub fn animate_stronghold_and_draw_gizmos(
             flash.0 = (flash.0 - dt).max(0.0);
         }
         let target_mat = if flash.0 > 0.0 {
-            &vector_assets.hit_flash_mat
+            &hull_tint.hit_flash_mat
         } else {
-            &assets.pylon_mat
+            &hull_tint.normal_mat
         };
         if mat.0 != *target_mat {
             mat.0 = target_mat.clone();
@@ -529,12 +515,9 @@ pub fn animate_stronghold_and_draw_gizmos(
             flash.0 = (flash.0 - dt).max(0.0);
         }
         let target_mat = if flash.0 > 0.0 {
-            &vector_assets.hit_flash_mat
+            &hull_tint.hit_flash_mat
         } else {
-            match turret.kind {
-                AlienTurretKind::PlasmaBattery => &assets.turret_plasma_mat,
-                AlienTurretKind::BeamPylon => &assets.turret_beam_mat,
-            }
+            &hull_tint.normal_mat
         };
         if mat.0 != *target_mat {
             mat.0 = target_mat.clone();

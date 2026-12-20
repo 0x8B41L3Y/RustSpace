@@ -44,7 +44,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let fresnel_power = u.hit_dir_and_style.z;
     let base_alpha = u.hit_dir_and_style.w;
 
-    let p = (in.uv - vec2<f32>(0.5, 0.5)) * 2.0;
+    // Flip UV Y into Y-up local quad space matching Bevy 2D world/entity coordinates.
+    let p = vec2<f32>(in.uv.x - 0.5, 0.5 - in.uv.y) * 2.0;
     let r = length(p);
     if (r >= 1.0) {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
@@ -59,8 +60,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Clean translucent interior with glowing Fresnel outer rim.
     let fresnel = pow(clamp(r, 0.0, 1.0), fresnel_power);
-    let rim_ring = exp(-pow((r - 0.91) / 0.085, 2.0));
-    let outer_aa = smoothstep(1.0, 0.94, r);
+    let rim_d = (r - 0.91) / 0.085;
+    let rim_ring = exp(-(rim_d * rim_d));
+    let outer_aa = 1.0 - smoothstep(0.94, 1.0, r);
     let shimmer = 0.88 + 0.12 * sin(t * 2.4 + r * 6.0);
 
     // Directional white-hot impact flare when `hit_flare > 0.0`.

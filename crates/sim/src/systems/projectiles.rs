@@ -111,6 +111,7 @@ pub fn step_projectiles_system(
                 proj.faction,
                 proj.owner_entity,
                 target_entity,
+                Some(proj_pos.0 - dir * 16.0),
                 proj.damage,
                 proj.ammo_type,
                 now_secs,
@@ -170,6 +171,7 @@ pub fn step_projectiles_system(
                     proj.faction,
                     proj.owner_entity,
                     splash_entity,
+                    Some(det_pos),
                     splash_dmg,
                     proj.ammo_type,
                     now_secs,
@@ -298,10 +300,12 @@ pub fn step_homing_rockets_system(
         }
 
         if let Some(target_entity) = hit_target {
+            let approach = Vec2::new(rocket.angle.cos(), rocket.angle.sin());
             apply_combat_hit(
                 rocket.faction,
                 None,
                 target_entity,
+                Some(pos.0 - approach * 16.0),
                 rocket.damage,
                 LaserAmmoType::Plasma,
                 now_secs,

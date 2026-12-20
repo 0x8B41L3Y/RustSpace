@@ -141,9 +141,13 @@ pub(crate) fn spawn_plasma_core_child(
 /// Advances animation time on all 6 shared plasma materials once per frame (O(1)).
 pub fn tick_plasma_core_time_system(
     time: Res<Time>,
+    settings: Res<AppSettings>,
     assets: Res<PlasmaCoreAssets>,
     mut materials: ResMut<Assets<PlasmaCoreMaterial>>,
 ) {
+    if settings.graphics.backdrop_quality == BackdropQuality::Off {
+        return;
+    }
     let dt = time.delta_secs();
     for handle in assets.all_handles() {
         if let Some(mut mat) = materials.get_mut(handle) {

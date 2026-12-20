@@ -496,6 +496,7 @@ pub fn sapper_mine_system(
                     mine.faction,
                     None,
                     target_entity,
+                    Some(mine_pos.0),
                     mine.damage,
                     LaserAmmoType::Plasma,
                     now_secs,

@@ -94,6 +94,7 @@ pub(super) fn spawn_modal_shell(
     commands
         .spawn((
             ModalRoot,
+            Pickable::default(),
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(0.0),

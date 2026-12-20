@@ -54,10 +54,9 @@ pub fn attach_projectile_visuals(
         } else {
             assets.laser_bolt_mesh(proj.faction, proj.ammo_type)
         };
-        commands.entity(entity).insert((
-            Mesh2d(mesh),
-            MeshMaterial2d(assets.vertex_color_mat.clone()),
-        ));
+        commands
+            .entity(entity)
+            .insert((Mesh2d(mesh), MeshMaterial2d(assets.ribbon_mat.clone())));
 
         if flash_budget > 0 {
             flash_budget -= 1;
@@ -69,7 +68,7 @@ pub fn attach_projectile_visuals(
                     duration: 0.055,
                 },
                 Mesh2d(assets.muzzle_star_mesh.clone()),
-                MeshMaterial2d(assets.vertex_color_mat.clone()),
+                MeshMaterial2d(assets.ribbon_mat.clone()),
                 Transform::from_xyz(pos.0.x, pos.0.y, 12.0)
                     .with_rotation(Quat::from_rotation_z(proj.angle))
                     .with_scale(Vec3::splat(scale)),

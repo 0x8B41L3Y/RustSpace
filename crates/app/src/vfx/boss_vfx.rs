@@ -16,9 +16,20 @@ use crate::visuals::VectorAssets;
 
 use super::spawners::spawn_debris_burst;
 use super::{
-    ExpandingRingVfx, FloatingTextVfx, LightPoolVfx, MAX_ACTIVE_LIGHT_POOLS, VfxAssets, VfxRng,
-    spawn_impact_light_pool,
+    DebrisShardVfx, ExpandingRingVfx, FloatingTextVfx, LightPoolVfx, MAX_ACTIVE_DEBRIS_SHARDS,
+    MAX_ACTIVE_LIGHT_POOLS, VfxAssets, VfxRng, spawn_impact_light_pool,
 };
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct BossVfxMessages<'w, 's> {
+    phase: MessageReader<'w, 's, BossPhaseChangedMessage>,
+    pylon: MessageReader<'w, 's, BossPylonDestroyedMessage>,
+    lockdown: MessageReader<'w, 's, BossLockdownBrokenMessage>,
+    defeated: MessageReader<'w, 's, BossDefeatedMessage>,
+    sh_pylon: MessageReader<'w, 's, StrongholdPylonDestroyedMessage>,
+    sh_barrier: MessageReader<'w, 's, StrongholdBarrierBrokenMessage>,
+    sh_core: MessageReader<'w, 's, StrongholdCoreDestroyedMessage>,
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_boss_vfx_system(
@@ -29,24 +40,21 @@ pub(super) fn spawn_boss_vfx_system(
     mut shake: ResMut<CameraShake>,
     mut rng: ResMut<VfxRng>,
     pools_q: Query<(), With<LightPoolVfx>>,
-    mut phase_msgs: MessageReader<BossPhaseChangedMessage>,
-    mut pylon_msgs: MessageReader<BossPylonDestroyedMessage>,
-    mut lockdown_msgs: MessageReader<BossLockdownBrokenMessage>,
-    mut defeated_msgs: MessageReader<BossDefeatedMessage>,
-    mut sh_pylon_msgs: MessageReader<StrongholdPylonDestroyedMessage>,
-    mut sh_barrier_msgs: MessageReader<StrongholdBarrierBrokenMessage>,
-    mut sh_core_msgs: MessageReader<StrongholdCoreDestroyedMessage>,
+    debris_q: Query<(), With<DebrisShardVfx>>,
+    mut msgs: BossVfxMessages,
 ) {
+    let vfx_density = settings.graphics.vfx_density;
+    let mut debris_budget = vfx_density
+        .scaled_cap(MAX_ACTIVE_DEBRIS_SHARDS)
+        .saturating_sub(debris_q.iter().len());
     let mut pool_budget = if settings.graphics.light_pools != LightPoolMode::Off {
-        settings
-            .graphics
-            .vfx_density
+        vfx_density
             .scaled_cap(MAX_ACTIVE_LIGHT_POOLS)
             .saturating_sub(pools_q.iter().len())
     } else {
         0
     };
-    for msg in phase_msgs.read() {
+    for msg in msgs.phase.read() {
         let color = match msg.phase {
             BossPhase::Phase1Pressure => Color::srgb(3.0, 1.8, 0.35),
             BossPhase::Phase2ShieldLockdown => Color::srgb(0.45, 2.8, 3.6),
@@ -99,7 +107,7 @@ pub(super) fn spawn_boss_vfx_system(
         ));
     }
 
-    for msg in pylon_msgs.read() {
+    for msg in msgs.pylon.read() {
         commands.spawn(ExpandingRingVfx {
             origin: msg.pos,
             max_radius: 95.0,
@@ -107,18 +115,23 @@ pub(super) fn spawn_boss_vfx_system(
             duration: 0.34,
             color: Color::srgb(0.45, 2.9, 3.6),
         });
-        spawn_debris_burst(
-            &mut commands,
-            &vfx_assets,
-            vector_assets.debris_player_mat.clone(),
-            &mut rng,
-            msg.pos,
-            14,
-            1.15,
-        );
+        let shard_count = ((14.0_f32) * vfx_density.scale()).round().max(3.0) as usize;
+        let spawn_count = shard_count.min(debris_budget);
+        if spawn_count > 0 {
+            spawn_debris_burst(
+                &mut commands,
+                &vfx_assets,
+                vector_assets.debris_player_mat.clone(),
+                &mut rng,
+                msg.pos,
+                spawn_count,
+                1.15,
+            );
+            debris_budget -= spawn_count;
+        }
     }
 
-    for msg in lockdown_msgs.read() {
+    for msg in msgs.lockdown.read() {
         commands.spawn(ExpandingRingVfx {
             origin: msg.pos,
             max_radius: 260.0,
@@ -150,7 +163,7 @@ pub(super) fn spawn_boss_vfx_system(
         ));
     }
 
-    for msg in defeated_msgs.read() {
+    for msg in msgs.defeated.read() {
         let prof = boss_profile(msg.profile);
         let primary = Color::srgb(
             prof.primary_color_rgb[0],
@@ -170,15 +183,20 @@ pub(super) fn spawn_boss_vfx_system(
                 color,
             });
         }
-        spawn_debris_burst(
-            &mut commands,
-            &vfx_assets,
-            vector_assets.juggernaut_mat.clone(),
-            &mut rng,
-            msg.pos,
-            34,
-            1.75,
-        );
+        let shard_count = ((34.0_f32) * vfx_density.scale()).round().max(4.0) as usize;
+        let spawn_count = shard_count.min(debris_budget);
+        if spawn_count > 0 {
+            spawn_debris_burst(
+                &mut commands,
+                &vfx_assets,
+                vector_assets.juggernaut_mat.clone(),
+                &mut rng,
+                msg.pos,
+                spawn_count,
+                1.75,
+            );
+            debris_budget -= spawn_count;
+        }
         if settings.screen_shake {
             shake.intensity = shake.intensity.max(16.0);
         }
@@ -204,7 +222,7 @@ pub(super) fn spawn_boss_vfx_system(
         );
     }
 
-    for msg in sh_pylon_msgs.read() {
+    for msg in msgs.sh_pylon.read() {
         commands.spawn(ExpandingRingVfx {
             origin: msg.pos,
             max_radius: 105.0,
@@ -212,18 +230,23 @@ pub(super) fn spawn_boss_vfx_system(
             duration: 0.36,
             color: Color::srgb(0.45, 2.9, 3.6),
         });
-        spawn_debris_burst(
-            &mut commands,
-            &vfx_assets,
-            vector_assets.debris_player_mat.clone(),
-            &mut rng,
-            msg.pos,
-            14,
-            1.15,
-        );
+        let shard_count = ((14.0_f32) * vfx_density.scale()).round().max(3.0) as usize;
+        let spawn_count = shard_count.min(debris_budget);
+        if spawn_count > 0 {
+            spawn_debris_burst(
+                &mut commands,
+                &vfx_assets,
+                vector_assets.debris_player_mat.clone(),
+                &mut rng,
+                msg.pos,
+                spawn_count,
+                1.15,
+            );
+            debris_budget -= spawn_count;
+        }
     }
 
-    for msg in sh_barrier_msgs.read() {
+    for msg in msgs.sh_barrier.read() {
         commands.spawn(ExpandingRingVfx {
             origin: msg.core_pos,
             max_radius: 260.0,
@@ -236,7 +259,7 @@ pub(super) fn spawn_boss_vfx_system(
         }
     }
 
-    for msg in sh_core_msgs.read() {
+    for msg in msgs.sh_core.read() {
         let prof = boss_profile(msg.boss_profile);
         let primary = Color::srgb(
             prof.primary_color_rgb[0],
@@ -255,15 +278,20 @@ pub(super) fn spawn_boss_vfx_system(
                 color,
             });
         }
-        spawn_debris_burst(
-            &mut commands,
-            &vfx_assets,
-            vector_assets.juggernaut_mat.clone(),
-            &mut rng,
-            msg.core_pos,
-            30,
-            1.7,
-        );
+        let shard_count = ((30.0_f32) * vfx_density.scale()).round().max(4.0) as usize;
+        let spawn_count = shard_count.min(debris_budget);
+        if spawn_count > 0 {
+            spawn_debris_burst(
+                &mut commands,
+                &vfx_assets,
+                vector_assets.juggernaut_mat.clone(),
+                &mut rng,
+                msg.core_pos,
+                spawn_count,
+                1.7,
+            );
+            debris_budget -= spawn_count;
+        }
         if settings.screen_shake {
             shake.intensity = shake.intensity.max(15.0);
         }

@@ -7,7 +7,7 @@ use bevy::shader::ShaderRef;
 use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin};
 use domain::sector::SectorId;
 use domain::settings::BackdropQuality;
-use sim::{ActiveSector, WorldConfig};
+use sim::{ActiveSector, SimPaused, WorldConfig};
 
 use crate::backdrop::{DriftingBackdrop, SectorBackdropEntity};
 use crate::settings::AppSettings;
@@ -158,21 +158,26 @@ type DriftingBackdropQuery<'w, 's> = Query<
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct BackdropSyncResources<'w> {
+    time: Res<'w, Time>,
     active_sector: Res<'w, ActiveSector>,
     config: Res<'w, WorldConfig>,
+    paused: Res<'w, SimPaused>,
     settings: Res<'w, AppSettings>,
     handle: Res<'w, NebulaBackdropHandle>,
 }
 
 pub fn sync_nebula_backdrop_system(
-    time: Res<Time>,
     res: BackdropSyncResources,
+    mut sim_time: Local<f32>,
     mut materials: ResMut<Assets<NebulaBackdropMaterial>>,
     camera_q: BackdropCameraQuery<'_, '_>,
     mut backdrop_q: Query<(&mut Transform, &mut Visibility), With<SectorShaderBackdrop>>,
     mut static_bg_q: StaticBackdropQuery<'_, '_>,
     mut drifting_bg_q: DriftingBackdropQuery<'_, '_>,
 ) {
+    if !res.paused.0 {
+        *sim_time += res.time.delta_secs();
+    }
     let quality = res.settings.graphics.backdrop_quality;
     let shader_on = quality != BackdropQuality::Off;
 
@@ -225,7 +230,7 @@ pub fn sync_nebula_backdrop_system(
         tf.scale = Vec3::new(scaled.x, scaled.y, 1.0);
     }
 
-    if shader_on && let Some(mut mat) = materials.get_mut(&res.handle.0) {
+    if shader_on {
         let (sector_id, primary, secondary, accent) =
             sector_nebula_palette(res.active_sector.current);
         let detail_level = if quality == BackdropQuality::Full {
@@ -233,13 +238,19 @@ pub fn sync_nebula_backdrop_system(
         } else {
             0.0
         };
-        mat.uniforms = NebulaUniforms {
-            time_and_mode: Vec4::new(time.elapsed_secs(), sector_id, detail_level, cam_scale),
+        let next_uniforms = NebulaUniforms {
+            time_and_mode: Vec4::new(*sim_time, sector_id, detail_level, cam_scale),
             camera_and_sector: Vec4::new(cam_pos.x, cam_pos.y, res.config.width, res.config.height),
             color_primary: primary,
             color_secondary: secondary,
             color_accent: accent,
         };
+        let needs_update = materials
+            .get(&res.handle.0)
+            .is_none_or(|m| m.uniforms != next_uniforms);
+        if needs_update && let Some(mut mat) = materials.get_mut(&res.handle.0) {
+            mat.uniforms = next_uniforms;
+        }
     }
 }
 

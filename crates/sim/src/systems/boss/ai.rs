@@ -578,6 +578,7 @@ pub fn boss_ai_and_phase_system(
                 faction,
                 Some(boss_entity),
                 target_entity,
+                None,
                 dmg,
                 LaserAmmoType::Plasma,
                 now_secs,

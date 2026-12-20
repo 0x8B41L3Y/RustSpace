@@ -114,6 +114,7 @@ pub fn tick_status_effects_system(
                             alien_entity: entity,
                             alien_id,
                             position: pos.0,
+                            hit_origin: None,
                             damage: dmg.shield_damage + hp_delta,
                             shield_damage: dmg.shield_damage,
                             hp_damage: hp_delta,

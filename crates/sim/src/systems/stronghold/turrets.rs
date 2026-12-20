@@ -153,6 +153,7 @@ pub fn alien_defense_turret_system(
                 Faction::Enemy,
                 Some(t_entity),
                 target_ent,
+                None,
                 dmg,
                 LaserAmmoType::Plasma,
                 now_secs,

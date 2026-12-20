@@ -1,16 +1,22 @@
 //! Single-mesh batched tapering vector ribbon trails (`1` draw call for up to 96 trails).
 //!
-//! Uses inline ring buffers (`[Vec2; MAX_RIBBON_POINTS]`) per entity and reused scratch `Vec`s
-//! on [`RibbonBatchState`] so 200-ship battles incur zero per-frame heap allocations.
+//! Uses inline ring buffers (`[Vec2; MAX_RIBBON_POINTS]`) per entity, reused scratch `Vec`s
+//! on [`RibbonBatchState`], and in-place `Mesh` attribute mutations so 200-ship battles incur
+//! zero per-frame heap allocations.
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::NoFrustumCulling;
 use bevy::ecs::system::SystemParam;
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 use domain::fleet::FleetUnitKind;
 use domain::models::AlienType;
+use domain::progression::ShipHullId;
 use domain::settings::RibbonQuality;
-use sim::{Alien, DashState, FleetUnit, HomingRocket, Player, Position2D, SimPaused};
+use sim::{
+    Alien, DashState, FleetUnit, HomingRocket, Player, PlayerDestroyedMessage, PlayerLoadout,
+    Position2D, SectorChangedMessage, ShipHullChangedMessage, SimPaused,
+};
 
 use crate::gizmos::compute_visible_aabb_with_margin;
 use crate::settings::AppSettings;
@@ -24,6 +30,22 @@ const MIN_SAMPLE_DIST_SQ: f32 = 4.0; // 2.0px
 const TELEPORT_RESET_DIST_SQ: f32 = 180.0 * 180.0;
 const IDLE_CLEAR_SECS: f32 = 0.22;
 const RIBBON_CULL_MARGIN_PX: f32 = 200.0;
+
+/// Returns the stern thruster nozzle offset behind center for each player flagship hull.
+#[must_use]
+pub const fn player_hull_rear_offset(hull: ShipHullId) -> f32 {
+    match hull {
+        ShipHullId::DartMk1 => 14.0,
+        ShipHullId::Valkyrie => 18.0,
+        ShipHullId::Bastion => 24.0,
+        ShipHullId::AegisTitan => 32.0,
+    }
+}
+
+/// Marker on entities that intentionally do not emit a ribbon trail so `attach_ribbon_trails_system`
+/// skips re-scanning them every frame.
+#[derive(Component)]
+pub struct NoRibbonTrail;
 
 /// Fixed-capacity inline ribbon trail ring buffer (zero per-entity `Vec` allocations).
 #[derive(Component, Debug, Clone, Copy)]
@@ -87,6 +109,8 @@ pub struct RibbonBatchState {
     colors: Vec<[f32; 4]>,
     indices: Vec<u32>,
     candidates: Vec<(u8, Entity)>,
+    last_quality: RibbonQuality,
+    mesh_has_geometry: bool,
 }
 
 /// Pure geometry helper emitting a smooth tapering triangle strip for one ribbon trail.
@@ -144,24 +168,75 @@ pub fn append_ribbon_strip(
     }
 }
 
-pub(super) fn init_ribbon_batch_system(
-    mut commands: Commands,
-    assets: Res<VectorAssets>,
-    mut meshes: ResMut<Assets<Mesh>>,
-) {
+/// Builds an empty pre-allocated dynamic ribbon [`Mesh`] with capacity for `MAX_RENDERED_RIBBONS`.
+fn build_empty_ribbon_mesh() -> Mesh {
+    let max_verts = MAX_RENDERED_RIBBONS * MAX_RIBBON_POINTS * 2;
+    let max_indices = MAX_RENDERED_RIBBONS * MAX_RIBBON_POINTS * 6;
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, Vec::<[f32; 3]>::new());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, Vec::<[f32; 3]>::new());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, Vec::<[f32; 2]>::new());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, Vec::<[f32; 4]>::new());
-    mesh.insert_indices(Indices::U32(Vec::new()));
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        Vec::<[f32; 3]>::with_capacity(max_verts),
+    );
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_NORMAL,
+        Vec::<[f32; 3]>::with_capacity(max_verts),
+    );
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_UV_0,
+        Vec::<[f32; 2]>::with_capacity(max_verts),
+    );
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_COLOR,
+        Vec::<[f32; 4]>::with_capacity(max_verts),
+    );
+    mesh.insert_indices(Indices::U32(Vec::with_capacity(max_indices)));
+    mesh
+}
 
-    let mesh_handle = meshes.add(mesh);
+/// Mutates a dynamic ribbon [`Mesh`]'s vertex and index buffers in place without heap allocations.
+pub(crate) fn write_ribbon_buffers_to_mesh(
+    mesh: &mut Mesh,
+    positions: &[[f32; 3]],
+    colors: &[[f32; 4]],
+    indices: &[u32],
+) {
+    let count = positions.len();
+    if let Some(VertexAttributeValues::Float32x3(dst)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+    {
+        dst.clear();
+        dst.extend_from_slice(positions);
+    }
+    if let Some(VertexAttributeValues::Float32x3(dst)) = mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+    {
+        dst.resize(count, [0.0, 0.0, 1.0]);
+    }
+    if let Some(VertexAttributeValues::Float32x2(dst)) = mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0) {
+        dst.resize(count, [0.0, 0.0]);
+    }
+    if let Some(VertexAttributeValues::Float32x4(dst)) = mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR) {
+        dst.clear();
+        dst.extend_from_slice(colors);
+    }
+    if let Some(Indices::U32(dst)) = mesh.indices_mut() {
+        dst.clear();
+        dst.extend_from_slice(indices);
+    }
+}
+
+pub(super) fn init_ribbon_batch_system(
+    mut commands: Commands,
+    assets: Res<VectorAssets>,
+    settings: Res<AppSettings>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let mesh_handle = meshes.add(build_empty_ribbon_mesh());
     commands.spawn((
         RibbonBatchEntity,
+        NoFrustumCulling,
         Mesh2d(mesh_handle.clone()),
         MeshMaterial2d(assets.ribbon_mat.clone()),
         Transform::IDENTITY,
@@ -172,6 +247,8 @@ pub(super) fn init_ribbon_batch_system(
         colors: Vec::with_capacity(MAX_RENDERED_RIBBONS * MAX_RIBBON_POINTS * 2),
         indices: Vec::with_capacity(MAX_RENDERED_RIBBONS * MAX_RIBBON_POINTS * 6),
         candidates: Vec::with_capacity(256),
+        last_quality: settings.graphics.engine_ribbons,
+        mesh_has_geometry: false,
     });
 }
 
@@ -187,6 +264,7 @@ type RibbonAttachQuery<'w, 's> = Query<
     ),
     (
         Without<RibbonTrail>,
+        Without<NoRibbonTrail>,
         Or<(
             With<Player>,
             With<HomingRocket>,
@@ -196,31 +274,49 @@ type RibbonAttachQuery<'w, 's> = Query<
     ),
 >;
 
-pub(super) fn attach_ribbon_trails_system(mut commands: Commands, q: RibbonAttachQuery<'_, '_>) {
+pub(super) fn attach_ribbon_trails_system(
+    mut commands: Commands,
+    loadout: Res<PlayerLoadout>,
+    q: RibbonAttachQuery<'_, '_>,
+) {
     for (entity, player, rocket, fleet, alien) in &q {
         let trail = if player.is_some() {
-            RibbonTrail::new([0.45, 2.5, 3.4], 5.5, 16.0, 2)
+            Some(RibbonTrail::new(
+                [0.45, 2.5, 3.4],
+                5.5,
+                player_hull_rear_offset(loadout.active_hull),
+                2,
+            ))
         } else if rocket.is_some() {
-            RibbonTrail::new([3.4, 1.35, 0.25], 3.6, 6.0, 2)
+            Some(RibbonTrail::new([3.4, 1.35, 0.25], 3.6, 6.0, 2))
         } else if let Some(unit) = fleet {
             match unit.kind {
                 FleetUnitKind::VanguardInterceptor => {
-                    RibbonTrail::new([0.45, 2.2, 3.2], 3.2, 11.0, 1)
+                    Some(RibbonTrail::new([0.45, 2.2, 3.2], 3.2, 11.0, 1))
                 }
-                FleetUnitKind::AegisSupportDrone => RibbonTrail::new([0.25, 2.4, 2.0], 3.0, 8.0, 1),
-                FleetUnitKind::SiegeFrigate => RibbonTrail::new([0.35, 1.8, 3.0], 4.6, 18.0, 1),
+                FleetUnitKind::AegisSupportDrone => {
+                    Some(RibbonTrail::new([0.25, 2.4, 2.0], 3.0, 8.0, 1))
+                }
+                FleetUnitKind::SiegeFrigate => {
+                    Some(RibbonTrail::new([0.35, 1.8, 3.0], 4.6, 18.0, 1))
+                }
             }
         } else if let Some(a) = alien {
             match a.alien_type {
-                AlienType::Swarmer => RibbonTrail::new([3.0, 0.95, 0.25], 2.9, 10.0, 0),
-                AlienType::Skirmisher => RibbonTrail::new([3.0, 2.3, 0.35], 3.1, 14.0, 0),
-                AlienType::Sniper => RibbonTrail::new([3.2, 0.30, 0.55], 3.4, 15.0, 0),
-                _ => continue,
+                AlienType::Swarmer => Some(RibbonTrail::new([3.0, 0.95, 0.25], 2.9, 10.0, 0)),
+                AlienType::Skirmisher => Some(RibbonTrail::new([3.0, 2.3, 0.35], 3.1, 14.0, 0)),
+                AlienType::Sniper => Some(RibbonTrail::new([3.2, 0.30, 0.55], 3.4, 15.0, 0)),
+                _ => None,
             }
         } else {
-            continue;
+            None
         };
-        commands.entity(entity).insert(trail);
+
+        if let Some(ribbon) = trail {
+            commands.entity(entity).insert(ribbon);
+        } else {
+            commands.entity(entity).insert(NoRibbonTrail);
+        }
     }
 }
 
@@ -233,16 +329,20 @@ type RibbonSampleQuery<'w, 's> = Query<
         &'static Position2D,
         &'static Transform,
         Option<&'static DashState>,
+        Has<Player>,
     ),
 >;
 
 #[derive(SystemParam)]
-pub(super) struct RibbonUpdateResources<'w> {
+pub(super) struct RibbonUpdateResources<'w, 's> {
     time: Res<'w, Time>,
     paused: Res<'w, SimPaused>,
     settings: Res<'w, AppSettings>,
     batch: ResMut<'w, RibbonBatchState>,
     meshes: ResMut<'w, Assets<Mesh>>,
+    sector_changed: MessageReader<'w, 's, SectorChangedMessage>,
+    player_destroyed: MessageReader<'w, 's, PlayerDestroyedMessage>,
+    hull_changed: MessageReader<'w, 's, ShipHullChangedMessage>,
 }
 
 pub(super) fn update_and_build_ribbon_mesh_system(
@@ -251,16 +351,54 @@ pub(super) fn update_and_build_ribbon_mesh_system(
     mut batch_vis_q: Query<&mut Visibility, With<RibbonBatchEntity>>,
     mut trails_q: RibbonSampleQuery<'_, '_>,
 ) {
+    // Always fully drain event cursors regardless of pause or RibbonQuality.
+    let sector_warped = res.sector_changed.read().count() > 0;
+    let player_died = res.player_destroyed.read().count() > 0;
+    let new_hull = res.hull_changed.read().last().map(|m| m.hull);
+
+    let mut events_mutated = false;
+    if sector_warped || player_died || new_hull.is_some() {
+        for (_, mut trail, _, _, _, is_player) in &mut trails_q {
+            if sector_warped {
+                if trail.len > 0 {
+                    trail.clear();
+                    events_mutated = true;
+                }
+            } else if is_player {
+                if let Some(hull) = new_hull {
+                    trail.rear_offset = player_hull_rear_offset(hull);
+                    trail.clear();
+                    events_mutated = true;
+                }
+                if player_died && trail.len > 0 {
+                    trail.clear();
+                    events_mutated = true;
+                }
+            }
+        }
+    }
+
     let quality = res.settings.graphics.engine_ribbons;
+    let quality_changed = res.batch.last_quality != quality;
+    res.batch.last_quality = quality;
+
     let max_len = match quality {
         RibbonQuality::Off => {
-            if let Ok(mut vis) = batch_vis_q.single_mut() {
+            if let Ok(mut vis) = batch_vis_q.single_mut()
+                && *vis != Visibility::Hidden
+            {
                 *vis = Visibility::Hidden;
             }
             for (_, mut trail, ..) in &mut trails_q {
                 if trail.len > 0 {
                     trail.clear();
                 }
+            }
+            if (res.batch.mesh_has_geometry || quality_changed)
+                && let Some(mut mesh) = res.meshes.get_mut(&res.batch.mesh_handle)
+            {
+                write_ribbon_buffers_to_mesh(&mut mesh, &[], &[], &[]);
+                res.batch.mesh_has_geometry = false;
             }
             return;
         }
@@ -274,15 +412,19 @@ pub(super) fn update_and_build_ribbon_mesh_system(
         *vis = Visibility::Inherited;
     }
 
-    let dt = res.time.delta_secs();
     let playing = !res.paused.0;
+    if !playing && !quality_changed && !events_mutated {
+        return;
+    }
+
+    let dt = res.time.delta_secs();
     let viewport = camera_q
         .single()
         .ok()
         .map(|(tf, proj)| compute_visible_aabb_with_margin(tf, proj, RIBBON_CULL_MARGIN_PX));
 
     res.batch.candidates.clear();
-    for (entity, mut trail, pos, tf, dash_opt) in &mut trails_q {
+    for (entity, mut trail, pos, tf, dash_opt, _) in &mut trails_q {
         if playing {
             let forward = (tf.rotation * Vec3::X).truncate().normalize_or(Vec2::X);
             let nozzle = pos.0 - forward * trail.rear_offset;
@@ -321,11 +463,11 @@ pub(super) fn update_and_build_ribbon_mesh_system(
         }
     }
 
-    // Prioritize Player & Homing Rockets (2) > Fleet (1) > Aliens (0), capped at MAX_RENDERED_RIBBONS.
+    // Prioritize Player & Homing Rockets (2) > Fleet (1) > Aliens (0), deterministic Entity tie-break.
     if res.batch.candidates.len() > MAX_RENDERED_RIBBONS {
         res.batch
             .candidates
-            .sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
+            .sort_unstable_by_key(|&(prio, entity)| (std::cmp::Reverse(prio), entity));
         res.batch.candidates.truncate(MAX_RENDERED_RIBBONS);
     }
 
@@ -335,6 +477,8 @@ pub(super) fn update_and_build_ribbon_mesh_system(
         ref mut colors,
         ref mut indices,
         ref candidates,
+        ref mut mesh_has_geometry,
+        ..
     } = *res.batch;
 
     positions.clear();
@@ -354,13 +498,12 @@ pub(super) fn update_and_build_ribbon_mesh_system(
         }
     }
 
-    if let Some(mut mesh) = res.meshes.get_mut(mesh_handle) {
-        let count = positions.len();
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions.clone());
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; count]);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; count]);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors.clone());
-        mesh.insert_indices(Indices::U32(indices.clone()));
+    let has_geo = !positions.is_empty();
+    if has_geo || *mesh_has_geometry || quality_changed {
+        if let Some(mut mesh) = res.meshes.get_mut(mesh_handle) {
+            write_ribbon_buffers_to_mesh(&mut mesh, positions, colors, indices);
+        }
+        *mesh_has_geometry = has_geo;
     }
 }
 
@@ -427,5 +570,71 @@ mod tests {
         assert_eq!(trail.len, MAX_RIBBON_POINTS);
         assert_eq!(trail.points[0], Vec2::new(19.0, 0.0));
         assert_eq!(trail.points[MAX_RIBBON_POINTS - 1], Vec2::new(6.0, 0.0));
+    }
+
+    #[test]
+    fn in_place_ribbon_mesh_rebuild_preserves_attribute_length_parity() {
+        let mut mesh = build_empty_ribbon_mesh();
+
+        // 0 trails -> all buffers empty with parity
+        write_ribbon_buffers_to_mesh(&mut mesh, &[], &[], &[]);
+        assert_eq!(mesh.count_vertices(), 0);
+        assert!(matches!(mesh.indices(), Some(Indices::U32(v)) if v.is_empty()));
+
+        // Non-empty trail -> NORMAL, UV_0, POSITION, COLOR all match exact vertex count
+        let mut pos = Vec::new();
+        let mut col = Vec::new();
+        let mut idx = Vec::new();
+        let pts = [
+            Vec2::new(40.0, 0.0),
+            Vec2::new(20.0, 0.0),
+            Vec2::new(0.0, 0.0),
+        ];
+        append_ribbon_strip(&mut pos, &mut col, &mut idx, &pts, 4.0, [0.4, 2.2, 3.4]);
+        write_ribbon_buffers_to_mesh(&mut mesh, &pos, &col, &idx);
+
+        let expected_verts = pts.len() * 2;
+        assert_eq!(mesh.count_vertices(), expected_verts);
+        let Some(VertexAttributeValues::Float32x3(normals)) =
+            mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
+        else {
+            panic!("missing Float32x3 NORMAL");
+        };
+        let Some(VertexAttributeValues::Float32x2(uvs)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+        else {
+            panic!("missing Float32x2 UV_0");
+        };
+        let Some(VertexAttributeValues::Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("missing Float32x4 COLOR");
+        };
+        assert_eq!(normals.len(), expected_verts);
+        assert_eq!(uvs.len(), expected_verts);
+        assert_eq!(colors.len(), expected_verts);
+        assert!(normals.iter().all(|n| *n == [0.0, 0.0, 1.0]));
+        assert!(uvs.iter().all(|u| *u == [0.0, 0.0]));
+
+        // Shrinking back to 0 trails clears all attributes cleanly
+        write_ribbon_buffers_to_mesh(&mut mesh, &[], &[], &[]);
+        assert_eq!(mesh.count_vertices(), 0);
+        let Some(VertexAttributeValues::Float32x3(normals)) =
+            mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
+        else {
+            panic!("missing Float32x3 NORMAL");
+        };
+        let Some(VertexAttributeValues::Float32x2(uvs)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+        else {
+            panic!("missing Float32x2 UV_0");
+        };
+        assert!(normals.is_empty());
+        assert!(uvs.is_empty());
+    }
+
+    #[test]
+    fn player_hull_rear_offsets_match_hull_stern_nozzles() {
+        assert_eq!(player_hull_rear_offset(ShipHullId::DartMk1), 14.0);
+        assert_eq!(player_hull_rear_offset(ShipHullId::Valkyrie), 18.0);
+        assert_eq!(player_hull_rear_offset(ShipHullId::Bastion), 24.0);
+        assert_eq!(player_hull_rear_offset(ShipHullId::AegisTitan), 32.0);
     }
 }

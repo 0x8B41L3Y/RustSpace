@@ -31,6 +31,8 @@ pub struct AlienHitMessage {
     pub alien_entity: Entity,
     pub alien_id: u64,
     pub position: Vec2,
+    /// Optional world-space origin/impact point of the incoming attack for directional VFX.
+    pub hit_origin: Option<Vec2>,
     pub damage: f32,
     pub shield_damage: f32,
     pub hp_damage: f32,
@@ -50,6 +52,8 @@ pub struct AlienDestroyedMessage {
 #[derive(Message, Debug, Clone, Copy, PartialEq)]
 pub struct PlayerHitMessage {
     pub position: Vec2,
+    /// Optional world-space origin/impact point of the incoming attack for directional VFX.
+    pub hit_origin: Option<Vec2>,
     pub damage: f32,
     pub shield_damage: f32,
     pub hp_damage: f32,

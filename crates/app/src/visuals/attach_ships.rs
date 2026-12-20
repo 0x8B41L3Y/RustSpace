@@ -8,6 +8,7 @@ use sim::{
 };
 
 use crate::settings::AppSettings;
+use crate::shaders::HullTintAssets;
 use crate::vfx::{ExpandingRingVfx, spawn_ambient_light_pool_child};
 
 use super::PlayerHullAccent;
@@ -41,10 +42,12 @@ fn apply_player_hull_visuals(
                 ));
                 parent.spawn((
                     PlayerHullAccent,
-                    EngineFlameCone::new(Vec2::new(-14.0, 0.0), 1.0),
+                    EngineFlameCone::new(Vec2::new(-14.0, 0.0), 1.0, true),
                     Mesh2d(assets.engine_flame_cone_mesh.clone()),
                     MeshMaterial2d(assets.ribbon_mat.clone()),
-                    Transform::from_xyz(-14.0, 0.0, -0.2),
+                    Transform::from_xyz(-14.0, 0.0, -0.2)
+                        .with_scale(EngineFlameCone::resting_scale(1.0)),
+                    Visibility::Inherited,
                 ));
             }
             ShipHullId::Valkyrie => {
@@ -57,10 +60,12 @@ fn apply_player_hull_visuals(
                     ));
                     parent.spawn((
                         PlayerHullAccent,
-                        EngineFlameCone::new(Vec2::new(-18.0, y), 0.72),
+                        EngineFlameCone::new(Vec2::new(-18.0, y), 0.72, true),
                         Mesh2d(assets.engine_flame_cone_mesh.clone()),
                         MeshMaterial2d(assets.ribbon_mat.clone()),
-                        Transform::from_xyz(-18.0, y, -0.2),
+                        Transform::from_xyz(-18.0, y, -0.2)
+                            .with_scale(EngineFlameCone::resting_scale(0.72)),
+                        Visibility::Inherited,
                     ));
                 }
             }
@@ -79,10 +84,12 @@ fn apply_player_hull_visuals(
                 ));
                 parent.spawn((
                     PlayerHullAccent,
-                    EngineFlameCone::new(Vec2::new(-24.0, 0.0), 1.25),
+                    EngineFlameCone::new(Vec2::new(-24.0, 0.0), 1.25, true),
                     Mesh2d(assets.engine_flame_cone_mesh.clone()),
                     MeshMaterial2d(assets.ribbon_mat.clone()),
-                    Transform::from_xyz(-24.0, 0.0, -0.2),
+                    Transform::from_xyz(-24.0, 0.0, -0.2)
+                        .with_scale(EngineFlameCone::resting_scale(1.25)),
+                    Visibility::Inherited,
                 ));
             }
             ShipHullId::AegisTitan => {
@@ -102,10 +109,12 @@ fn apply_player_hull_visuals(
                 }
                 parent.spawn((
                     PlayerHullAccent,
-                    EngineFlameCone::new(Vec2::new(-32.0, 0.0), 1.55),
+                    EngineFlameCone::new(Vec2::new(-32.0, 0.0), 1.55, true),
                     Mesh2d(assets.engine_flame_cone_mesh.clone()),
                     MeshMaterial2d(assets.ribbon_mat.clone()),
-                    Transform::from_xyz(-32.0, 0.0, -0.2),
+                    Transform::from_xyz(-32.0, 0.0, -0.2)
+                        .with_scale(EngineFlameCone::resting_scale(1.55)),
+                    Visibility::Inherited,
                 ));
             }
         });
@@ -152,6 +161,7 @@ pub fn swap_player_hull_visuals_on_change(
 pub fn attach_alien_visuals(
     mut commands: Commands,
     assets: Res<VectorAssets>,
+    hull_tint: Res<HullTintAssets>,
     settings: Res<AppSettings>,
     alien_q: Query<(Entity, &Alien), Without<Mesh2d>>,
 ) {
@@ -167,7 +177,7 @@ pub fn attach_alien_visuals(
             AlienType::Mite => assets.mite_mesh.clone(),
             AlienType::Sapper => assets.sapper_mesh.clone(),
         };
-        let mat = assets.vertex_color_mat.clone();
+        let mat = hull_tint.normal_mat.clone();
 
         let mut cmd = commands.entity(entity);
         cmd.insert((Mesh2d(mesh), MeshMaterial2d(mat)));
@@ -254,8 +264,14 @@ pub fn attach_ambient_ship_visuals(
 pub fn attach_fleet_unit_visuals(
     mut commands: Commands,
     assets: Res<VectorAssets>,
+    settings: Res<AppSettings>,
     fleet_q: Query<(Entity, &FleetUnit), Without<Mesh2d>>,
 ) {
+    let flame_vis = if settings.graphics.articulated_parts {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
     for (entity, unit) in &fleet_q {
         match unit.kind {
             FleetUnitKind::VanguardInterceptor => {
@@ -267,10 +283,12 @@ pub fn attach_fleet_unit_visuals(
                     ))
                     .with_children(|parent| {
                         parent.spawn((
-                            EngineFlameCone::new(Vec2::new(-11.0, 0.0), 0.65),
+                            EngineFlameCone::new(Vec2::new(-11.0, 0.0), 0.65, false),
                             Mesh2d(assets.engine_flame_cone_mesh.clone()),
                             MeshMaterial2d(assets.ribbon_mat.clone()),
-                            Transform::from_xyz(-11.0, 0.0, -0.2),
+                            Transform::from_xyz(-11.0, 0.0, -0.2)
+                                .with_scale(EngineFlameCone::resting_scale(0.65)),
+                            flame_vis,
                         ));
                     });
             }
@@ -310,10 +328,12 @@ pub fn attach_fleet_unit_visuals(
                             Transform::from_xyz(2.0, 0.0, 0.7),
                         ));
                         parent.spawn((
-                            EngineFlameCone::new(Vec2::new(-21.0, 0.0), 0.95),
+                            EngineFlameCone::new(Vec2::new(-21.0, 0.0), 0.95, false),
                             Mesh2d(assets.engine_flame_cone_mesh.clone()),
                             MeshMaterial2d(assets.ribbon_mat.clone()),
-                            Transform::from_xyz(-21.0, 0.0, -0.2),
+                            Transform::from_xyz(-21.0, 0.0, -0.2)
+                                .with_scale(EngineFlameCone::resting_scale(0.95)),
+                            flame_vis,
                         ));
                     });
             }

@@ -175,6 +175,24 @@ pub(super) fn handle_ui_button_clicks(
     };
     click.propagate(false);
 
+    // Mandatory choice modals block every background/overlay HUD action until explicitly resolved.
+    match res.ui_state.active_modal {
+        ActiveModal::GraphicsFirstBoot
+            if !matches!(action, UiAction::ChooseFirstBootGraphicsPreset(_)) =>
+        {
+            return;
+        }
+        ActiveModal::DefenseVictory
+            if !matches!(
+                action,
+                UiAction::ExtractDefenseGate | UiAction::ContinueDefenseEndless
+            ) =>
+        {
+            return;
+        }
+        _ => {}
+    }
+
     let result = match action {
         UiAction::ToggleControlMode
         | UiAction::ToggleControls

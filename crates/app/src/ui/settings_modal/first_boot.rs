@@ -143,6 +143,7 @@ fn spawn_preset_card(parent: &mut ChildSpawnerCommands, preset: GraphicsPreset) 
                     value_color,
                 );
                 spawn_stat_row(specs, "Trails", gfx.engine_ribbons.label(), value_color);
+                spawn_stat_row(specs, "Light Pools", gfx.light_pools.label(), value_color);
                 spawn_stat_row(
                     specs,
                     "Articulated Parts",

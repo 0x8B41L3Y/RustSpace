@@ -32,7 +32,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     let angle = atan2(centered.y, centered.x);
-    let edge_fade = smoothstep(1.0, 0.62, r);
+    let edge_fade = 1.0 - smoothstep(0.62, 1.0, r);
 
     var rgb = vec3<f32>(0.0);
     var alpha = 0.0;
@@ -45,8 +45,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let pulse = 0.88 + 0.12 * sin(t * speed * 3.1);
 
         let nucleus = exp(-r * r * 7.5);
-        let rim = exp(-pow((r - 0.68) / 0.16, 2.0));
-        let body = smoothstep(1.0, 0.20, r);
+        let rim_d = (r - 0.68) / 0.16;
+        let rim = exp(-(rim_d * rim_d));
+        let body = 1.0 - smoothstep(0.20, 1.0, r);
 
         rgb = mix(u.rim_color.rgb, u.core_color.rgb, clamp(nucleus * 1.15 + plasma * 0.45, 0.0, 1.0));
         rgb += vec3<f32>(1.0, 0.98, 0.95) * (nucleus * 0.85);
@@ -56,12 +57,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         // Mode 1: Swirling logarithmic spiral jump-gate vortex
         let safe_r = max(r, 0.035);
         let spiral = angle + log(safe_r) * 3.8 - t * speed * 2.4;
-        let arm_a = pow(0.5 + 0.5 * sin(spiral * 3.0), 1.8);
-        let arm_b = pow(0.5 + 0.5 * cos(spiral * 5.0 + t * speed * 1.3), 2.2);
+        let arm_a = pow(max(0.5 + 0.5 * sin(spiral * 3.0), 0.0), 1.8);
+        let arm_b = pow(max(0.5 + 0.5 * cos(spiral * 5.0 + t * speed * 1.3), 0.0), 2.2);
         let arms = clamp(arm_a * 0.75 + arm_b * 0.45, 0.0, 1.0);
 
         let event_horizon = smoothstep(0.10, 0.36, r);
-        let rim = exp(-pow((r - 0.76) / 0.13, 2.0));
+        let rim_d = (r - 0.76) / 0.13;
+        let rim = exp(-(rim_d * rim_d));
         let shimmer = 0.90 + 0.10 * sin(r * 18.0 - t * speed * 4.5);
 
         rgb = mix(u.core_color.rgb, u.rim_color.rgb, smoothstep(0.20, 0.82, r));

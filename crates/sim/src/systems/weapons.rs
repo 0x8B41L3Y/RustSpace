@@ -193,6 +193,7 @@ pub fn player_weapons_and_abilities_system(
                             Faction::Player,
                             Some(player_entity),
                             target_entity,
+                            Some(player_pos),
                             rail_dmg,
                             selected,
                             now_secs,
@@ -378,6 +379,7 @@ pub fn player_weapons_and_abilities_system(
                                 alien_entity: entity,
                                 alien_id: id,
                                 position: pos.0,
+                                hit_origin: Some(player_pos),
                                 damage: effect.shield_stripped,
                                 shield_damage: effect.shield_stripped,
                                 hp_damage: 0.0,
@@ -387,6 +389,7 @@ pub fn player_weapons_and_abilities_system(
                         if player.is_some() {
                             hit_msgs.player_hit.write(PlayerHitMessage {
                                 position: pos.0,
+                                hit_origin: Some(player_pos),
                                 damage: effect.shield_stripped,
                                 shield_damage: effect.shield_stripped,
                                 hp_damage: 0.0,
