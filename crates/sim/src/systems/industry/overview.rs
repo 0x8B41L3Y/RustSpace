@@ -320,6 +320,7 @@ fn snapshot_live_sector(
 
         let (vanguards, aegis_drones, frigates) = count_outpost_defenders(
             hub_id,
+            live_hubs.len(),
             live_garrison.iter().copied(),
             live_sweepers.iter().copied(),
         );
@@ -473,6 +474,7 @@ fn snapshot_saved_sector(
 
                 let (vanguards, aegis_drones, frigates) = count_outpost_defenders(
                     st.structure_id,
+                    sec_hub_ids.len(),
                     data.garrison_units
                         .iter()
                         .filter(|u| u.hp > 0.0)

@@ -14,19 +14,19 @@ pub const DEFAULT_SPATIAL_CELL_SIZE: f32 = 256.0;
 /// Buckets are retained across [`SpatialGrid::clear`] calls to avoid per-tick
 /// heap allocations in high-entity simulations.
 #[derive(Debug, Clone)]
-pub struct SpatialGrid<Id: Copy + Eq> {
+pub struct SpatialGrid<Id: Copy + Eq + Ord> {
     cell_size: f32,
     inv_cell_size: f32,
     cells: HashMap<(i32, i32), Vec<Id>>,
 }
 
-impl<Id: Copy + Eq> Default for SpatialGrid<Id> {
+impl<Id: Copy + Eq + Ord> Default for SpatialGrid<Id> {
     fn default() -> Self {
         Self::new(DEFAULT_SPATIAL_CELL_SIZE)
     }
 }
 
-impl<Id: Copy + Eq> SpatialGrid<Id> {
+impl<Id: Copy + Eq + Ord> SpatialGrid<Id> {
     /// Creates a new spatial grid with the given positive `cell_size`.
     /// Falls back to [`DEFAULT_SPATIAL_CELL_SIZE`] if `cell_size` is non-positive or non-finite.
     #[must_use]
@@ -58,14 +58,19 @@ impl<Id: Copy + Eq> SpatialGrid<Id> {
 
     /// Inserts `id` into every cell overlapped by the circle's axis-aligned bounding box
     /// `[pos.x - r, pos.x + r] x [pos.y - r, pos.y + r]`.
+    /// Ignores non-finite coordinates or non-finite/negative radii.
     pub fn insert(&mut self, id: Id, pos: Position, radius: f32) {
-        let r = if radius.is_finite() {
-            radius.max(0.0)
-        } else {
-            0.0
+        if !pos.x.is_finite() || !pos.y.is_finite() || !radius.is_finite() || radius < 0.0 {
+            return;
+        }
+        let Some((min_cx, max_cx, min_cy, max_cy)) = self.aabb_cell_range(
+            pos.x - radius,
+            pos.x + radius,
+            pos.y - radius,
+            pos.y + radius,
+        ) else {
+            return;
         };
-        let (min_cx, max_cx, min_cy, max_cy) =
-            self.aabb_cell_range(pos.x - r, pos.x + r, pos.y - r, pos.y + r);
 
         for cy in min_cy..=max_cy {
             for cx in min_cx..=max_cx {
@@ -76,40 +81,49 @@ impl<Id: Copy + Eq> SpatialGrid<Id> {
 
     /// Populates `out` with deduplicated candidate IDs from all cells overlapping
     /// the circle centered at `center` with `radius`. Clears `out` first.
+    /// Returns empty results if coordinates or radius are non-finite or radius is negative.
     pub fn query_radius(&self, center: Position, radius: f32, out: &mut Vec<Id>) {
         out.clear();
-        let r = if radius.is_finite() {
-            radius.max(0.0)
-        } else {
-            0.0
+        if !center.x.is_finite() || !center.y.is_finite() || !radius.is_finite() || radius < 0.0 {
+            return;
+        }
+        let Some((min_cx, max_cx, min_cy, max_cy)) = self.aabb_cell_range(
+            center.x - radius,
+            center.x + radius,
+            center.y - radius,
+            center.y + radius,
+        ) else {
+            return;
         };
-        let (min_cx, max_cx, min_cy, max_cy) =
-            self.aabb_cell_range(center.x - r, center.x + r, center.y - r, center.y + r);
 
         self.collect_cells(min_cx, max_cx, min_cy, max_cy, out);
     }
 
     /// Populates `out` with deduplicated candidate IDs from all cells overlapping
     /// the padded axis-aligned bounding box of the line segment `start..=end`. Clears `out` first.
+    /// Returns empty results if any endpoint or padding is non-finite or padding is negative.
     pub fn query_segment(&self, start: Position, end: Position, padding: f32, out: &mut Vec<Id>) {
         out.clear();
-        let pad = if padding.is_finite() {
-            padding.max(0.0)
-        } else {
-            0.0
+        if !start.x.is_finite()
+            || !start.y.is_finite()
+            || !end.x.is_finite()
+            || !end.y.is_finite()
+            || !padding.is_finite()
+            || padding < 0.0
+        {
+            return;
+        }
+        let min_x = start.x.min(end.x) - padding;
+        let max_x = start.x.max(end.x) + padding;
+        let min_y = start.y.min(end.y) - padding;
+        let max_y = start.y.max(end.y) + padding;
+
+        let Some((min_cx, max_cx, min_cy, max_cy)) =
+            self.aabb_cell_range(min_x, max_x, min_y, max_y)
+        else {
+            return;
         };
-        let min_x = start.x.min(end.x) - pad;
-        let max_x = start.x.max(end.x) + pad;
-        let min_y = start.y.min(end.y) - pad;
-        let max_y = start.y.max(end.y) + pad;
-
-        let (min_cx, max_cx, min_cy, max_cy) = self.aabb_cell_range(min_x, max_x, min_y, max_y);
         self.collect_cells(min_cx, max_cx, min_cy, max_cy, out);
-    }
-
-    #[inline]
-    fn cell_coord(&self, coord: f32) -> i32 {
-        (coord * self.inv_cell_size).floor() as i32
     }
 
     #[inline]
@@ -119,26 +133,37 @@ impl<Id: Copy + Eq> SpatialGrid<Id> {
         max_x: f32,
         min_y: f32,
         max_y: f32,
-    ) -> (i32, i32, i32, i32) {
-        (
-            self.cell_coord(min_x),
-            self.cell_coord(max_x),
-            self.cell_coord(min_y),
-            self.cell_coord(max_y),
-        )
+    ) -> Option<(i32, i32, i32, i32)> {
+        let s_min_x = min_x * self.inv_cell_size;
+        let s_max_x = max_x * self.inv_cell_size;
+        let s_min_y = min_y * self.inv_cell_size;
+        let s_max_y = max_y * self.inv_cell_size;
+        if !s_min_x.is_finite()
+            || !s_max_x.is_finite()
+            || !s_min_y.is_finite()
+            || !s_max_y.is_finite()
+        {
+            return None;
+        }
+        Some((
+            s_min_x.floor() as i32,
+            s_max_x.floor() as i32,
+            s_min_y.floor() as i32,
+            s_max_y.floor() as i32,
+        ))
     }
 
     fn collect_cells(&self, min_cx: i32, max_cx: i32, min_cy: i32, max_cy: i32, out: &mut Vec<Id>) {
         for cy in min_cy..=max_cy {
             for cx in min_cx..=max_cx {
                 if let Some(bucket) = self.cells.get(&(cx, cy)) {
-                    for &id in bucket {
-                        if !out.contains(&id) {
-                            out.push(id);
-                        }
-                    }
+                    out.extend_from_slice(bucket);
                 }
             }
+        }
+        if out.len() > 1 {
+            out.sort_unstable();
+            out.dedup();
         }
     }
 }
@@ -245,5 +270,77 @@ mod tests {
         let mut out = Vec::new();
         grid.query_radius(Position::new(-150.0, -300.0), 30.0, &mut out);
         assert_eq!(out, vec![5]);
+    }
+
+    #[test]
+    fn non_finite_and_negative_inputs_are_ignored_safely_with_multi_cell_dedup() {
+        let mut grid: SpatialGrid<u32> = SpatialGrid::new(100.0);
+        // Valid multi-cell entities (each overlaps multiple 100x100 cells)
+        grid.insert(10, Position::new(100.0, 100.0), 60.0);
+        grid.insert(20, Position::new(150.0, 150.0), 75.0);
+
+        // Non-finite coords, radii, and negative radii must be ignored without panicking/hanging
+        grid.insert(91, Position::new(f32::NAN, 100.0), 20.0);
+        grid.insert(92, Position::new(100.0, f32::INFINITY), 20.0);
+        grid.insert(93, Position::new(f32::NEG_INFINITY, 100.0), 20.0);
+        grid.insert(94, Position::new(100.0, 100.0), f32::NAN);
+        grid.insert(95, Position::new(100.0, 100.0), f32::INFINITY);
+        grid.insert(96, Position::new(100.0, 100.0), -10.0);
+        grid.insert(97, Position::new(f32::MAX, f32::MAX), f32::MAX);
+
+        let mut out = vec![999];
+        grid.query_radius(Position::new(f32::NAN, 100.0), 200.0, &mut out);
+        assert!(out.is_empty());
+        out.push(999);
+        grid.query_radius(Position::new(100.0, 100.0), f32::INFINITY, &mut out);
+        assert!(out.is_empty());
+        out.push(999);
+        grid.query_radius(Position::new(100.0, 100.0), -5.0, &mut out);
+        assert!(out.is_empty());
+
+        out.push(999);
+        grid.query_segment(
+            Position::new(f32::NAN, 0.0),
+            Position::new(200.0, 200.0),
+            20.0,
+            &mut out,
+        );
+        assert!(out.is_empty());
+        out.push(999);
+        grid.query_segment(
+            Position::new(0.0, 0.0),
+            Position::new(f32::INFINITY, 200.0),
+            20.0,
+            &mut out,
+        );
+        assert!(out.is_empty());
+        out.push(999);
+        grid.query_segment(
+            Position::new(0.0, 0.0),
+            Position::new(200.0, 200.0),
+            f32::INFINITY,
+            &mut out,
+        );
+        assert!(out.is_empty());
+        out.push(999);
+        grid.query_segment(
+            Position::new(0.0, 0.0),
+            Position::new(200.0, 200.0),
+            -1.0,
+            &mut out,
+        );
+        assert!(out.is_empty());
+
+        // Valid multi-cell queries still find only valid entries, deduplicated cleanly
+        grid.query_radius(Position::new(125.0, 125.0), 150.0, &mut out);
+        assert_eq!(out, vec![10, 20]);
+
+        grid.query_segment(
+            Position::new(0.0, 0.0),
+            Position::new(300.0, 300.0),
+            50.0,
+            &mut out,
+        );
+        assert_eq!(out, vec![10, 20]);
     }
 }

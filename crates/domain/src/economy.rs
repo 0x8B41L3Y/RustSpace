@@ -5,7 +5,7 @@ use crate::config::{
     MAX_UPGRADE_TIER, UPGRADE_BASE_CREDIT_COST, UPGRADE_BASE_SCRAP_COST, UPGRADE_STAT_MULTIPLIER,
     item_catalog,
 };
-use crate::models::{InventoryItem, ItemType, ShopItem};
+use crate::models::{InventoryItem, ItemStats, ItemType, ShopItem};
 
 /// Filter category for shop listings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -95,6 +95,22 @@ pub fn calculate_upgraded_item(item: &InventoryItem) -> Option<InventoryItem> {
     }
 
     Some(upgraded)
+}
+
+/// Derives authoritative [`ItemStats`] for a catalog [`ShopItem`] at `tier` (`1..=MAX_UPGRADE_TIER`),
+/// applying [`UPGRADE_STAT_MULTIPLIER`] identically to [`calculate_upgraded_item`].
+#[must_use]
+pub fn calculate_item_stats_for_tier(cat_item: &ShopItem, tier: u8) -> ItemStats {
+    let mut item = InventoryItem::from(cat_item.clone());
+    let clamped_tier = tier.clamp(1, MAX_UPGRADE_TIER);
+    while item.tier < clamped_tier {
+        if let Some(next) = calculate_upgraded_item(&item) {
+            item = next;
+        } else {
+            break;
+        }
+    }
+    item.stats
 }
 
 /// Formats credits into a compact HUD label (e.g. `2500` -> `"3k"`, `100000` -> `"100k"`).

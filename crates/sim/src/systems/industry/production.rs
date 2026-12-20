@@ -222,7 +222,6 @@ pub fn mining_hub_and_bots_system(
                         ore_msgs.write(OreDepositedMessage {
                             hub_pos: hub.pos,
                             amount: deposited,
-                            from_offscreen: false,
                         });
                         bot.cargo_ore = 0;
                     }

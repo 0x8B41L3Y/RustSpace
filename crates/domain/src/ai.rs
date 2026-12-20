@@ -1,8 +1,8 @@
 //! Pure alien AI behavior: detection, safe-zone retreat, chase velocity,
 //! tangential orbit/strafing for Skirmisher & Sniper, and shooting checks.
 
-use crate::math::{calculate_angle, distance, normalize_vector};
-use crate::models::{AlienBehavior, AlienType, Position, Rect, Velocity};
+use crate::math::{distance, normalize_vector};
+use crate::models::{AlienBehavior, AlienType, Position, Velocity};
 use crate::sector::SectorId;
 
 pub const SWARMER_LUNGE_TRIGGER_RANGE: f32 = 280.0;
@@ -91,19 +91,6 @@ pub fn determine_alien_behavior(
     }
 }
 
-/// Returns `true` if `current_behavior != new_behavior`.
-#[must_use]
-pub const fn should_transition_behavior(
-    current_behavior: AlienBehavior,
-    new_behavior: AlienBehavior,
-) -> bool {
-    !matches!(
-        (current_behavior, new_behavior),
-        (AlienBehavior::Chasing, AlienBehavior::Chasing)
-            | (AlienBehavior::Wandering, AlienBehavior::Wandering)
-    )
-}
-
 /// Computes direct chase velocity from `alien_pos` toward `player_pos`.
 #[must_use]
 pub fn calculate_chase_velocity(
@@ -180,35 +167,6 @@ pub fn should_alien_shoot(
         return false;
     }
     distance(alien_pos, player_pos) <= shooting_range
-}
-
-/// Returns `true` if `pos` lies inside `area`.
-#[must_use]
-pub fn is_position_in_area(pos: Position, area: Rect) -> bool {
-    area.contains(pos)
-}
-
-/// Distance between `alien_pos` and `player_pos`.
-#[must_use]
-pub fn distance_to_player(alien_pos: Position, player_pos: Position) -> f32 {
-    distance(alien_pos, player_pos)
-}
-
-/// Returns `true` if the alien can see the player (within `detection_range` and not in base).
-#[must_use]
-pub fn can_see_player(
-    alien_pos: Position,
-    player_pos: Position,
-    detection_range: f32,
-    player_in_base: bool,
-) -> bool {
-    !player_in_base && distance(alien_pos, player_pos) <= detection_range
-}
-
-/// Helper to compute angle from alien to player.
-#[must_use]
-pub fn angle_to_player(alien_pos: Position, player_pos: Position) -> f32 {
-    calculate_angle(alien_pos, player_pos)
 }
 
 /// Candidate ally evaluated by an `AegisWeaver` for shield tether regeneration.
@@ -291,10 +249,6 @@ mod tests {
 
         let chase = determine_alien_behavior(alien, player, 800.0, false, AlienBehavior::Wandering);
         assert_eq!(chase.behavior, AlienBehavior::Chasing);
-        assert!(should_transition_behavior(
-            AlienBehavior::Wandering,
-            chase.behavior
-        ));
 
         let retreat = determine_alien_behavior(alien, player, 800.0, true, AlienBehavior::Chasing);
         assert_eq!(retreat.behavior, AlienBehavior::Wandering);

@@ -17,9 +17,8 @@ use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::ai::{FleetAiSnapshot, FleetCombatantsQuery, find_nearest_hostile_in_radius};
 use super::{
-    FLEET_ARRIVAL_RADIUS, FLEET_ENGAGE_SCAN_RANGE, GARRISON_INTERCEPT_RADIUS,
-    SWEEP_EXPANDED_SCAN_RADIUS, SWEEP_SCAN_RADIUS, SWEEP_WAYPOINT_ARRIVAL_RADIUS,
-    default_order_for_stance,
+    FLEET_ARRIVAL_RADIUS, FLEET_ENGAGE_SCAN_RANGE, GARRISON_INTERCEPT_RADIUS, SWEEP_SCAN_RADIUS,
+    SWEEP_WAYPOINT_ARRIVAL_RADIUS, default_order_for_stance,
 };
 
 pub(super) struct GoalContext<'a, 'w, 's> {
@@ -71,21 +70,12 @@ pub(super) fn resolve_sweep_goal(
             advance_sweep_waypoint(snap.pos, ctx.world_rect, next_patrol_index)
         }
     } else {
-        // Expanding SpatialIndex rings -> O(1) 6-quadrant sample fallback -> 6-point patrol grid
+        // Local SpatialIndex scan -> O(1) 6-quadrant enemy sample fallback -> 6-point patrol grid
         let mut sweep_target = nearest_hostile;
         if sweep_target.is_none() {
             sweep_target = find_nearest_hostile_in_radius(
                 snap.pos,
                 SWEEP_SCAN_RADIUS,
-                ctx.spatial_index,
-                ctx.combatants_q,
-                nearby,
-            );
-        }
-        if sweep_target.is_none() {
-            sweep_target = find_nearest_hostile_in_radius(
-                snap.pos,
-                SWEEP_EXPANDED_SCAN_RADIUS,
                 ctx.spatial_index,
                 ctx.combatants_q,
                 nearby,
@@ -133,7 +123,13 @@ pub(super) fn resolve_garrison_goal(
     combat_target: &mut Option<(Entity, Vec2, f32)>,
 ) -> Vec2 {
     let is_support = stats.shield_heal_rate > 0.0;
-    if let Some(&hub_pos) = ctx.live_hubs.get(&hub_id) {
+    let resolved_hub_pos = ctx.live_hubs.get(&hub_id).copied().or_else(|| {
+        ctx.live_hubs.values().copied().min_by(|a, b| {
+            a.distance_squared(snap.pos)
+                .total_cmp(&b.distance_squared(snap.pos))
+        })
+    });
+    if let Some(hub_pos) = resolved_hub_pos {
         let orbit_radius = 180.0 + ((snap.id % 5) as f32) * 25.0;
         let orbit_angle = ctx.elapsed * 0.35 + (snap.id as f32) * 1.15;
         let patrol_pos = to_bevy_vec2(calculate_garrison_patrol_position(

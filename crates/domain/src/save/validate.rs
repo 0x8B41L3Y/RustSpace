@@ -2,6 +2,7 @@
 
 use crate::config::{BASE_SAFE_ZONE, MAX_UPGRADE_TIER, item_catalog, reactor_core_catalog};
 use crate::defense::has_defense_gate_mastery;
+use crate::economy::calculate_item_stats_for_tier;
 use crate::equipment::{
     calculate_effective_max_shield, calculate_equipment_bonuses, trim_loadout_for_hull,
 };
@@ -10,8 +11,9 @@ use crate::fleet::{
     fleet_unit_stats, hull_command_capacity,
 };
 use crate::industry::{
-    MAX_MINING_HUB_TIER, SavedOffscreenRaid, SavedSectorRaidState, SavedSectorState,
-    sector_supports_outposts, structure_max_pools_with_mastery,
+    MAX_MINING_HUB_TIER, MAX_OFFSCREEN_RAID_POWER, MAX_OFFSCREEN_RAIDERS, SavedOffscreenRaid,
+    SavedSectorRaidState, SavedSectorState, StructureKind, sector_supports_outposts,
+    structure_max_pools_with_mastery,
 };
 use crate::models::{ItemType, ShieldModulatorId, WeaponEmitterId};
 use crate::movement::clamp_to_world_bounds;
@@ -34,6 +36,13 @@ fn check_non_negative_finite(val: f32, field: &'static str) -> Result<(), SaveVa
     Ok(())
 }
 
+fn check_non_negative_finite_f64(val: f64, field: &'static str) -> Result<(), SaveValidationError> {
+    if !val.is_finite() || val < 0.0 {
+        return Err(SaveValidationError::NonFiniteOrNegativeStat(field));
+    }
+    Ok(())
+}
+
 /// Validates every invariant on a [`SaveData`] payload and normalizes/clamps coordinates & loadout.
 pub fn validate_and_normalize_save_data(
     mut data: SaveData,
@@ -48,7 +57,7 @@ pub fn validate_and_normalize_save_data(
         check_non_negative_finite(unit.shield, "fleet_units.shield")?;
     }
     for sector_state in &data.sector_outposts {
-        check_non_negative_finite(
+        check_non_negative_finite_f64(
             sector_state.last_sim_elapsed_secs,
             "sector_outposts.last_sim_elapsed_secs",
         )?;
@@ -76,13 +85,6 @@ pub fn validate_and_normalize_save_data(
     for raid in &data.raid_states {
         check_non_negative_finite(raid.threat, "raid_states.threat")?;
     }
-    for raid in &data.offscreen_raids {
-        check_non_negative_finite(raid.raider_power, "offscreen_raids.raider_power")?;
-        check_non_negative_finite(
-            raid.initial_raider_power,
-            "offscreen_raids.initial_raider_power",
-        )?;
-    }
     for squad in &data.transit_squads {
         if !sector_supports_outposts(squad.to_sector) {
             return Err(SaveValidationError::InvalidTransitDestination(
@@ -97,17 +99,17 @@ pub fn validate_and_normalize_save_data(
         }
     }
 
-    // 2. Validate catalog item IDs, uniqueness, item tiers, and item stats
+    // 2. Validate catalog item IDs, uniqueness, item tiers, and re-derive authoritative item stats
     let catalog = item_catalog();
     let mut seen_inventory_ids: Vec<&str> = Vec::with_capacity(data.inventory.len());
-    for item in &data.inventory {
+    for item in &mut data.inventory {
         let Some(cat_item) = catalog.iter().find(|c| c.id == item.id) else {
             return Err(SaveValidationError::UnknownItemId(item.id.clone()));
         };
         if seen_inventory_ids.contains(&item.id.as_str()) {
             return Err(SaveValidationError::DuplicateItemId(item.id.clone()));
         }
-        seen_inventory_ids.push(item.id.as_str());
+        seen_inventory_ids.push(cat_item.id.as_str());
         if item.item_type != cat_item.item_type {
             return Err(SaveValidationError::InvalidEquipmentSlot {
                 item_id: item.id.clone(),
@@ -133,6 +135,7 @@ pub fn validate_and_normalize_save_data(
         if let Some(speed) = item.stats.speed_bonus {
             check_non_negative_finite(speed, "item.stats.speed_bonus")?;
         }
+        item.stats = calculate_item_stats_for_tier(cat_item, item.tier);
     }
 
     // 3. Validate purchased reactor core IDs
@@ -314,14 +317,8 @@ pub fn validate_and_normalize_save_data(
     data.ammo_sab = data.ammo_sab.min(ammo_caps.sab);
     data.ammo_rockets = data.ammo_rockets.min(ammo_caps.rockets);
 
-    data.reserve_pool.vanguards = data.reserve_pool.vanguards.min(MAX_RESERVE_UNITS_PER_CLASS);
-    data.reserve_pool.aegis_drones = data
-        .reserve_pool
-        .aegis_drones
-        .min(MAX_RESERVE_UNITS_PER_CLASS);
-    data.reserve_pool.frigates = data.reserve_pool.frigates.min(MAX_RESERVE_UNITS_PER_CLASS);
-
-    // 8. Normalize fleet units: drop destroyed units, clamp HP/shield, enforce hull command capacity
+    // 8. Normalize fleet units: drop destroyed units, clamp HP/shield, and auto-dock any
+    // hull-command overflow into EmpireReservePool instead of silently losing ships
     let max_cmd = hull_command_capacity(data.active_hull);
     let mut used_cmd = 0u32;
     let mut normalized_fleet = Vec::with_capacity(data.fleet_units.len());
@@ -331,6 +328,7 @@ pub fn validate_and_normalize_save_data(
         }
         let stats = fleet_unit_stats(unit.kind);
         if used_cmd.saturating_add(stats.command_cost) > max_cmd {
+            data.reserve_pool.add(unit.kind, 1);
             continue;
         }
         unit.hp = unit.hp.min(stats.hp);
@@ -339,6 +337,13 @@ pub fn validate_and_normalize_save_data(
         normalized_fleet.push(unit);
     }
     data.fleet_units = normalized_fleet;
+
+    data.reserve_pool.vanguards = data.reserve_pool.vanguards.min(MAX_RESERVE_UNITS_PER_CLASS);
+    data.reserve_pool.aegis_drones = data
+        .reserve_pool
+        .aegis_drones
+        .min(MAX_RESERVE_UNITS_PER_CLASS);
+    data.reserve_pool.frigates = data.reserve_pool.frigates.min(MAX_RESERVE_UNITS_PER_CLASS);
 
     // 9. Normalize persistent sector outposts: reject duplicate sectors, keep only open sectors,
     // deduplicate IDs, cap structures & combined garrison+sweep units, clamp coords/HP/shield/progress
@@ -453,8 +458,22 @@ pub fn validate_and_normalize_save_data(
     let mut normalized_offscreen_raids: Vec<SavedOffscreenRaid> =
         Vec::with_capacity(data.offscreen_raids.len());
     for mut raid in data.offscreen_raids {
+        raid.raider_power = if raid.raider_power.is_finite() {
+            raid.raider_power.clamp(0.0, MAX_OFFSCREEN_RAID_POWER)
+        } else {
+            0.0
+        };
+        let target_hub_exists = raid.target_hub_id > 0
+            && data.sector_outposts.iter().any(|sec| {
+                sec.sector == raid.sector
+                    && sec.structures.iter().any(|st| {
+                        st.kind == StructureKind::MiningHub
+                            && st.structure_id == raid.target_hub_id
+                            && st.hp > 0.0
+                    })
+            });
         if !sector_can_experience_raids(raid.sector, &data.liberated_sectors)
-            || raid.target_hub_id == 0
+            || !target_hub_exists
             || raid.raider_power <= 0.0
             || normalized_offscreen_raids
                 .iter()
@@ -462,8 +481,16 @@ pub fn validate_and_normalize_save_data(
         {
             continue;
         }
-        raid.initial_raider_power = raid.initial_raider_power.max(raid.raider_power);
-        raid.remaining_raiders = raid.remaining_raiders.max(1);
+        let sanitized_initial = if raid.initial_raider_power.is_finite() {
+            raid.initial_raider_power
+                .clamp(0.0, MAX_OFFSCREEN_RAID_POWER)
+        } else {
+            raid.raider_power
+        };
+        raid.initial_raider_power = sanitized_initial
+            .max(raid.raider_power)
+            .min(MAX_OFFSCREEN_RAID_POWER);
+        raid.remaining_raiders = raid.remaining_raiders.clamp(1, MAX_OFFSCREEN_RAIDERS);
         normalized_offscreen_raids.push(raid);
     }
     data.offscreen_raids = normalized_offscreen_raids;

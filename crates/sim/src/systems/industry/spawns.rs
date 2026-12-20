@@ -26,7 +26,9 @@ use crate::components::{
     AsteroidNode, CombatDamageTimer, Combatant, DefenseTurret, FireCooldown, FleetOrder, FleetUnit,
     Health, MiningBot, MiningBotState, MiningHub, OutpostFactory, Position2D, SectorScoped, Shield,
 };
-use crate::resources::{FleetCommandState, PersistentSectorData, SectorRegistry};
+use crate::resources::{
+    EmpireReserveState, FleetCommandState, PersistentSectorData, SectorRegistry,
+};
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::super::fleet::{FleetSpawnParams, spawn_fleet_unit};
@@ -113,6 +115,7 @@ pub(super) fn spawn_mining_hub(
     pos: Vec2,
     hp_override: Option<f32>,
     shield_override: Option<f32>,
+    ore_remainder: f32,
 ) {
     let clamped_tier = tier.clamp(1, MAX_MINING_HUB_TIER);
     let tier_stats = mining_hub_tier_stats(clamped_tier);
@@ -122,6 +125,11 @@ pub(super) fn spawn_mining_hub(
     let shield = shield_override
         .unwrap_or(tier_stats.max_shield)
         .clamp(0.0, tier_stats.max_shield);
+    let safe_ore_remainder = if ore_remainder.is_finite() {
+        ore_remainder.clamp(0.0, 0.999_999)
+    } else {
+        0.0
+    };
 
     commands.spawn((
         SectorScoped,
@@ -130,6 +138,7 @@ pub(super) fn spawn_mining_hub(
             tier: clamped_tier,
             tether_radius: MINING_HUB_TETHER_RADIUS,
             bot_rebuild_timer: MINING_BOT_REBUILD_DELAY_SECS,
+            ore_remainder: safe_ore_remainder,
         },
         Combatant {
             faction: Faction::Player,
@@ -245,12 +254,15 @@ pub(super) fn spawn_outpost_factory(commands: &mut Commands, params: FactorySpaw
 }
 
 /// Restores all persisted structures, garrison units, and sweep units for `sector_id` from
-/// [`SectorRegistry`] into the live ECS world.
+/// [`SectorRegistry`] into the live ECS world, capping spawned fleet units to
+/// `MAX_SECTOR_FLEET_UNITS - live_wing_count` and docking any overflow into [`EmpireReserveState`].
 pub(crate) fn restore_sector_outposts(
     commands: &mut Commands,
     sector_id: SectorId,
     registry: &SectorRegistry,
     fleet_state: &mut FleetCommandState,
+    reserve_state: &mut EmpireReserveState,
+    live_wing_count: usize,
     has_mastery: bool,
 ) {
     if !sector_supports_outposts(sector_id) {
@@ -275,6 +287,7 @@ pub(crate) fn restore_sector_outposts(
                     pos,
                     Some(st.hp),
                     Some(st.shield),
+                    st.ore_remainder,
                 );
             }
             StructureKind::Turret(turret_kind) => {
@@ -309,6 +322,7 @@ pub(crate) fn restore_sector_outposts(
         }
     }
 
+    let sector_cap = MAX_SECTOR_FLEET_UNITS.saturating_sub(live_wing_count);
     let mut restored_units = 0usize;
     let bounds = sector_definition(sector_id).world_bounds;
     let fallback_center = Vec2::new(
@@ -317,14 +331,13 @@ pub(crate) fn restore_sector_outposts(
     );
 
     if !data.garrison_units.is_empty() {
-        let total = data.garrison_units.len().clamp(1, MAX_SECTOR_FLEET_UNITS);
-        for (idx, u) in data
-            .garrison_units
-            .iter()
-            .take(MAX_SECTOR_FLEET_UNITS)
-            .enumerate()
-        {
+        let total = data.garrison_units.len().min(sector_cap).max(1);
+        for (idx, u) in data.garrison_units.iter().enumerate() {
             if u.hp <= 0.0 {
+                continue;
+            }
+            if restored_units >= sector_cap {
+                reserve_state.pool.add(u.kind, 1);
                 continue;
             }
             let anchor = hub_positions
@@ -356,8 +369,8 @@ pub(crate) fn restore_sector_outposts(
         }
     }
 
-    if !data.sweep_units.is_empty() && restored_units < MAX_SECTOR_FLEET_UNITS {
-        let remaining_cap = MAX_SECTOR_FLEET_UNITS.saturating_sub(restored_units);
+    if !data.sweep_units.is_empty() {
+        let remaining_cap = sector_cap.saturating_sub(restored_units);
         let staging_anchor = hub_positions
             .values()
             .next()
@@ -369,9 +382,14 @@ pub(crate) fn restore_sector_outposts(
                     .map(|g| to_bevy_vec2(g.position))
             })
             .unwrap_or(fallback_center);
-        let total = data.sweep_units.len().clamp(1, remaining_cap);
-        for (idx, u) in data.sweep_units.iter().take(remaining_cap).enumerate() {
+        let total = data.sweep_units.len().min(remaining_cap).max(1);
+        let mut spawned_sweep = 0usize;
+        for (idx, u) in data.sweep_units.iter().enumerate() {
             if u.hp <= 0.0 {
+                continue;
+            }
+            if spawned_sweep >= remaining_cap {
+                reserve_state.pool.add(u.kind, 1);
                 continue;
             }
             let angle = (idx as f32 / total as f32) * TAU;
@@ -393,6 +411,7 @@ pub(crate) fn restore_sector_outposts(
                     shield_override: Some(u.shield),
                 },
             );
+            spawned_sweep += 1;
         }
     }
 }
@@ -402,7 +421,7 @@ pub(crate) fn restore_sector_outposts(
 /// `last_sim_elapsed_secs` from `sim_elapsed_secs`.
 pub(crate) fn snapshot_active_sector_outposts<'a>(
     sector_id: SectorId,
-    sim_elapsed_secs: f32,
+    sim_elapsed_secs: f64,
     registry: &mut SectorRegistry,
     hubs: impl IntoIterator<Item = (&'a MiningHub, &'a Position2D, &'a Health, &'a Shield)>,
     turrets: impl IntoIterator<Item = (&'a DefenseTurret, &'a Position2D, &'a Health, &'a Shield)>,
@@ -429,7 +448,11 @@ pub(crate) fn snapshot_active_sector_outposts<'a>(
                 paused: false,
                 output_mode: ShipyardOutputMode::default(),
                 cycle_progress: 0.0,
-                ore_remainder: 0.0,
+                ore_remainder: if hub.ore_remainder.is_finite() {
+                    hub.ore_remainder.clamp(0.0, 0.999_999)
+                } else {
+                    0.0
+                },
             });
         }
     }
@@ -538,6 +561,7 @@ pub(crate) fn snapshot_active_sector_outposts<'a>(
         PersistentSectorData {
             structures,
             last_sim_elapsed_secs: sim_elapsed_secs,
+            out_of_combat_secs: 0.0,
             garrison_units,
             sweep_order,
             sweep_units,
@@ -552,7 +576,7 @@ pub(crate) fn snapshot_active_sector_outposts<'a>(
 #[must_use]
 pub fn collect_sector_outposts_for_save<'a>(
     active_sector: SectorId,
-    sim_elapsed_secs: f32,
+    sim_elapsed_secs: f64,
     registry: &SectorRegistry,
     hubs: impl IntoIterator<Item = (&'a MiningHub, &'a Position2D, &'a Health, &'a Shield)>,
     turrets: impl IntoIterator<Item = (&'a DefenseTurret, &'a Position2D, &'a Health, &'a Shield)>,

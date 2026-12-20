@@ -141,9 +141,12 @@ pub fn alien_respawn_system(
         return;
     }
 
-    // FrontierBay / loose respawn
+    // FrontierBay / loose respawn (clamped to effective_alien_cap like squad sectors)
+    let spawn_count = effective_alien_cap
+        .saturating_sub(live_non_mite)
+        .min(ready_count);
     respawns.timers.retain(|timer| *timer > 0.0);
-    for _ in 0..ready_count {
+    for _ in 0..spawn_count {
         let alien_type = determine_sector_alien_type_with_caps(
             active_sector.current,
             juggernauts,

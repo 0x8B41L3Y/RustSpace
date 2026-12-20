@@ -212,9 +212,11 @@ pub struct ActiveSector {
 #[derive(Resource, Debug, Default, Clone, Reflect)]
 #[reflect(Resource)]
 pub struct SimClockTimers {
-    pub sim_elapsed_secs: f32,
+    pub sim_elapsed_secs: f64,
     pub background_prod_accumulator: f32,
+    pub raid_threat_accumulator: f32,
     pub offscreen_raid_step_accumulator: f32,
+    pub sweep_reinforce_accumulator: f32,
     pub bottleneck_alert_cooldown: f32,
     pub overview_refresh_timer: f32,
 }

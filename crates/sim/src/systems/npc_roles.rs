@@ -13,17 +13,18 @@ use domain::config::{BASE_SAFE_ZONE, PLAYER_HIT_RADIUS, alien_hit_radius, alien_
 use domain::models::{AlienType, Faction, LaserAmmoType, Position};
 use domain::movement::clamp_to_world_bounds;
 use domain::sector::{SectorId, sector_definition};
+use domain::status_effects::calculate_effective_enemy_speed;
 
 use crate::components::{
     Alien, AmbientShip, AmbientShipKind, Boss, CarrierSpawner, Combatant, DashState, FireCooldown,
     Health, MineLayerCooldown, MiteOwner, Position2D, ProximityMine, SectorScoped, Shield,
-    ShieldTether, SquadMember,
+    ShieldTether, SquadMember, StatusEffects,
 };
 use crate::messages::MineDetonatedMessage;
 use crate::resources::{NextAlienId, PlayerLoadout, SimRng, SpatialIndex, WorldConfig};
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
-use super::combat::{CombatHitMessages, CombatantHitQuery, apply_combat_hit};
+use super::combat::{CombatHitMessages, CombatHitScratch, CombatantHitQuery, apply_combat_hit};
 use super::spawn_alien_entity;
 
 pub const WEAVER_HEAL_RANGE: f32 = 360.0;
@@ -138,6 +139,7 @@ pub fn aegis_weaver_support_system(
         Option<&mut ShieldTether>,
         Option<&SquadMember>,
         Option<&Boss>,
+        Option<&StatusEffects>,
     )>,
 ) {
     let dt = time.delta_secs();
@@ -147,7 +149,7 @@ pub fn aegis_weaver_support_system(
     scratch.clear_for_tick();
     let scratch = &mut *scratch;
 
-    for (e, c, p, hp, _, alien, tether, squad, _) in &combatant_q {
+    for (e, c, p, hp, _, alien, tether, squad, _, _) in &combatant_q {
         if let Some(a) = alien
             && a.alien_type == AlienType::AegisWeaver
             && !is_destroyed(hp.current)
@@ -171,8 +173,18 @@ pub fn aegis_weaver_support_system(
         scratch.domain_candidates.clear();
 
         for &cand_entity in &scratch.nearby {
-            if let Ok((_, cand_c, cand_pos, cand_hp, cand_sh, cand_alien, _, cand_squad, cand_boss)) =
-                combatant_q.get(cand_entity)
+            if let Ok((
+                _,
+                cand_c,
+                cand_pos,
+                cand_hp,
+                cand_sh,
+                cand_alien,
+                _,
+                cand_squad,
+                cand_boss,
+                _,
+            )) = combatant_q.get(cand_entity)
                 && cand_c.is_targetable
                 && !is_destroyed(cand_hp.current)
                 && weaver_faction.is_allied_with(cand_c.faction)
@@ -217,10 +229,24 @@ pub fn aegis_weaver_support_system(
             // Move weaver around healed ally only when it already had a tether (avoiding double-step
             // on the transition tick where alien_ai_system already stepped this entity).
             if had_tether
-                && let Ok((_, _, mut weaver_pos_comp, _, _, Some(mut weaver_alien), ..)) =
-                    combatant_q.get_mut(weaver_entity)
+                && let Ok((
+                    _,
+                    _,
+                    mut weaver_pos_comp,
+                    _,
+                    _,
+                    Some(mut weaver_alien),
+                    _,
+                    _,
+                    _,
+                    weaver_status,
+                )) = combatant_q.get_mut(weaver_entity)
             {
-                let step_speed = alien_stats(AlienType::AegisWeaver).chase_speed * frame_scale;
+                let base_speed = alien_stats(AlienType::AegisWeaver).chase_speed;
+                let effective_speed = weaver_status.map_or(base_speed, |st| {
+                    calculate_effective_enemy_speed(base_speed, &st.active)
+                });
+                let step_speed = effective_speed * frame_scale;
                 let vel = calculate_strafe_velocity(
                     from_bevy_vec2(weaver_pos_comp.0),
                     target_cand.position,
@@ -360,6 +386,7 @@ pub fn hive_carrier_spawn_system(
 pub struct SapperScratch {
     nearby: Vec<Entity>,
     blast_targets: Vec<Entity>,
+    hit: CombatHitScratch,
 }
 
 /// `Sapper` mine-laying & `ProximityMine` arming/detonation system using [`SpatialIndex`]
@@ -506,6 +533,7 @@ pub fn sapper_mine_system(
                     &spatial_index,
                     &mut combatants_q,
                     &mut hit_msgs,
+                    &mut scratch.hit,
                 );
             }
 

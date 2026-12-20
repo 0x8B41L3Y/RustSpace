@@ -3,8 +3,7 @@
   "file_size_cap_prod_lines": 700,
   "file_size_budget": {
     "crates/domain/src/config.rs": 708,
-    "crates/domain/src/industry.rs": 1291,
-    "crates/sim/src/systems/defense/mod.rs": 705
+    "crates/domain/src/industry.rs": 1247
   },
   "no_new_allows": {
     "crates/app/src/audio/systems.rs": 2,
@@ -48,7 +47,7 @@
     "crates/sim/src/systems/combat/damage.rs": 1,
     "crates/sim/src/systems/combat/destruction.rs": 4,
     "crates/sim/src/systems/combat/repair.rs": 1,
-    "crates/sim/src/systems/defense/mod.rs": 5,
+    "crates/sim/src/systems/defense/mod.rs": 4,
     "crates/sim/src/systems/defense/turrets.rs": 2,
     "crates/sim/src/systems/economy.rs": 2,
     "crates/sim/src/systems/fleet/ai.rs": 2,
@@ -56,7 +55,7 @@
     "crates/sim/src/systems/industry/commands.rs": 1,
     "crates/sim/src/systems/industry/overview.rs": 2,
     "crates/sim/src/systems/industry/production.rs": 3,
-    "crates/sim/src/systems/industry/raids.rs": 3,
+    "crates/sim/src/systems/industry/raids.rs": 2,
     "crates/sim/src/systems/mod.rs": 2,
     "crates/sim/src/systems/npc_roles.rs": 4,
     "crates/sim/src/systems/projectiles.rs": 2,

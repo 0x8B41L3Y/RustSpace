@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
-use domain::industry::{SavedOffscreenRaid, SavedSectorRaidState};
+use domain::industry::{
+    MAX_OFFSCREEN_RAID_POWER, MAX_OFFSCREEN_RAIDERS, SavedOffscreenRaid, SavedSectorRaidState,
+};
 use domain::models::AlienType;
 use domain::sector::SectorId;
 use domain::stronghold::{
@@ -118,14 +120,23 @@ impl SectorRaidState {
         let mut out: Vec<SavedOffscreenRaid> = self
             .offscreen_raids
             .iter()
-            .filter(|r| r.raider_power > 0.0 && r.target_hub_id > 0)
-            .map(|r| SavedOffscreenRaid {
-                sector: r.sector,
-                target_hub_id: r.target_hub_id,
-                raider_power: r.raider_power,
-                initial_raider_power: r.initial_raider_power.max(r.raider_power),
-                remaining_raiders: r.remaining_raiders.max(1),
-                low_hp_alerted: r.low_hp_alerted,
+            .filter(|r| r.raider_power.is_finite() && r.raider_power > 0.0 && r.target_hub_id > 0)
+            .map(|r| {
+                let power = r.raider_power.min(MAX_OFFSCREEN_RAID_POWER);
+                let init_power = if r.initial_raider_power.is_finite() {
+                    r.initial_raider_power
+                        .clamp(power, MAX_OFFSCREEN_RAID_POWER)
+                } else {
+                    power
+                };
+                SavedOffscreenRaid {
+                    sector: r.sector,
+                    target_hub_id: r.target_hub_id,
+                    raider_power: power,
+                    initial_raider_power: init_power,
+                    remaining_raiders: r.remaining_raiders.clamp(1, MAX_OFFSCREEN_RAIDERS),
+                    low_hp_alerted: r.low_hp_alerted,
+                }
             })
             .collect();
         out.sort_by_key(|r| r.sector.number());
@@ -141,15 +152,24 @@ impl SectorRaidState {
         self.active_raid_sector = None;
         self.offscreen_raids = offscreen_raids
             .into_iter()
-            .filter(|r| r.raider_power > 0.0 && r.target_hub_id > 0)
-            .map(|r| ActiveOffscreenRaid {
-                sector: r.sector,
-                target_hub_id: r.target_hub_id,
-                raider_power: r.raider_power,
-                initial_raider_power: r.initial_raider_power.max(r.raider_power),
-                remaining_raiders: r.remaining_raiders.max(1),
-                alert_cooldown: 10.0,
-                low_hp_alerted: r.low_hp_alerted,
+            .filter(|r| r.raider_power.is_finite() && r.raider_power > 0.0 && r.target_hub_id > 0)
+            .map(|r| {
+                let power = r.raider_power.min(MAX_OFFSCREEN_RAID_POWER);
+                let init_power = if r.initial_raider_power.is_finite() {
+                    r.initial_raider_power
+                        .clamp(power, MAX_OFFSCREEN_RAID_POWER)
+                } else {
+                    power
+                };
+                ActiveOffscreenRaid {
+                    sector: r.sector,
+                    target_hub_id: r.target_hub_id,
+                    raider_power: power,
+                    initial_raider_power: init_power,
+                    remaining_raiders: r.remaining_raiders.clamp(1, MAX_OFFSCREEN_RAIDERS),
+                    alert_cooldown: 10.0,
+                    low_hp_alerted: r.low_hp_alerted,
+                }
             })
             .collect();
         for st in states {

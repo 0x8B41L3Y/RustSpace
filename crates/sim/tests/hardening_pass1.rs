@@ -693,6 +693,7 @@ fn save_load_preserves_mid_raid_mastery_boosts_persisted_turrets_and_defender_ra
                     },
                 ],
                 last_sim_elapsed_secs: 0.0,
+                out_of_combat_secs: 0.0,
                 // Unbound sector garrison (hub_id == 0) + sector sweepers
                 garrison_units: vec![
                     SavedGarrisonUnit {

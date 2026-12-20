@@ -199,17 +199,20 @@ pub struct OffscreenRaidStep {
 }
 
 /// Counts `(vanguards, aegis_drones, frigates)` defending the outpost anchored at `target_hub_id`,
-/// including units assigned to `target_hub_id`, unbound sector garrisons (`hub_id == 0`), and
-/// sector sweepers. Shared between off-screen raid resolution and Empire Overview snapshots.
+/// including units assigned to `target_hub_id`, unbound sector garrisons (`hub_id == 0`) only when
+/// `live_hub_count == 1` (preventing cross-hub double-counting), and sector sweepers.
+/// Shared between off-screen raid resolution and Empire Overview snapshots.
 #[must_use]
 pub fn count_outpost_defenders(
     target_hub_id: u64,
+    live_hub_count: usize,
     garrison_units: impl IntoIterator<Item = (u64, FleetUnitKind)>,
     sweep_units: impl IntoIterator<Item = FleetUnitKind>,
 ) -> (u32, u32, u32) {
     let (mut vanguards, mut aegis, mut frigates) = (0u32, 0u32, 0u32);
+    let include_unbound = live_hub_count == 1;
     for (hub_id, kind) in garrison_units {
-        if hub_id == target_hub_id || hub_id == 0 {
+        if (target_hub_id > 0 && hub_id == target_hub_id) || (include_unbound && hub_id == 0) {
             match kind {
                 FleetUnitKind::VanguardInterceptor => vanguards = vanguards.saturating_add(1),
                 FleetUnitKind::AegisSupportDrone => aegis = aegis.saturating_add(1),
@@ -687,8 +690,9 @@ mod tests {
             2,
         ));
 
-        let counts = count_outpost_defenders(
+        let counts_single_hub = count_outpost_defenders(
             10,
+            1,
             [
                 (10, FleetUnitKind::VanguardInterceptor),
                 (0, FleetUnitKind::AegisSupportDrone),
@@ -699,6 +703,19 @@ mod tests {
                 FleetUnitKind::VanguardInterceptor,
             ],
         );
-        assert_eq!(counts, (2, 1, 1));
+        assert_eq!(counts_single_hub, (2, 1, 1));
+
+        // Multiple hubs must never double-count unbound hub_id == 0 garrisons
+        let counts_multi_hub = count_outpost_defenders(
+            10,
+            2,
+            [
+                (10, FleetUnitKind::VanguardInterceptor),
+                (0, FleetUnitKind::AegisSupportDrone),
+                (99, FleetUnitKind::SiegeFrigate),
+            ],
+            [FleetUnitKind::SiegeFrigate],
+        );
+        assert_eq!(counts_multi_hub, (1, 0, 1));
     }
 }

@@ -216,8 +216,12 @@ pub fn process_conquest_commands_system(
         (Without<Player>, Without<StrongholdCore>),
     >,
 ) {
+    let mut launched_replay_sectors: Vec<SectorId> = Vec::new();
     for msg in replay_msgs.read() {
-        if !sector_is_conquerable(msg.sector) || !conquest_state.is_liberated(msg.sector) {
+        if !sector_is_conquerable(msg.sector)
+            || !conquest_state.is_liberated(msg.sector)
+            || launched_replay_sectors.contains(&msg.sector)
+        {
             continue;
         }
         let already_live_core = cores_q
@@ -229,6 +233,7 @@ pub fn process_conquest_commands_system(
         if already_live_core || already_live_boss {
             continue;
         }
+        launched_replay_sectors.push(msg.sector);
 
         conquest_state.replay_siege_sector = Some(msg.sector);
         let sec_name = sector_definition(msg.sector).name;

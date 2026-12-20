@@ -599,7 +599,7 @@ fn replay_siege_spawns_counter_offensive_and_awards_repeat_payout_without_double
 
 #[test]
 fn save_conquest_round_trip_normalization_and_reset() {
-    assert_eq!(SAVE_FORMAT_VERSION, 7);
+    assert_eq!(SAVE_FORMAT_VERSION, 8);
     let mut app = build_headless_sim_app(0x57A0_0005);
     app.world_mut()
         .resource_mut::<ConquestState>()

@@ -3,7 +3,7 @@
 use std::f32::consts::FRAC_PI_2;
 
 use crate::math::{calculate_angle, clamp, distance, normalize_angle, normalize_vector};
-use crate::models::{Position, Velocity, WorldBounds};
+use crate::models::{Position, WorldBounds};
 
 /// Arrival threshold (in world pixels) for flagship minimap autopilot navigation.
 pub const AUTOPILOT_ARRIVAL_RADIUS: f32 = 20.0;
@@ -93,43 +93,6 @@ pub fn calculate_movement(
         angle,
         did_move: true,
     }
-}
-
-/// Returns `true` if `distance(current_pos, target_pos) > threshold`.
-#[must_use]
-pub fn should_move(current_pos: Position, target_pos: Position, threshold: f32) -> bool {
-    distance(current_pos, target_pos) > threshold
-}
-
-/// Velocity vector pointing from `current_pos` toward `target_pos` with magnitude `speed`.
-#[must_use]
-pub fn calculate_velocity(current_pos: Position, target_pos: Position, speed: f32) -> Velocity {
-    let angle = calculate_angle(current_pos, target_pos);
-    Velocity::new(angle.cos() * speed, angle.sin() * speed)
-}
-
-/// Applies an equipment speed multiplier to `base_speed`.
-#[must_use]
-pub fn apply_speed_modifier(base_speed: f32, speed_multiplier: f32) -> f32 {
-    base_speed * speed_multiplier
-}
-
-/// Returns the angle in radians from `current_pos` to `target_pos`.
-#[must_use]
-pub fn calculate_facing_angle(current_pos: Position, target_pos: Position) -> f32 {
-    calculate_angle(current_pos, target_pos)
-}
-
-/// Adds `velocity` to `current_pos`.
-#[must_use]
-pub fn apply_velocity(current_pos: Position, velocity: Velocity) -> Position {
-    Position::new(current_pos.x + velocity.dx, current_pos.y + velocity.dy)
-}
-
-/// Distance from `current_pos` to `target_pos`.
-#[must_use]
-pub fn distance_to_target(current_pos: Position, target_pos: Position) -> f32 {
-    distance(current_pos, target_pos)
 }
 
 /// Checks whether the Micro-Warp Dash cooldown has elapsed.

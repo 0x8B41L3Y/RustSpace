@@ -17,8 +17,9 @@ use domain::save::{SaveData, SavedFleetUnit};
 use domain::sector::{SectorId, sector_definition};
 
 use crate::components::{
-    AbilityCooldowns, Alien, Combatant, DashState, DefenseTurret, FireCooldown, FleetUnit, Health,
-    LastHitTime, MiningHub, OutpostFactory, Player, Position2D, RaiderTarget, SectorScoped, Shield,
+    AbilityCooldowns, AimState, Alien, Combatant, DashState, DefenseTurret, FireCooldown,
+    FleetUnit, Health, LastHitTime, MiningHub, OutpostFactory, Player, Position2D, RaiderTarget,
+    SectorScoped, Shield,
 };
 use crate::messages::{
     LoadSaveDataMessage, ResetProgressMessage, SectorChangedMessage, ShipHullChangedMessage,
@@ -278,6 +279,7 @@ type PlayerRestoreQuery<'w, 's> = Query<
     (
         &'static mut Position2D,
         &'static mut Transform,
+        &'static mut AimState,
         &'static mut Health,
         &'static mut Shield,
         &'static mut Combatant,
@@ -351,6 +353,8 @@ pub fn save_load_system(
             &mut sector_res.next_squad_id,
             &sector_res.sector_registry,
             &mut fleet_state,
+            &mut sector_res.reserve_state,
+            0,
             false,
             &sector_res.conquest_state,
         );
@@ -362,6 +366,7 @@ pub fn save_load_system(
         if let Ok((
             mut pos,
             mut transform,
+            mut aim,
             mut hp,
             mut shield,
             mut combatant,
@@ -374,6 +379,11 @@ pub fn save_load_system(
             pos.0 = spawn_pos;
             transform.translation.x = spawn_pos.x;
             transform.translation.y = spawn_pos.y;
+            *aim = AimState {
+                angle: 0.0,
+                facing_left: false,
+                target_world: spawn_pos + Vec2::X * 100.0,
+            };
             hp.max = max_hp;
             hp.current = max_hp;
             shield.max = max_shield;
@@ -504,6 +514,20 @@ pub fn save_load_system(
         ..Default::default()
     };
 
+    let max_cmd = hull_command_capacity(loadout.active_hull);
+    let mut expected_wing_count = 0usize;
+    let mut expected_wing_cmd = 0u32;
+    for saved in &data.fleet_units {
+        if saved.hp <= 0.0 {
+            continue;
+        }
+        let cost = fleet_unit_stats(saved.kind).command_cost;
+        if expected_wing_cmd.saturating_add(cost) <= max_cmd {
+            expected_wing_cmd = expected_wing_cmd.saturating_add(cost);
+            expected_wing_count += 1;
+        }
+    }
+
     *sector_res.next_squad_id = NextSquadId::default();
     populate_sector_entities(
         &mut commands,
@@ -514,6 +538,8 @@ pub fn save_load_system(
         &mut sector_res.next_squad_id,
         &sector_res.sector_registry,
         &mut fleet_state,
+        &mut sector_res.reserve_state,
+        expected_wing_count,
         defense_state.has_mastery(),
         &sector_res.conquest_state,
     );
@@ -523,12 +549,10 @@ pub fn save_load_system(
     let sector_def = sector_definition(data.sector);
     let clamped_pos = clamp_to_world_bounds(data.player_pos, sector_def.world_bounds);
     let arrival_pos = to_bevy_vec2(clamped_pos);
-    let bounds = sector_res.config.world_bounds();
     promote_offscreen_raid_to_live(
         &mut commands,
         data.sector,
         arrival_pos,
-        bounds,
         &mut sector_res.raid_state,
         &sector_res.sector_registry,
         &mut sector_res.next_alien_id,
@@ -540,6 +564,7 @@ pub fn save_load_system(
     if let Ok((
         mut pos,
         mut transform,
+        mut aim,
         mut hp,
         mut shield,
         mut combatant,
@@ -552,6 +577,11 @@ pub fn save_load_system(
         pos.0 = arrival_pos;
         transform.translation.x = arrival_pos.x;
         transform.translation.y = arrival_pos.y;
+        *aim = AimState {
+            angle: 0.0,
+            facing_left: false,
+            target_world: arrival_pos + Vec2::X * 100.0,
+        };
         hp.max = new_max_hp;
         hp.current = data.player_hp.clamp(1.0, new_max_hp);
         shield.max = new_max_shield;
@@ -574,6 +604,7 @@ pub fn save_load_system(
         }
         let stats = fleet_unit_stats(saved.kind);
         if used_cmd.saturating_add(stats.command_cost) > max_cmd {
+            sector_res.reserve_state.pool.add(saved.kind, 1);
             continue;
         }
         used_cmd = used_cmd.saturating_add(stats.command_cost);

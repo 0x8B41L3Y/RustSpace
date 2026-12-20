@@ -9,12 +9,14 @@ use domain::combat::is_destroyed;
 use domain::config::{KILL_REWARD_HP_GAIN, KILL_REWARD_SHIELD_GAIN};
 use domain::loot::{LootKind, roll_enemy_cargo_drop};
 use domain::models::AlienType;
+use domain::movement::clamp_to_world_bounds;
 
 use crate::components::{
     Boss, BossShieldPylon, Health, LootPickup, Player, Position2D, SectorScoped, Shield,
 };
 use crate::messages::{BossDefeatedMessage, BossPylonDestroyedMessage};
-use crate::resources::{ActiveSector, PlayerProgression, SimRng};
+use crate::resources::{ActiveSector, PlayerProgression, SimRng, WorldConfig};
+use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::super::sectors::CARGO_DROP_LIFETIME_SECS;
 
@@ -42,6 +44,7 @@ type PylonDestructQuery<'w, 's> = Query<
 pub fn boss_and_pylon_destruction_system(
     mut commands: Commands,
     active_sector: Res<ActiveSector>,
+    config: Res<WorldConfig>,
     mut rng: ResMut<SimRng>,
     mut progression: ResMut<PlayerProgression>,
     mut boss_defeated_msgs: MessageWriter<BossDefeatedMessage>,
@@ -114,10 +117,12 @@ pub fn boss_and_pylon_destruction_system(
             player_sh.current = healed.new_shield;
         }
 
+        let bounds = config.world_bounds();
         for i in 0..prof.cargo_drop_count {
             let angle = (i as f32 / prof.cargo_drop_count.max(1) as f32) * TAU;
-            let drop_pos =
+            let raw_drop =
                 pos.0 + Vec2::new(angle.cos(), angle.sin()) * (38.0 + rng.next_f32() * 30.0);
+            let drop_pos = to_bevy_vec2(clamp_to_world_bounds(from_bevy_vec2(raw_drop), bounds));
             let cargo_reward =
                 roll_enemy_cargo_drop(AlienType::Juggernaut, active_sector.current, rng.next_f32());
             commands.spawn((

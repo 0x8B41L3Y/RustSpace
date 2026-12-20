@@ -66,6 +66,14 @@ pub struct CombatHitMessages<'w> {
     pub thorns: MessageWriter<'w, ThornsArcMessage>,
 }
 
+/// Reusable scratch buffers eliminating per-hit heap allocations in [`apply_combat_hit`].
+#[derive(Default)]
+pub struct CombatHitScratch {
+    pub(crate) nearby: Vec<Entity>,
+    chain_candidates: Vec<(Entity, u64, Vec2)>,
+    domain_chain_candidates: Vec<ChainLightningCandidate>,
+}
+
 /// Applies direct hit damage, elemental effects (`Cryo`, `Acid`, `Arc` Chain Lightning, `SAB`
 /// shield drain), and Reactive Shield Thorns retaliation from any attacker faction against any
 /// hostile [`Combatant`] target.
@@ -84,6 +92,7 @@ pub(crate) fn apply_combat_hit(
     spatial_index: &SpatialIndex,
     combatants_q: &mut CombatantHitQuery,
     msgs: &mut CombatHitMessages,
+    scratch: &mut CombatHitScratch,
 ) -> bool {
     let (target_pos, target_faction, is_player, hit_id_opt, had_shield) = {
         let Ok((
@@ -138,11 +147,10 @@ pub(crate) fn apply_combat_hit(
     let ammo_stats = laser_ammo_stats(ammo_type);
 
     // Gather Arc (X4) Chain Lightning candidates via SpatialIndex before mutating target
-    let mut chain_candidates: Vec<(Entity, u64, Vec2)> = Vec::new();
+    scratch.chain_candidates.clear();
     if ammo_type == LaserAmmoType::Arc {
-        let mut nearby = Vec::with_capacity(16);
-        spatial_index.query_radius(target_pos, CHAIN_LIGHTNING_RADIUS, &mut nearby);
-        for cand_entity in nearby {
+        spatial_index.query_radius(target_pos, CHAIN_LIGHTNING_RADIUS, &mut scratch.nearby);
+        for &cand_entity in &scratch.nearby {
             if cand_entity == target_entity {
                 continue;
             }
@@ -170,7 +178,9 @@ pub(crate) fn apply_combat_hit(
                 && !(cand_c.faction == Faction::Player
                     && config.is_in_safe_zone(from_bevy_vec2(cand_pos.0)))
             {
-                chain_candidates.push((cand_entity, cand_entity.to_bits(), cand_pos.0));
+                scratch
+                    .chain_candidates
+                    .push((cand_entity, cand_entity.to_bits(), cand_pos.0));
             }
         }
     }
@@ -308,10 +318,11 @@ pub(crate) fn apply_combat_hit(
 
     // Reactive Shield Thorns retaliation against nearest live hostile within 600px when player is hit
     if is_player && had_shield && player_thorns_ratio > 0.0 {
-        let mut nearby = Vec::with_capacity(16);
-        spatial_index.query_radius(target_pos, THORNS_RETALIATION_RANGE, &mut nearby);
-        let nearest = nearby
-            .into_iter()
+        spatial_index.query_radius(target_pos, THORNS_RETALIATION_RANGE, &mut scratch.nearby);
+        let nearest = scratch
+            .nearby
+            .iter()
+            .copied()
             .filter_map(|cand_entity| {
                 let (
                     _,
@@ -358,7 +369,7 @@ pub(crate) fn apply_combat_hit(
                 mut tlast,
                 _,
                 talien,
-                tplayer,
+                _,
                 mut tdmg_timer,
                 tboss,
                 tpylon,
@@ -408,32 +419,25 @@ pub(crate) fn apply_combat_hit(
                     ammo_type: LaserAmmoType::Arc,
                 });
             }
-            if tplayer.is_some() {
-                msgs.player_hit.write(PlayerHitMessage {
-                    position: tpos.0,
-                    hit_origin: Some(target_pos),
-                    damage: thorns_dmg,
-                    shield_damage: tdmg.shield_damage,
-                    hp_damage: hp_delta,
-                });
-            }
         }
     }
 
     // Arc (X4) Chain Lightning jumps to up to 2 nearby hostiles within 300px for 50% damage
-    if ammo_type == LaserAmmoType::Arc && !chain_candidates.is_empty() {
-        let domain_candidates: Vec<ChainLightningCandidate> = chain_candidates
-            .iter()
-            .map(|&(_, id, p)| ChainLightningCandidate {
-                id,
-                position: from_bevy_vec2(p),
-            })
-            .collect();
+    if ammo_type == LaserAmmoType::Arc && !scratch.chain_candidates.is_empty() {
+        scratch.domain_chain_candidates.clear();
+        for &(_, id, p) in &scratch.chain_candidates {
+            scratch
+                .domain_chain_candidates
+                .push(ChainLightningCandidate {
+                    id,
+                    position: from_bevy_vec2(p),
+                });
+        }
 
         let jumped_ids = find_chain_lightning_targets(
             target_entity.to_bits(),
             from_bevy_vec2(target_pos),
-            &domain_candidates,
+            &scratch.domain_chain_candidates,
             CHAIN_LIGHTNING_MAX_JUMPS,
             CHAIN_LIGHTNING_RADIUS,
         );
@@ -442,8 +446,10 @@ pub(crate) fn apply_combat_hit(
         let mut prev_pos = target_pos;
 
         for jump_id in jumped_ids {
-            if let Some(&(jump_entity, _, jump_pos)) =
-                chain_candidates.iter().find(|&&(_, id, _)| id == jump_id)
+            if let Some(&(jump_entity, _, jump_pos)) = scratch
+                .chain_candidates
+                .iter()
+                .find(|&&(_, id, _)| id == jump_id)
                 && let Ok((
                     je,
                     _,

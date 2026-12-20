@@ -5,7 +5,7 @@ mod destruction;
 mod repair;
 
 pub(crate) use damage::apply_combat_hit;
-pub use damage::{CombatHitMessages, CombatantHitQuery};
+pub use damage::{CombatHitMessages, CombatHitScratch, CombatantHitQuery};
 pub use destruction::{
     PlayerRespawnResources, alien_destruction_system, player_death_and_respawn_system,
 };

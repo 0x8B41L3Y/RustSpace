@@ -314,7 +314,32 @@ fn test_cross_sector_transit_dispatches_and_arrives_at_destination_hub() {
     });
     step_ticks(&mut app, 2);
 
-    // Dispatch all 4 garrison units from FrontierBay to AmberBelt hub_id 99
+    // Seed destination hub #99 in AmberBelt and dispatch all 4 garrison units to it
+    app.world_mut()
+        .resource_mut::<SectorRegistry>()
+        .sectors
+        .insert(
+            SectorId::AmberBelt,
+            sim::PersistentSectorData {
+                structures: vec![domain::industry::SavedSectorStructure {
+                    structure_id: 99,
+                    kind: StructureKind::MiningHub,
+                    position: domain::models::Position::new(2_160.0, 2_860.0),
+                    hp: 14_000.0,
+                    shield: 8_000.0,
+                    tier: 1,
+                    parent_hub_id: 0,
+                    forge_recipe: domain::industry::ForgeRecipe::default(),
+                    shipyard_recipe: domain::industry::ShipyardRecipe::default(),
+                    paused: false,
+                    output_mode: domain::industry::ShipyardOutputMode::default(),
+                    cycle_progress: 0.0,
+                    ore_remainder: 0.0,
+                }],
+                last_sim_elapsed_secs: 0.0,
+                ..Default::default()
+            },
+        );
     app.world_mut()
         .write_message(DispatchCrossSectorTransitMessage {
             from_sector: SectorId::FrontierBay,

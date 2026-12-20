@@ -21,7 +21,9 @@ use crate::messages::{
     AssignUnitsToSweepMessage, CancelSectorSweepMessage, EmpireAlertMessage,
     LaunchSectorSweepMessage, ToggleSectorAutoReinforceMessage,
 };
-use crate::resources::{ActiveSector, EmpireReserveState, FleetCommandState, SectorRegistry};
+use crate::resources::{
+    ActiveSector, EmpireReserveState, FleetCommandState, SectorRegistry, SimClockTimers,
+};
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::{FleetSpawnParams, spawn_fleet_unit};
@@ -137,13 +139,16 @@ pub fn process_sector_sweep_commands_system(
         .filter(|(_, _, _, hp)| !is_destroyed(hp.current))
         .count();
 
-    // 1. Launch Sector Sweep from Empire Reserves
+    // 1. Launch Sector Sweep from Empire Reserves (deduplicated per sector within the same frame)
+    let mut launched_sectors: Vec<SectorId> = Vec::new();
     for msg in msgs.launch.read() {
         if !sector_supports_outposts(msg.sector)
+            || launched_sectors.contains(&msg.sector)
             || (msg.vanguards == 0 && msg.aegis_drones == 0 && msg.frigates == 0)
         {
             continue;
         }
+        launched_sectors.push(msg.sector);
         if msg.sector == active {
             let headroom = MAX_SECTOR_FLEET_UNITS.saturating_sub(active_sector_fleet_count);
             if headroom == 0 {
@@ -375,18 +380,18 @@ pub fn sector_sweep_reinforce_system(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     mut res: SweepResources,
+    mut clock_timers: ResMut<SimClockTimers>,
     mut alert_msgs: MessageWriter<EmpireAlertMessage>,
     hubs_q: SweepHubQuery,
     fleet_q: Query<(&FleetUnit, &Health), Without<MiningHub>>,
-    mut reinforce_accum: Local<f32>,
 ) {
     let dt = time.delta_secs();
-    *reinforce_accum += dt;
-    if *reinforce_accum < SWEEP_REINFORCE_TICK_SECS {
+    clock_timers.sweep_reinforce_accumulator += dt;
+    if clock_timers.sweep_reinforce_accumulator < SWEEP_REINFORCE_TICK_SECS {
         return;
     }
-    let step_secs = *reinforce_accum;
-    *reinforce_accum = 0.0;
+    let step_secs = clock_timers.sweep_reinforce_accumulator;
+    clock_timers.sweep_reinforce_accumulator = 0.0;
 
     // Only touch SectorRegistry mutably if any sweep order or cooldown actually exists
     let has_any_sweep_or_cd = res.sector_registry.sectors.values().any(|d| {

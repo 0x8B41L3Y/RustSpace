@@ -41,8 +41,8 @@ use crate::messages::{
     ToggleEquipMessage, UpgradeItemMessage,
 };
 use crate::resources::{
-    ActiveSector, AmmoStock, FleetCommandState, NextAlienId, PlayerLoadout, PlayerProgression,
-    SimRng, WorldConfig,
+    ActiveSector, AmmoStock, EmpireReserveState, FleetCommandState, NextAlienId, PlayerLoadout,
+    PlayerProgression, SimRng, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -78,6 +78,15 @@ pub struct TechAndModMessages<'w, 's> {
     toggle_auto_rocket: MessageReader<'w, 's, ToggleAutoRocketCpuMessage>,
 }
 
+/// Grouped fleet, reserve, and RNG resources for `process_economy_and_loadout_system`.
+#[derive(SystemParam)]
+pub struct EconomyAuxResources<'w> {
+    rng: ResMut<'w, SimRng>,
+    next_alien_id: ResMut<'w, NextAlienId>,
+    fleet_state: ResMut<'w, FleetCommandState>,
+    reserve_state: ResMut<'w, EmpireReserveState>,
+}
+
 /// Processes Shop purchases, Hangar equip/unequip & upgrades, Weapon Emitters, Shield Modulators,
 /// Auto-Rocket CPU tech, Ship Hull swaps, and Dev Bar commands.
 /// Runs in `Update` even while [`crate::SimPaused`] is `true` so UI modals respond immediately.
@@ -90,9 +99,7 @@ pub fn process_economy_and_loadout_system(
     mut progression: ResMut<PlayerProgression>,
     mut loadout: ResMut<PlayerLoadout>,
     mut ammo: ResMut<AmmoStock>,
-    mut rng: ResMut<SimRng>,
-    mut next_alien_id: ResMut<NextAlienId>,
-    mut fleet_state: ResMut<FleetCommandState>,
+    mut aux: EconomyAuxResources,
     mut msgs: EconomyMessages,
     mut tech_msgs: TechAndModMessages,
     mut quest: QuestTracker,
@@ -107,11 +114,12 @@ pub fn process_economy_and_loadout_system(
         ),
         With<Player>,
     >,
-    fleet_q: Query<(&FleetUnit, &Health), (Without<Player>, Without<MiningHub>)>,
+    fleet_q: Query<(Entity, &FleetUnit, &Health), (Without<Player>, Without<MiningHub>)>,
     hubs_q: Query<(&MiningHub, &Position2D, &Health), (Without<Player>, Without<FleetUnit>)>,
 ) {
     let mut hardware_changed = false;
     let mut modulator_changed = false;
+    let mut hull_swapped = false;
     let old_base_shield = loadout.effective_base_shield();
     let old_shield_bonus = loadout.stats.total_shield_bonus;
 
@@ -153,7 +161,7 @@ pub fn process_economy_and_loadout_system(
                         Position::new(p_pos.0.x - 320.0, p_pos.0.y + 120.0),
                         config.world_bounds(),
                     );
-                    let spawn_pos = if config.safe_zone_rect().contains(candidate) {
+                    let spawn_pos = if config.is_in_safe_zone(candidate) {
                         Vec2::new(config.safe_zone_x - 220.0, config.safe_zone_y + 200.0)
                     } else {
                         to_bevy_vec2(candidate)
@@ -162,8 +170,8 @@ pub fn process_economy_and_loadout_system(
                         &mut commands,
                         AlienType::Juggernaut,
                         spawn_pos,
-                        &mut next_alien_id,
-                        &mut rng,
+                        &mut aux.next_alien_id,
+                        &mut aux.rng,
                     );
                 }
             }
@@ -173,7 +181,7 @@ pub fn process_economy_and_loadout_system(
                     let mut used_cmd: u32 = 0;
                     let mut wing_count: usize = 0;
                     let mut total_count: usize = 0;
-                    for (unit, hp) in &fleet_q {
+                    for (_, unit, hp) in &fleet_q {
                         if !is_destroyed(hp.current) {
                             total_count += 1;
                             if unit.assignment == FleetAssignment::FlagshipWing {
@@ -209,10 +217,11 @@ pub fn process_economy_and_loadout_system(
                             wing_count,
                         );
                         let spawn_pos = to_bevy_vec2(clamp_to_world_bounds(raw_pos, bounds));
-                        let order = default_order_for_stance(fleet_state.default_stance, spawn_pos);
+                        let order =
+                            default_order_for_stance(aux.fleet_state.default_stance, spawn_pos);
                         spawn_fleet_unit(
                             &mut commands,
-                            &mut fleet_state,
+                            &mut aux.fleet_state,
                             FleetSpawnParams {
                                 kind,
                                 pos: spawn_pos,
@@ -231,7 +240,7 @@ pub fn process_economy_and_loadout_system(
                 if let Ok((p_pos, ..)) = player_q.single() {
                     let mut total_count: usize = fleet_q
                         .iter()
-                        .filter(|(_, hp)| !is_destroyed(hp.current))
+                        .filter(|(_, _, hp)| !is_destroyed(hp.current))
                         .count();
                     let nearest_hub = hubs_q
                         .iter()
@@ -264,7 +273,7 @@ pub fn process_economy_and_loadout_system(
                             let spawn_pos = to_bevy_vec2(clamp_to_world_bounds(raw_pos, bounds));
                             spawn_fleet_unit(
                                 &mut commands,
-                                &mut fleet_state,
+                                &mut aux.fleet_state,
                                 FleetSpawnParams {
                                     kind,
                                     pos: spawn_pos,
@@ -306,8 +315,8 @@ pub fn process_economy_and_loadout_system(
                         &mut commands,
                         profile,
                         spawn_pos,
-                        &mut next_alien_id,
-                        &mut rng,
+                        &mut aux.next_alien_id,
+                        &mut aux.rng,
                     );
                 }
             }
@@ -569,6 +578,7 @@ pub fn process_economy_and_loadout_system(
                 msgs.hull_changed
                     .write(ShipHullChangedMessage { hull: msg.hull });
                 hardware_changed = true;
+                hull_swapped = true;
             }
         }
     }
@@ -597,6 +607,37 @@ pub fn process_economy_and_loadout_system(
         msgs.hull_changed
             .write(ShipHullChangedMessage { hull: msg.hull });
         hardware_changed = true;
+        hull_swapped = true;
+    }
+
+    // Auto-dock excess FlagshipWing units into EmpireReserveState on hull downsize
+    if hull_swapped {
+        let new_cap = hull_command_capacity(loadout.active_hull);
+        let mut wing: Vec<(usize, u64, Entity, FleetUnitKind, u32)> = fleet_q
+            .iter()
+            .filter(|(_, u, hp)| {
+                !is_destroyed(hp.current) && u.assignment == FleetAssignment::FlagshipWing
+            })
+            .map(|(e, u, _)| {
+                (
+                    u.slot_index,
+                    u.id,
+                    e,
+                    u.kind,
+                    fleet_unit_stats(u.kind).command_cost,
+                )
+            })
+            .collect();
+        wing.sort_by_key(|&(slot, id, ..)| (slot, id));
+        let mut used_cmd = 0u32;
+        for (_, _, entity, kind, cost) in wing {
+            if used_cmd.saturating_add(cost) > new_cap {
+                aux.reserve_state.pool.add(kind, 1);
+                commands.entity(entity).despawn();
+            } else {
+                used_cmd = used_cmd.saturating_add(cost);
+            }
+        }
     }
 
     // 9. Purchase Permanent Ship System Upgrades (Tier 0 -> Max Tier 4)

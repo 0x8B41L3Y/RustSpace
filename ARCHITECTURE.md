@@ -61,7 +61,8 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
   - `respawn.rs`: `alien_respawn_system` (coordinated squad packs and loose respawn director respecting sector caps and liberation delays).
 - `systems/economy.rs`: Shop/hangar/dev commands.
 - `systems/defense/`:
-  - `mod.rs`: Galaxy Gate Wave Director, Wave 10 `GalaxyGateWarden` boss finale, `DefensePhase::Victory` payout & Mastery unlock, `ExtractDefenseGateMessage` vs `ContinueDefenseEndlessMessage`, `DevCommandMessage::SkipToDefenseWave10`, and safe evacuation.
+  - `mod.rs`: Galaxy Gate Wave Director, Wave 10 `GalaxyGateWarden` boss finale, `DefensePhase::Victory` payout & Mastery unlock, `ExtractDefenseGateMessage` vs `ContinueDefenseEndlessMessage`, `DevCommandMessage::SkipToDefenseWave10`.
+  - `cleanup.rs`: `evacuate_defense_gate_to_frontier_bay` safe evacuation and `despawn_hostile_arena_hazards` Victory-transition projectile/mine cleanup.
   - `turrets.rs`: `defense_turret_system` (`Local<TurretAiScratch>`, Mastery damage scaling, invulnerable Phase 2 Boss filtering) and `defense_turret_destruction_system`.
 - `systems/sectors.rs`: Jump gates, sector teardown/reposition helpers, and tractor-beam loot collection.
 - `systems/stronghold/`:
@@ -80,7 +81,7 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
   - `commands.rs` / `logistics.rs`: Build/sell/upgrade/recipe/repair; reserve deploy/recall, pause/output toggles, full-outpost repair.
   - `production.rs`: Active Mining Bots (`MiningBotScratch`) and active `OutpostFactory` production.
   - `background.rs`: 5s off-screen catch-up production/regen & active structure/bot destruction.
-  - `raids.rs`: Contested-sector threat, live/off-screen raids, and seamless live-join promotion on warp.
+  - `raids.rs` / `raid_transitions.rs`: Contested-sector threat (`0.5s` `SimClockTimers` accumulator), live/off-screen raids, live-to-off-screen demotion on warp/death/save, and seamless live-join promotion on warp.
   - `overview.rs`: 0.5s `EmpireOverviewCache` snapshot refresh & bottleneck alerts.
   - `spawns.rs`: Outpost/asteroid spawners and `SectorRegistry` snapshot/restore helpers.
 - `tests/common/mod.rs` + 24 integration test suites: Shared headless `App` harness (`build_headless_sim_app`, `step_ticks`, `warp_to_sector`), including `stronghold_conquest.rs` and `quests_sim.rs`.
@@ -164,7 +165,7 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
   - Guard HUD text updates with `set_text_if_changed` + quantized `Local<HudTelemetryCache>`.
   - Mutate RTS selection only through `FleetSelection` (`HashSet`-backed `is_selected`, `set_selected`, `add_selected`, `toggle_selected`, `clear_selected`, `prune_id`, `retain_live_ids`).
   - Reuse `VectorAssets` and `BackdropAssets` shared material/mesh handles (never `materials.add`/`meshes.add` in `Update`), `MinimapBlipPool` for minimap dots, `ViewportAabb`-culled `Gizmos` and `NpcNameplate`s (`NameplateCache` + `HasNameplate`), and `BlocksWorldInput` + `Hovered` on opaque HUD panels so clicks never leak into world fire/RTS selection.
-- **Persistence (Pre-Launch Policy):** `SAVE_FORMAT_VERSION = 7`. Breaking schema changes bump `SAVE_FORMAT_VERSION` cleanly without legacy migration shims until launch. Live persistence in `save_io.rs` snapshots via `extract_save_data_from_world` (which copies `QuestState::data`, including seen hints), while headless helpers use `SaveSnapshotInput` -> `extract_save_data`; validate via `decode_and_validate_save` / `validate_and_normalize_save_data`. Reset/import MUST clear both sim (`save_load_system`) and all app transient state (`clear_transient_client_state` in `save_io.rs`: `UiState` including `active_hint`/`pending_hints`, `FleetSelection`, `HudAlertFeed`, `ControlMode::Pilot`, `MinimapPanState`, `HudAnimationState`, `LiveCameraState`).
+- **Persistence (Pre-Launch Policy):** `SAVE_FORMAT_VERSION = 8`. Breaking schema changes bump `SAVE_FORMAT_VERSION` cleanly without legacy migration shims until launch. Live persistence in `save_io.rs` snapshots via `extract_save_data_from_world` (which copies `QuestState::data`, including seen hints), while headless helpers use `SaveSnapshotInput` -> `extract_save_data`; validate via `decode_and_validate_save` / `validate_and_normalize_save_data`. Reset/import MUST clear both sim (`save_load_system`) and all app transient state (`clear_transient_client_state` in `save_io.rs`: `UiState` including `active_hint`/`pending_hints`, `FleetSelection`, `HudAlertFeed`, `ControlMode::Pilot`, `MinimapPanState`, `HudAnimationState`, `LiveCameraState`).
 
 ## 5. Testing & Verification Gate
 

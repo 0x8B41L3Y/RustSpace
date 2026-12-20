@@ -4,6 +4,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use domain::combat::{calculate_reward_healing, is_destroyed};
 use domain::config::{BASE_SAFE_ZONE, KILL_REWARD_HP_GAIN, KILL_REWARD_SHIELD_GAIN, alien_stats};
+use domain::fleet::FleetAssignment;
 use domain::loot::{LootKind, roll_enemy_cargo_drop};
 use domain::models::AlienType;
 use domain::sector::{SectorId, sector_definition};
@@ -11,17 +12,17 @@ use domain::sector::{SectorId, sector_definition};
 use crate::components::{
     Alien, CarrierSpawner, DashState, DefenseTurret, FleetUnit, Health, JuggernautBarrage,
     LastHitTime, LootPickup, MiningHub, MiteOwner, OutpostFactory, Player, Position2D,
-    SectorScoped, Shield, SniperTelegraph, StrongholdGarrisonMember, SwarmerLunge,
+    RaiderTarget, SectorScoped, Shield, SniperTelegraph, StrongholdGarrisonMember, SwarmerLunge,
 };
 use crate::messages::{AlienDestroyedMessage, PlayerDestroyedMessage, SectorChangedMessage};
 use crate::resources::{
-    ActiveSector, ConquestState, DefenseWaveState, FleetCommandState, NextAlienId, NextSquadId,
-    PendingAlienRespawns, PendingBonusBoxRespawns, PlayerInput, PlayerProgression, SectorRaidState,
-    SectorRegistry, SimClockTimers, SimRng, WorldConfig,
+    ActiveSector, ConquestState, DefenseWaveState, EmpireReserveState, FleetCommandState,
+    NextAlienId, NextSquadId, PendingAlienRespawns, PendingBonusBoxRespawns, PlayerInput,
+    PlayerProgression, SectorRaidState, SectorRegistry, SimClockTimers, SimRng, WorldConfig,
 };
 use crate::to_bevy_vec2;
 
-use super::super::industry::snapshot_active_sector_outposts;
+use super::super::industry::{demote_live_raid_to_offscreen, snapshot_active_sector_outposts};
 use super::super::sectors::{
     CARGO_DROP_LIFETIME_SECS, despawn_non_wing_fleet_units, despawn_sector_scoped,
     populate_sector_entities, reposition_flagship_wing,
@@ -137,6 +138,7 @@ pub struct PlayerRespawnResources<'w> {
     clock_timers: Res<'w, SimClockTimers>,
     raid_state: ResMut<'w, SectorRaidState>,
     fleet_state: ResMut<'w, FleetCommandState>,
+    reserve_state: ResMut<'w, EmpireReserveState>,
     conquest_state: ResMut<'w, ConquestState>,
 }
 
@@ -196,6 +198,7 @@ pub fn player_death_and_respawn_system(
             Without<DefenseTurret>,
         ),
     >,
+    raiders_q: Query<(&Alien, &RaiderTarget, &Health), Without<Player>>,
     old_sector_entities: Query<Entity, With<SectorScoped>>,
 ) {
     let Ok((mut player_pos, mut player_hp, mut player_shield, mut dash, mut last_hit)) =
@@ -224,16 +227,28 @@ pub fn player_death_and_respawn_system(
             factories_q.iter(),
             fleet_q.iter().map(|(_, u, _, _, sh, hp)| (u, hp, sh)),
         );
+        if res.raid_state.active_raid_sector == Some(from) {
+            demote_live_raid_to_offscreen(
+                from,
+                &mut res.raid_state,
+                &res.conquest_state,
+                hubs_q.iter().map(|(h, p, hp, _)| (h, p, hp)),
+                raiders_q.iter(),
+            );
+        }
         despawn_sector_scoped(&mut commands, old_sector_entities.iter());
         despawn_non_wing_fleet_units(&mut commands, fleet_q.iter().map(|(e, u, ..)| (e, u)));
-        if res.raid_state.active_raid_sector == Some(from) {
-            res.raid_state.active_raid_sector = None;
-        }
         res.alien_respawns.timers.clear();
         res.box_respawns.timers.clear();
         res.defense_state.reset_run_state();
         res.conquest_state.clear_transient_siege_for_sector(from);
 
+        let live_wing_count = fleet_q
+            .iter()
+            .filter(|(_, u, _, _, _, hp)| {
+                !is_destroyed(hp.current) && u.assignment == FleetAssignment::FlagshipWing
+            })
+            .count();
         res.active_sector.current = SectorId::FrontierBay;
         let has_mastery = res.defense_state.has_mastery();
         populate_sector_entities(
@@ -245,6 +260,8 @@ pub fn player_death_and_respawn_system(
             &mut res.next_squad_id,
             &res.sector_registry,
             &mut res.fleet_state,
+            &mut res.reserve_state,
+            live_wing_count,
             has_mastery,
             &res.conquest_state,
         );

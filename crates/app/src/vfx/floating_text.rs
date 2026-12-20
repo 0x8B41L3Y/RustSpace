@@ -27,7 +27,7 @@ pub(super) fn spawn_ore_deposit_vfx_system(
     }
     let mut text_budget = MAX_ACTIVE_FLOATING_TEXT.saturating_sub(texts_q.iter().len());
     for msg in ore_msgs.read() {
-        if msg.from_offscreen || msg.amount == 0 || text_budget == 0 {
+        if msg.amount == 0 || text_budget == 0 {
             continue;
         }
         text_budget -= 1;

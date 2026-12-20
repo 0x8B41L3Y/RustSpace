@@ -107,10 +107,7 @@ fn test_mining_hub_spawns_bots_that_mine_and_deposit_ore() {
         if !saw_deposit_event {
             let events = app.world().resource::<Messages<OreDepositedMessage>>();
             let mut cursor = events.get_cursor();
-            if cursor
-                .read(events)
-                .any(|m| !m.from_offscreen && m.amount >= 20)
-            {
+            if cursor.read(events).any(|m| m.amount >= 20) {
                 saw_deposit_event = true;
             }
         }

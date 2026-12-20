@@ -35,7 +35,9 @@ use crate::resources::{
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
-use super::super::combat::{CombatHitMessages, CombatantHitQuery, apply_combat_hit};
+use super::super::combat::{
+    CombatHitMessages, CombatHitScratch, CombatantHitQuery, apply_combat_hit,
+};
 use super::super::npc_roles::{
     MINE_ARM_TIME_SECS, MINE_BLAST_RADIUS, MINE_DAMAGE, MINE_LIFETIME_SECS, MINE_TRIGGER_RADIUS,
 };
@@ -62,6 +64,7 @@ pub struct BossAiScratch {
     candidates: Vec<Entity>,
     beam_hits: Vec<(Entity, Faction, Entity, f32)>,
     updated_positions: HashMap<Entity, (Vec2, f32)>,
+    hit: CombatHitScratch,
 }
 
 impl BossAiScratch {
@@ -588,6 +591,7 @@ pub fn boss_ai_and_phase_system(
                 &spatial_index,
                 &mut combatants_q,
                 &mut hit_msgs,
+                &mut scratch.hit,
             );
         }
     }

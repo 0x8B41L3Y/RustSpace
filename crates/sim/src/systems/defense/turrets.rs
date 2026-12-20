@@ -18,7 +18,9 @@ use crate::resources::{
     ActiveSector, DefenseWaveState, PlayerLoadout, SectorRegistry, SpatialIndex, WorldConfig,
 };
 
-use super::super::combat::{CombatHitMessages, CombatantHitQuery, apply_combat_hit};
+use super::super::combat::{
+    CombatHitMessages, CombatHitScratch, CombatantHitQuery, apply_combat_hit,
+};
 
 const FLAK_BOLT_COUNT: usize = 4;
 const FLAK_SPREAD_RAD: f32 = 0.24;
@@ -41,6 +43,7 @@ pub struct TurretAiScratch {
     shield_heals: Vec<(Entity, f32)>,
     pierced: Vec<Entity>,
     cryo_targets: Vec<Entity>,
+    hit: CombatHitScratch,
 }
 
 impl TurretAiScratch {
@@ -210,6 +213,7 @@ pub fn defense_turret_system(
                                 &spatial_index,
                                 &mut combatants_q,
                                 &mut hit_msgs,
+                                &mut scratch.hit,
                             );
                         }
                         railgun_msgs.write(RailgunFiredMessage {
@@ -267,6 +271,7 @@ pub fn defense_turret_system(
                                 &spatial_index,
                                 &mut combatants_q,
                                 &mut hit_msgs,
+                                &mut scratch.hit,
                             );
                         }
                         emp_msgs.write(EmpBurstMessage {

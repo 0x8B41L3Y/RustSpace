@@ -9,7 +9,7 @@ use domain::fleet::{
     calculate_escort_slot_position, calculate_grid_formation_offsets, calculate_transit_duration,
     dismiss_credit_refund, fleet_unit_stats, hull_command_capacity,
 };
-use domain::industry::sector_supports_outposts;
+use domain::industry::{StructureKind, sector_supports_outposts};
 use domain::models::Position;
 use domain::movement::clamp_to_world_bounds;
 use domain::quests::QuestId;
@@ -65,7 +65,7 @@ pub struct FleetCommandResources<'w> {
 }
 
 type HubHealthQuery<'w, 's> =
-    Query<'w, 's, &'static Health, (With<MiningHub>, Without<Player>, Without<FleetUnit>)>;
+    Query<'w, 's, (&'static MiningHub, &'static Health), (Without<Player>, Without<FleetUnit>)>;
 type TargetPosQuery<'w, 's> =
     Query<'w, 's, &'static Position2D, (Without<Player>, Without<FleetUnit>)>;
 type FleetCommandQuery<'w, 's> = Query<
@@ -106,6 +106,7 @@ pub fn process_fleet_commands_system(
     process_assign_garrison(
         &mut msgs.assign_garrison,
         res.active_sector.current,
+        &hubs_q,
         &removed_ids,
         &mut fleet_q,
     );
@@ -129,7 +130,10 @@ pub fn process_fleet_commands_system(
         .map_or((Vec2::ZERO, 0.0), |(p, aim)| (p.0, aim.angle));
     let bounds = res.config.world_bounds();
 
-    let active_hub_count = hubs_q.iter().filter(|hp| !is_destroyed(hp.current)).count();
+    let active_hub_count = hubs_q
+        .iter()
+        .filter(|(_, hp)| !is_destroyed(hp.current))
+        .count();
     let (mut total_empire_ships, global_supply_cap) = count_total_empire_supply_and_cap(
         res.active_sector.current,
         total_sector_count,
@@ -194,9 +198,8 @@ pub fn process_fleet_commands_system(
     process_dispatch_transit(
         &mut commands,
         &mut msgs.dispatch_transit,
-        res.active_sector.current,
-        &mut res.sector_registry,
-        &mut res.transit_registry,
+        &mut res,
+        &hubs_q,
         &mut removed_ids,
         &fleet_q,
     );
@@ -275,11 +278,22 @@ fn process_dismissals(
 fn process_assign_garrison(
     assign_msgs: &mut MessageReader<AssignFleetToGarrisonMessage>,
     active_sector: domain::sector::SectorId,
+    hubs_q: &HubHealthQuery,
     removed_ids: &[u64],
     fleet_q: &mut FleetCommandQuery,
 ) {
+    if !sector_supports_outposts(active_sector) {
+        assign_msgs.clear();
+        return;
+    }
     for msg in assign_msgs.read() {
-        if msg.unit_ids.is_empty() {
+        if msg.unit_ids.is_empty() || msg.hub_id == 0 {
+            continue;
+        }
+        let target_hub_alive = hubs_q
+            .iter()
+            .any(|(h, hp)| h.structure_id == msg.hub_id && !is_destroyed(hp.current));
+        if !target_hub_alive {
             continue;
         }
         for (_, mut unit, _, hp, _) in fleet_q.iter_mut() {
@@ -353,14 +367,33 @@ fn process_recall_garrison(
 fn process_dispatch_transit(
     commands: &mut Commands,
     dispatch_msgs: &mut MessageReader<DispatchCrossSectorTransitMessage>,
-    active_sector: domain::sector::SectorId,
-    sector_registry: &mut ResMut<'_, SectorRegistry>,
-    transit_registry: &mut ResMut<'_, FleetTransitRegistry>,
+    res: &mut FleetCommandResources,
+    hubs_q: &HubHealthQuery,
     removed_ids: &mut Vec<u64>,
     fleet_q: &FleetCommandQuery,
 ) {
+    let active_sector = res.active_sector.current;
     for msg in dispatch_msgs.read() {
-        if !sector_supports_outposts(msg.to_sector) {
+        if !sector_supports_outposts(msg.to_sector) || msg.to_hub_id == 0 {
+            continue;
+        }
+        let dest_hub_alive = if msg.to_sector == active_sector {
+            hubs_q
+                .iter()
+                .any(|(h, hp)| h.structure_id == msg.to_hub_id && !is_destroyed(hp.current))
+        } else {
+            res.sector_registry
+                .sectors
+                .get(&msg.to_sector)
+                .is_some_and(|d| {
+                    d.structures.iter().any(|s| {
+                        s.kind == StructureKind::MiningHub
+                            && s.structure_id == msg.to_hub_id
+                            && s.hp > 0.0
+                    })
+                })
+        };
+        if !dest_hub_alive {
             continue;
         }
         let mut need_v = msg.vanguards;
@@ -418,7 +451,7 @@ fn process_dispatch_transit(
                     removed_ids.push(unit_id);
                 }
             }
-        } else if let Some(sector_data) = sector_registry.sectors.get_mut(&msg.from_sector) {
+        } else if let Some(sector_data) = res.sector_registry.sectors.get_mut(&msg.from_sector) {
             let mut kept: Vec<SavedGarrisonUnit> =
                 Vec::with_capacity(sector_data.garrison_units.len());
             for unit in sector_data.garrison_units.drain(..) {
@@ -444,8 +477,8 @@ fn process_dispatch_transit(
 
         if !pulled.is_empty() {
             let duration = calculate_transit_duration(msg.from_sector, msg.to_sector);
-            let id = transit_registry.allocate_transit_id();
-            transit_registry.squads.push(TransitSquad {
+            let id = res.transit_registry.allocate_transit_id();
+            res.transit_registry.squads.push(TransitSquad {
                 id,
                 from_sector: msg.from_sector,
                 to_sector: msg.to_sector,

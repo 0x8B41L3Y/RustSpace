@@ -9,9 +9,10 @@ use domain::config::{BASE_SAFE_ZONE, PLAYER_SPAWN_POSITION};
 use domain::defense::{TurretKind, turret_shield_mult, turret_stats};
 use domain::fleet::{EmpireReservePool, FleetAssignment, FleetStance, FleetUnitKind};
 use domain::industry::{
-    FactoryKind, ForgeRecipe, ShipyardOutputMode, StructureKind, sector_asteroid_nodes,
+    FactoryKind, ForgeRecipe, SavedSectorStructure, ShipyardOutputMode, ShipyardRecipe,
+    StructureKind, sector_asteroid_nodes,
 };
-use domain::models::{LaserAmmoType, ShieldModulatorId, WeaponEmitterId};
+use domain::models::{LaserAmmoType, Position, ShieldModulatorId, WeaponEmitterId};
 use domain::progression::{ShipHullId, ShipUpgradeKind};
 use domain::save::{decode_and_validate_save, encode_save};
 use domain::sector::SectorId;
@@ -177,13 +178,38 @@ fn save_encode_decode_reset_and_restore_full_state() {
     });
     step_ticks(&mut app, 2);
 
-    // Dispatch 1 garrisoned Vanguard in transit from AmberBelt to FrontierBay
+    // Seed a live FrontierBay hub #100 and dispatch 1 garrisoned Vanguard from AmberBelt to it
+    app.world_mut()
+        .resource_mut::<SectorRegistry>()
+        .sectors
+        .insert(
+            SectorId::FrontierBay,
+            sim::PersistentSectorData {
+                structures: vec![SavedSectorStructure {
+                    structure_id: 100,
+                    kind: StructureKind::MiningHub,
+                    position: Position::new(2_760.0, 2_180.0),
+                    hp: 14_000.0,
+                    shield: 8_000.0,
+                    tier: 1,
+                    parent_hub_id: 0,
+                    forge_recipe: ForgeRecipe::default(),
+                    shipyard_recipe: ShipyardRecipe::default(),
+                    paused: false,
+                    output_mode: ShipyardOutputMode::default(),
+                    cycle_progress: 0.0,
+                    ore_remainder: 0.0,
+                }],
+                last_sim_elapsed_secs: 0.0,
+                ..Default::default()
+            },
+        );
     app.world_mut()
         .write_message(DispatchCrossSectorTransitMessage {
             from_sector: SectorId::AmberBelt,
             from_hub_id: Some(hub_id),
             to_sector: SectorId::FrontierBay,
-            to_hub_id: 0,
+            to_hub_id: 100,
             vanguards: 1,
             aegis_drones: 0,
             frigates: 0,
@@ -228,6 +254,31 @@ fn save_encode_decode_reset_and_restore_full_state() {
         fq.single_mut(app.world_mut()).unwrap().cycle_progress = 0.55;
     }
     app.world_mut()
+        .resource_mut::<SectorRegistry>()
+        .sectors
+        .insert(
+            SectorId::CrimsonRift,
+            sim::PersistentSectorData {
+                structures: vec![SavedSectorStructure {
+                    structure_id: 99,
+                    kind: StructureKind::MiningHub,
+                    position: Position::new(3_220.0, 3_120.0),
+                    hp: 14_000.0,
+                    shield: 8_000.0,
+                    tier: 1,
+                    parent_hub_id: 0,
+                    forge_recipe: ForgeRecipe::default(),
+                    shipyard_recipe: ShipyardRecipe::default(),
+                    paused: false,
+                    output_mode: ShipyardOutputMode::default(),
+                    cycle_progress: 0.0,
+                    ore_remainder: 0.0,
+                }],
+                last_sim_elapsed_secs: 0.0,
+                ..Default::default()
+            },
+        );
+    app.world_mut()
         .resource_mut::<SectorRaidState>()
         .offscreen_raids
         .push(ActiveOffscreenRaid {
@@ -271,23 +322,25 @@ fn save_encode_decode_reset_and_restore_full_state() {
     assert_eq!(validated.offscreen_raids[0].sector, SectorId::CrimsonRift);
     assert_eq!(validated.offscreen_raids[0].target_hub_id, 99);
     assert_eq!(validated.offscreen_raids[0].remaining_raiders, 4);
-    assert_eq!(validated.sector_outposts.len(), 1);
-    assert_eq!(validated.sector_outposts[0].structures.len(), 3);
-    assert_eq!(validated.sector_outposts[0].structures[0].tier, 2);
-    let saved_forge = validated.sector_outposts[0]
+    assert_eq!(validated.sector_outposts.len(), 3);
+    let saved_amber = validated
+        .sector_outposts
+        .iter()
+        .find(|s| s.sector == SectorId::AmberBelt)
+        .expect("AmberBelt outpost must be saved");
+    assert_eq!(saved_amber.structures.len(), 3);
+    assert_eq!(saved_amber.structures[0].tier, 2);
+    let saved_forge = saved_amber
         .structures
         .iter()
         .find(|s| s.kind == StructureKind::Factory(FactoryKind::MunitionsForge))
         .expect("MunitionsForge must be in saved structures");
     assert!((saved_forge.cycle_progress - 0.55).abs() < 1e-4);
-    assert_eq!(validated.sector_outposts[0].garrison_units.len(), 1);
-    assert!(validated.sector_outposts[0].sweep_order.enabled);
-    assert!(validated.sector_outposts[0].sweep_order.auto_reinforce);
-    assert_eq!(validated.sector_outposts[0].sweep_units.len(), 2);
-    assert_eq!(
-        validated.sector_outposts[0].garrison_units[0].hub_id,
-        hub_id
-    );
+    assert_eq!(saved_amber.garrison_units.len(), 1);
+    assert!(saved_amber.sweep_order.enabled);
+    assert!(saved_amber.sweep_order.auto_reinforce);
+    assert_eq!(saved_amber.sweep_units.len(), 2);
+    assert_eq!(saved_amber.garrison_units[0].hub_id, hub_id);
     assert_eq!(validated.raid_states.len(), 1);
     assert_eq!(validated.raid_states[0].raid_count, 2);
     assert_eq!(validated.transit_squads.len(), 1);

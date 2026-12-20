@@ -357,6 +357,10 @@ pub struct SavedSectorRaidState {
     pub raid_count: u32,
 }
 
+/// Upper bounds enforced on persisted/promoted off-screen raids.
+pub const MAX_OFFSCREEN_RAIDERS: usize = 32;
+pub const MAX_OFFSCREEN_RAID_POWER: f32 = 2_000.0;
+
 /// Persistent snapshot of an active off-screen alien raid skirmishing against a contested outpost.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SavedOffscreenRaid {
@@ -483,14 +487,10 @@ pub const fn structure_max_pools_with_mastery(
 }
 
 /// Returns `true` if a factory with `parent_hub_id` has power from `live_hub_ids`
-/// (explicitly linked hub must be alive; orphaned/legacy `parent_hub_id == 0` draws power from any live hub).
+/// (requires an explicitly linked `parent_hub_id > 0` that is currently alive).
 #[must_use]
 pub fn factory_has_power(parent_hub_id: u64, live_hub_ids: &[u64]) -> bool {
-    if parent_hub_id > 0 {
-        live_hub_ids.contains(&parent_hub_id)
-    } else {
-        !live_hub_ids.is_empty()
-    }
+    parent_hub_id > 0 && live_hub_ids.contains(&parent_hub_id)
 }
 
 /// Refund ratio (70%) when selling/dismantling an open-sector structure.
@@ -632,13 +632,6 @@ pub fn hub_ore_per_second_with_bonus(
     (stats.bot_cap as f32) * trip_ore / cycle_secs
 }
 
-/// Returns the expected Ore/second production rate of a single Mining Hub of `hub_tier`
-/// harvesting asteroids of `best_asteroid_grade`.
-#[must_use]
-pub fn hub_ore_per_second(hub_tier: u8, best_asteroid_grade: AsteroidGrade) -> f32 {
-    hub_ore_per_second_with_bonus(hub_tier, best_asteroid_grade, 1.0)
-}
-
 /// Returns the rounded Ore/minute production rate for HUD telemetry display, scaled by `bonus_mult`.
 #[must_use]
 pub fn hub_ore_per_minute_with_bonus(
@@ -647,12 +640,6 @@ pub fn hub_ore_per_minute_with_bonus(
     bonus_mult: f32,
 ) -> u32 {
     (hub_ore_per_second_with_bonus(hub_tier, best_asteroid_grade, bonus_mult) * 60.0).round() as u32
-}
-
-/// Returns the rounded Ore/minute production rate for HUD telemetry display.
-#[must_use]
-pub fn hub_ore_per_minute(hub_tier: u8, best_asteroid_grade: AsteroidGrade) -> u32 {
-    hub_ore_per_minute_with_bonus(hub_tier, best_asteroid_grade, 1.0)
 }
 
 /// Advances an off-screen Mining Hub's Ore yield over `elapsed_secs` (clamped to
@@ -699,17 +686,6 @@ pub fn calculate_offscreen_ore_yield_with_bonus(
         0.0,
     )
     .0
-}
-
-/// Computes deterministic Ore harvested by an off-screen Mining Hub during `elapsed_secs`
-/// (clamped to [`OFFSCREEN_CATCHUP_MAX_SECS`] = `1800.0s` per catch-up).
-#[must_use]
-pub fn calculate_offscreen_ore_yield(
-    elapsed_secs: f32,
-    hub_tier: u8,
-    best_asteroid_grade: AsteroidGrade,
-) -> u32 {
-    calculate_offscreen_ore_yield_with_bonus(elapsed_secs, hub_tier, best_asteroid_grade, 1.0)
 }
 
 /// Returns the highest [`AsteroidGrade`] among `asteroids` within `tether_radius` of `hub_pos`
@@ -1121,26 +1097,6 @@ pub enum OutpostPlacementError {
     TooCloseToStructure,
 }
 
-/// Pure validation check for placing an open-sector [`StructureKind`] at `pos` without stronghold exclusion.
-pub fn can_place_outpost_structure(
-    sector: SectorId,
-    kind: StructureKind,
-    pos: Position,
-    existing_hubs: &[Position],
-    existing_turrets: &[Position],
-    asteroids: &[AsteroidNodeDef],
-) -> Result<(), OutpostPlacementError> {
-    can_place_outpost_structure_with_stronghold(
-        sector,
-        kind,
-        pos,
-        existing_hubs,
-        existing_turrets,
-        asteroids,
-        None,
-    )
-}
-
 /// Pure validation check for placing an open-sector [`StructureKind`] at `pos`,
 /// rejecting candidates inside `active_stronghold_pos`'s fortress footprint.
 pub fn can_place_outpost_structure_with_stronghold(
@@ -1280,7 +1236,7 @@ pub struct SavedSectorState {
     pub sector: SectorId,
     pub structures: Vec<SavedSectorStructure>,
     #[serde(default)]
-    pub last_sim_elapsed_secs: f32,
+    pub last_sim_elapsed_secs: f64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub garrison_units: Vec<SavedGarrisonUnit>,
     #[serde(default, skip_serializing_if = "SectorSweepOrder::is_default_inactive")]
@@ -1375,39 +1331,42 @@ mod tests {
 
         // DefenseGate rejected
         assert_eq!(
-            can_place_outpost_structure(
+            can_place_outpost_structure_with_stronghold(
                 SectorId::DefenseGate,
                 StructureKind::MiningHub,
                 valid_hub_pos,
                 &[],
                 &[],
                 &asteroids,
+                None,
             ),
             Err(OutpostPlacementError::UnsupportedSector)
         );
 
         // Out of bounds margin
         assert_eq!(
-            can_place_outpost_structure(
+            can_place_outpost_structure_with_stronghold(
                 SectorId::FrontierBay,
                 StructureKind::MiningHub,
                 Position::new(40.0, 40.0),
                 &[],
                 &[],
                 &asteroids,
+                None,
             ),
             Err(OutpostPlacementError::OutOfBounds)
         );
 
         // Inside Base Safe Zone
         assert_eq!(
-            can_place_outpost_structure(
+            can_place_outpost_structure_with_stronghold(
                 SectorId::FrontierBay,
                 StructureKind::MiningHub,
                 BASE_SAFE_ZONE.center(),
                 &[],
                 &[],
                 &asteroids,
+                None,
             ),
             Err(OutpostPlacementError::InsideSafeZone)
         );
@@ -1415,65 +1374,70 @@ mod tests {
         // Too close to Jump Gate
         let gate_pos = sector_definition(SectorId::FrontierBay).jump_gates[0].position;
         assert_eq!(
-            can_place_outpost_structure(
+            can_place_outpost_structure_with_stronghold(
                 SectorId::FrontierBay,
                 StructureKind::MiningHub,
                 Position::new(gate_pos.x + 50.0, gate_pos.y),
                 &[],
                 &[],
                 &asteroids,
+                None,
             ),
             Err(OutpostPlacementError::TooCloseToJumpGate)
         );
 
         // Far from any asteroid
         assert_eq!(
-            can_place_outpost_structure(
+            can_place_outpost_structure_with_stronghold(
                 SectorId::FrontierBay,
                 StructureKind::MiningHub,
                 Position::new(1_000.0, 1_000.0),
                 &[],
                 &[],
                 &asteroids,
+                None,
             ),
             Err(OutpostPlacementError::NoNearbyAsteroid)
         );
 
         // Valid MiningHub placement
         assert_eq!(
-            can_place_outpost_structure(
+            can_place_outpost_structure_with_stronghold(
                 SectorId::FrontierBay,
                 StructureKind::MiningHub,
                 valid_hub_pos,
                 &[],
                 &[],
                 &asteroids,
+                None,
             ),
             Ok(())
         );
 
         // Second MiningHub too close (< 360px)
         assert_eq!(
-            can_place_outpost_structure(
+            can_place_outpost_structure_with_stronghold(
                 SectorId::FrontierBay,
                 StructureKind::MiningHub,
                 Position::new(valid_hub_pos.x + 200.0, valid_hub_pos.y),
                 &[valid_hub_pos],
                 &[],
                 &asteroids,
+                None,
             ),
             Err(OutpostPlacementError::TooCloseToMiningHub)
         );
 
         // Turret without any nearby MiningHub rejected
         assert_eq!(
-            can_place_outpost_structure(
+            can_place_outpost_structure_with_stronghold(
                 SectorId::FrontierBay,
                 StructureKind::Turret(TurretKind::FlakBattery),
                 Position::new(valid_hub_pos.x + 150.0, valid_hub_pos.y),
                 &[],
                 &[],
                 &asteroids,
+                None,
             ),
             Err(OutpostPlacementError::NoNearbyMiningHub)
         );
@@ -1481,39 +1445,42 @@ mod tests {
         // Turret within 520px of MiningHub and >= 85px away succeeds
         let valid_turret_pos = Position::new(valid_hub_pos.x + 150.0, valid_hub_pos.y);
         assert_eq!(
-            can_place_outpost_structure(
+            can_place_outpost_structure_with_stronghold(
                 SectorId::FrontierBay,
                 StructureKind::Turret(TurretKind::FlakBattery),
                 valid_turret_pos,
                 &[valid_hub_pos],
                 &[],
                 &asteroids,
+                None,
             ),
             Ok(())
         );
 
         // Turret too close to hub (< 85px) rejected
         assert_eq!(
-            can_place_outpost_structure(
+            can_place_outpost_structure_with_stronghold(
                 SectorId::FrontierBay,
                 StructureKind::Turret(TurretKind::FlakBattery),
                 Position::new(valid_hub_pos.x + 50.0, valid_hub_pos.y),
                 &[valid_hub_pos],
                 &[],
                 &asteroids,
+                None,
             ),
             Err(OutpostPlacementError::TooCloseToStructure)
         );
 
         // Turret too close to existing turret (< 85px) rejected
         assert_eq!(
-            can_place_outpost_structure(
+            can_place_outpost_structure_with_stronghold(
                 SectorId::FrontierBay,
                 StructureKind::Turret(TurretKind::RailgunPylon),
                 Position::new(valid_turret_pos.x + 40.0, valid_turret_pos.y),
                 &[valid_hub_pos],
                 &[valid_turret_pos],
                 &asteroids,
+                None,
             ),
             Err(OutpostPlacementError::TooCloseToStructure)
         );
@@ -1563,34 +1530,38 @@ mod tests {
     #[test]
     fn offscreen_ore_yield_scales_with_grade_tier_and_respects_1800s_cap() {
         assert_eq!(
-            calculate_offscreen_ore_yield(0.0, 1, AsteroidGrade::Standard),
+            calculate_offscreen_ore_yield_with_bonus(0.0, 1, AsteroidGrade::Standard, 1.0),
             0
         );
         assert_eq!(
-            calculate_offscreen_ore_yield(-10.0, 2, AsteroidGrade::Rich),
+            calculate_offscreen_ore_yield_with_bonus(-10.0, 2, AsteroidGrade::Rich, 1.0),
             0
         );
         assert_eq!(
-            calculate_offscreen_ore_yield(f32::NAN, 1, AsteroidGrade::Pristine),
+            calculate_offscreen_ore_yield_with_bonus(f32::NAN, 1, AsteroidGrade::Pristine, 1.0),
             0
         );
 
-        let std_60 = calculate_offscreen_ore_yield(60.0, 1, AsteroidGrade::Standard);
-        let rich_60 = calculate_offscreen_ore_yield(60.0, 1, AsteroidGrade::Rich);
-        let pristine_60 = calculate_offscreen_ore_yield(60.0, 1, AsteroidGrade::Pristine);
+        let std_60 =
+            calculate_offscreen_ore_yield_with_bonus(60.0, 1, AsteroidGrade::Standard, 1.0);
+        let rich_60 = calculate_offscreen_ore_yield_with_bonus(60.0, 1, AsteroidGrade::Rich, 1.0);
+        let pristine_60 =
+            calculate_offscreen_ore_yield_with_bonus(60.0, 1, AsteroidGrade::Pristine, 1.0);
         assert!(std_60 > 0);
         assert!(rich_60 > std_60);
         assert!(pristine_60 > rich_60);
 
-        let t1_60 = calculate_offscreen_ore_yield(60.0, 1, AsteroidGrade::Rich);
-        let t2_60 = calculate_offscreen_ore_yield(60.0, 2, AsteroidGrade::Rich);
-        let t3_60 = calculate_offscreen_ore_yield(60.0, 3, AsteroidGrade::Rich);
+        let t1_60 = calculate_offscreen_ore_yield_with_bonus(60.0, 1, AsteroidGrade::Rich, 1.0);
+        let t2_60 = calculate_offscreen_ore_yield_with_bonus(60.0, 2, AsteroidGrade::Rich, 1.0);
+        let t3_60 = calculate_offscreen_ore_yield_with_bonus(60.0, 3, AsteroidGrade::Rich, 1.0);
         assert!(t2_60 > t1_60);
         assert!(t3_60 > t2_60);
 
         // Cap at 1800.0s
-        let at_cap = calculate_offscreen_ore_yield(1_800.0, 3, AsteroidGrade::Pristine);
-        let over_cap = calculate_offscreen_ore_yield(99_999.0, 3, AsteroidGrade::Pristine);
+        let at_cap =
+            calculate_offscreen_ore_yield_with_bonus(1_800.0, 3, AsteroidGrade::Pristine, 1.0);
+        let over_cap =
+            calculate_offscreen_ore_yield_with_bonus(99_999.0, 3, AsteroidGrade::Pristine, 1.0);
         assert_eq!(at_cap, over_cap);
     }
 
@@ -1624,37 +1595,40 @@ mod tests {
         let asteroids = sector_asteroid_nodes(SectorId::AmberBelt);
         let hub = Position::new(asteroids[0].position.x + 140.0, asteroids[0].position.y);
         assert_eq!(
-            can_place_outpost_structure(
+            can_place_outpost_structure_with_stronghold(
                 SectorId::AmberBelt,
                 StructureKind::Factory(FactoryKind::ScrapSmelter),
                 Position::new(hub.x + 140.0, hub.y),
                 &[hub],
                 &[],
                 &asteroids,
+                None,
             ),
             Ok(())
         );
         // Outside 460px tether radius
         assert_eq!(
-            can_place_outpost_structure(
+            can_place_outpost_structure_with_stronghold(
                 SectorId::AmberBelt,
                 StructureKind::Factory(FactoryKind::ScrapSmelter),
                 Position::new(hub.x + 490.0, hub.y),
                 &[hub],
                 &[],
                 &asteroids,
+                None,
             ),
             Err(OutpostPlacementError::NoNearbyMiningHub)
         );
         // Too close (< 95px)
         assert_eq!(
-            can_place_outpost_structure(
+            can_place_outpost_structure_with_stronghold(
                 SectorId::AmberBelt,
                 StructureKind::Factory(FactoryKind::MunitionsForge),
                 Position::new(hub.x + 70.0, hub.y),
                 &[hub],
                 &[],
                 &asteroids,
+                None,
             ),
             Err(OutpostPlacementError::TooCloseToStructure)
         );
@@ -1779,7 +1753,7 @@ mod tests {
         // Power & pool helpers
         assert!(factory_has_power(5, &[3, 5, 8]));
         assert!(!factory_has_power(5, &[3, 8]));
-        assert!(factory_has_power(0, &[3]));
+        assert!(!factory_has_power(0, &[3]));
         assert!(!factory_has_power(0, &[]));
         assert_eq!(
             structure_max_pools(StructureKind::MiningHub, 2),
@@ -1806,7 +1780,7 @@ mod tests {
         let base_trip = mining_trip_ore_yield(1, AsteroidGrade::Rich);
         let bonus_trip = mining_trip_ore_yield_with_bonus(1, AsteroidGrade::Rich, 1.25);
         assert!(bonus_trip > base_trip);
-        let off_base = calculate_offscreen_ore_yield(60.0, 1, AsteroidGrade::Rich);
+        let off_base = calculate_offscreen_ore_yield_with_bonus(60.0, 1, AsteroidGrade::Rich, 1.0);
         let off_bonus =
             calculate_offscreen_ore_yield_with_bonus(60.0, 1, AsteroidGrade::Rich, 1.25);
         assert!(off_bonus > off_base);
@@ -1858,7 +1832,39 @@ mod tests {
         assert_eq!(total_stepped, continuous_60);
         assert!(
             hub_ore_per_minute_with_bonus(1, AsteroidGrade::Rich, 1.25)
-                > hub_ore_per_minute(1, AsteroidGrade::Rich)
+                > hub_ore_per_minute_with_bonus(1, AsteroidGrade::Rich, 1.0)
         );
+    }
+
+    #[test]
+    fn orphaned_factory_zero_parent_hub_id_is_never_powered() {
+        assert!(!factory_has_power(0, &[1]));
+        assert!(!factory_has_power(0, &[1, 2, 3]));
+        assert!(factory_has_power(1, &[1, 2]));
+    }
+
+    #[test]
+    fn f64_clock_catchup_remains_exact_past_f32_stagnation_threshold() {
+        // In f32, 524_288.0 + (1.0 / 60.0) == 524_288.0 (complete clock freeze).
+        // With f64 timestamps, 300 ticks at 60 Hz advances by exactly 5.0 seconds.
+        let last_elapsed: f64 = 524_288.0;
+        let dt_60hz: f64 = 1.0 / 60.0;
+        let mut now_elapsed = last_elapsed;
+        for _ in 0..300 {
+            now_elapsed += dt_60hz;
+        }
+        let delta_secs = (now_elapsed - last_elapsed).max(0.0) as f32;
+        assert!(
+            (delta_secs - 5.0).abs() < 1e-5,
+            "Expected exact 5.0s catch-up past 524_288.0s, got {delta_secs}"
+        );
+
+        let (ore_high_clock, rem_high) =
+            step_offscreen_ore_yield_with_bonus(delta_secs, 2, AsteroidGrade::Rich, 1.0, 0.0);
+        let (ore_zero_clock, rem_zero) =
+            step_offscreen_ore_yield_with_bonus(5.0, 2, AsteroidGrade::Rich, 1.0, 0.0);
+        assert!(ore_high_clock > 0);
+        assert_eq!(ore_high_clock, ore_zero_clock);
+        assert!((rem_high - rem_zero).abs() < 1e-4);
     }
 }

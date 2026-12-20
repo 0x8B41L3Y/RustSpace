@@ -447,6 +447,7 @@ pub struct MiningHub {
     pub tier: u8,
     pub tether_radius: f32,
     pub bot_rebuild_timer: f32,
+    pub ore_remainder: f32,
 }
 
 /// Finite state machine phase for an autonomous [`MiningBot`].

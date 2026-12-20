@@ -13,7 +13,9 @@ use crate::components::{
 use crate::from_bevy_vec2;
 use crate::resources::{PlayerLoadout, SpatialIndex, WorldConfig};
 
-use super::super::combat::{CombatHitMessages, CombatantHitQuery, apply_combat_hit};
+use super::super::combat::{
+    CombatHitMessages, CombatHitScratch, CombatantHitQuery, apply_combat_hit,
+};
 
 const ALIEN_TURRET_PLASMA_SPREAD_RAD: f32 = 0.14;
 
@@ -24,6 +26,7 @@ pub struct AlienTurretScratch {
     updates: Vec<(Entity, f32, f32, f32, Option<Vec2>)>,
     beam_hits: Vec<(Entity, Entity, f32)>,
     projectiles: Vec<(Entity, Vec2, f32, f32, f32, f32)>,
+    hit: CombatHitScratch,
 }
 
 /// Hostile perimeter Alien Defense Turret targeting and firing system (`SimSet::Weapons`).
@@ -46,6 +49,7 @@ pub fn alien_defense_turret_system(
     let active_safe_zone = config.active_safe_zone();
     let player_shield_ratio = loadout.shield_damage_ratio();
     let thorns_ratio = loadout.thorns_damage_ratio();
+    let scratch = &mut *scratch;
 
     scratch.turrets.clear();
     scratch.updates.clear();
@@ -163,6 +167,7 @@ pub fn alien_defense_turret_system(
                 &spatial_index,
                 &mut combatants_q,
                 &mut hit_msgs,
+                &mut scratch.hit,
             );
         }
     }

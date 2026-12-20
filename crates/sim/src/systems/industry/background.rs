@@ -5,7 +5,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use domain::combat::is_destroyed;
 use domain::empire::AlertSeverity;
-use domain::fleet::{MAX_SECTOR_FLEET_UNITS, SavedGarrisonUnit, fleet_unit_stats};
+use domain::fleet::{FleetAssignment, MAX_SECTOR_FLEET_UNITS, SavedGarrisonUnit, fleet_unit_stats};
 use domain::industry::{
     FactoryKind, ForgeRecipe, MINING_HUB_TETHER_RADIUS, ShipyardOutputMode, ShipyardRecipe,
     StructureKind, best_asteroid_grade_near, factory_has_power, factory_stats,
@@ -13,8 +13,9 @@ use domain::industry::{
     step_offscreen_ore_yield_with_bonus, structure_max_pools_with_mastery,
 };
 use domain::repair::{
-    FLEET_HULL_REPAIR_RATE_PER_SEC, SHIP_SHIELD_REGEN_RATE_PER_SEC,
-    STRUCTURE_SHIELD_REGEN_RATE_PER_SEC, calculate_out_of_combat_regen,
+    ENTITY_SHIELD_REGEN_DELAY_SECS, FLEET_HULL_REPAIR_DELAY_SECS, FLEET_HULL_REPAIR_RATE_PER_SEC,
+    SHIP_SHIELD_REGEN_RATE_PER_SEC, STRUCTURE_SHIELD_REGEN_RATE_PER_SEC,
+    calculate_out_of_combat_regen,
 };
 use domain::sector::{SectorId, sector_definition};
 
@@ -27,10 +28,13 @@ use crate::resources::{
     ActiveSector, AmmoStock, ConquestState, DefenseWaveState, EmpireReserveState,
     FleetTransitRegistry, PlayerProgression, SectorRaidState, SectorRegistry, SimClockTimers,
 };
-use crate::to_bevy_vec2;
+use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::production::apply_forge_recipe_output;
-use super::{count_total_empire_supply_and_cap, rebind_offscreen_orphaned_factories};
+use super::{
+    count_total_empire_supply_and_cap, rebind_offscreen_orphaned_factories,
+    sync_active_registry_orphaned_garrisons,
+};
 
 const BACKGROUND_PROD_TICK_SECS: f32 = 5.0;
 
@@ -123,7 +127,7 @@ pub fn background_sector_production_system(
         if sector_id == active || !sector_supports_outposts(sector_id) {
             continue;
         }
-        let elapsed = (now_elapsed - data.last_sim_elapsed_secs).max(0.0);
+        let elapsed = (now_elapsed - data.last_sim_elapsed_secs).max(0.0) as f32;
         data.last_sim_elapsed_secs = now_elapsed;
         if elapsed <= 0.0 {
             continue;
@@ -134,7 +138,14 @@ pub fn background_sector_production_system(
             .offscreen_raids
             .iter()
             .any(|r| r.sector == sector_id);
-        if !under_offscreen_raid {
+        if under_offscreen_raid {
+            data.out_of_combat_secs = 0.0;
+        } else {
+            data.out_of_combat_secs += elapsed;
+            let shield_regen_dt =
+                (data.out_of_combat_secs - ENTITY_SHIELD_REGEN_DELAY_SECS).clamp(0.0, elapsed);
+            let hull_regen_dt =
+                (data.out_of_combat_secs - FLEET_HULL_REPAIR_DELAY_SECS).clamp(0.0, elapsed);
             for st in &mut data.structures {
                 if st.hp <= 0.0 {
                     continue;
@@ -144,10 +155,10 @@ pub fn background_sector_production_system(
                 st.shield = calculate_out_of_combat_regen(
                     st.shield,
                     max_shield,
-                    elapsed,
-                    0.0,
+                    data.out_of_combat_secs,
+                    ENTITY_SHIELD_REGEN_DELAY_SECS,
                     STRUCTURE_SHIELD_REGEN_RATE_PER_SEC,
-                    elapsed,
+                    shield_regen_dt,
                 );
             }
             for u in &mut data.garrison_units {
@@ -158,18 +169,18 @@ pub fn background_sector_production_system(
                 u.shield = calculate_out_of_combat_regen(
                     u.shield,
                     stats.shield,
-                    elapsed,
-                    0.0,
+                    data.out_of_combat_secs,
+                    ENTITY_SHIELD_REGEN_DELAY_SECS,
                     SHIP_SHIELD_REGEN_RATE_PER_SEC,
-                    elapsed,
+                    shield_regen_dt,
                 );
                 u.hp = calculate_out_of_combat_regen(
                     u.hp,
                     stats.hp,
-                    elapsed,
-                    0.0,
+                    data.out_of_combat_secs,
+                    FLEET_HULL_REPAIR_DELAY_SECS,
                     FLEET_HULL_REPAIR_RATE_PER_SEC,
-                    elapsed,
+                    hull_regen_dt,
                 );
             }
             for u in &mut data.sweep_units {
@@ -180,18 +191,18 @@ pub fn background_sector_production_system(
                 u.shield = calculate_out_of_combat_regen(
                     u.shield,
                     stats.shield,
-                    elapsed,
-                    0.0,
+                    data.out_of_combat_secs,
+                    ENTITY_SHIELD_REGEN_DELAY_SECS,
                     SHIP_SHIELD_REGEN_RATE_PER_SEC,
-                    elapsed,
+                    shield_regen_dt,
                 );
                 u.hp = calculate_out_of_combat_regen(
                     u.hp,
                     stats.hp,
-                    elapsed,
-                    0.0,
+                    data.out_of_combat_secs,
+                    FLEET_HULL_REPAIR_DELAY_SECS,
                     FLEET_HULL_REPAIR_RATE_PER_SEC,
-                    elapsed,
+                    hull_regen_dt,
                 );
             }
         }
@@ -395,33 +406,50 @@ pub fn background_sector_production_system(
     }
 }
 
+#[derive(SystemParam)]
+pub struct OutpostDestructResources<'w> {
+    active_sector: Res<'w, ActiveSector>,
+    registry: ResMut<'w, SectorRegistry>,
+    reserve_state: ResMut<'w, EmpireReserveState>,
+    destroyed_writer: MessageWriter<'w, OutpostStructureDestroyedMessage>,
+    alert_writer: MessageWriter<'w, EmpireAlertMessage>,
+}
+
 /// Despawns destroyed [`MiningHub`] and [`OutpostFactory`] entities in `SimSet::Combat`, removes
-/// them from [`SectorRegistry`], re-binds orphaned sibling factories when a hub falls, and emits
-/// [`OutpostStructureDestroyedMessage`] + [`EmpireAlertMessage`].
+/// them from [`SectorRegistry`], re-binds orphaned sibling factories and rebinds/docks orphaned
+/// garrisons when a hub falls, and emits [`OutpostStructureDestroyedMessage`] + [`EmpireAlertMessage`].
 #[allow(clippy::type_complexity)]
 pub fn outpost_destruction_system(
     mut commands: Commands,
-    active_sector: Res<ActiveSector>,
-    mut registry: ResMut<SectorRegistry>,
-    mut destroyed_writer: MessageWriter<OutpostStructureDestroyedMessage>,
-    mut alert_writer: MessageWriter<EmpireAlertMessage>,
-    hubs_q: Query<(Entity, &MiningHub, &Position2D, &Health), Without<OutpostFactory>>,
-    mut factories_q: Query<(Entity, &mut OutpostFactory, &Position2D, &Health), Without<MiningHub>>,
+    mut res: OutpostDestructResources,
+    hubs_q: Query<
+        (Entity, &MiningHub, &Position2D, &Health),
+        (Without<OutpostFactory>, Without<FleetUnit>),
+    >,
+    mut factories_q: Query<
+        (Entity, &mut OutpostFactory, &Position2D, &Health),
+        (Without<MiningHub>, Without<FleetUnit>),
+    >,
+    mut fleet_q: Query<
+        (Entity, &mut FleetUnit, &Position2D, &Health),
+        (Without<MiningHub>, Without<OutpostFactory>),
+    >,
 ) {
-    let sector = active_sector.current;
+    let sector = res.active_sector.current;
     let sec_name = sector_definition(sector).name;
-    let mut destroyed_hub_ids: Vec<u64> = Vec::new();
+    let mut destroyed_hubs: Vec<(u64, Vec2)> = Vec::new();
     let mut surviving_hubs: Vec<(u64, Vec2)> = Vec::new();
 
     for (entity, hub, pos, hp) in &hubs_q {
         if is_destroyed(hp.current) {
-            destroyed_hub_ids.push(hub.structure_id);
-            registry.remove_structure(sector, hub.structure_id);
-            destroyed_writer.write(OutpostStructureDestroyedMessage {
-                kind: StructureKind::MiningHub,
-                position: pos.0,
-            });
-            alert_writer.write(EmpireAlertMessage {
+            destroyed_hubs.push((hub.structure_id, pos.0));
+            res.registry.remove_structure(sector, hub.structure_id);
+            res.destroyed_writer
+                .write(OutpostStructureDestroyedMessage {
+                    kind: StructureKind::MiningHub,
+                    position: pos.0,
+                });
+            res.alert_writer.write(EmpireAlertMessage {
                 severity: AlertSeverity::Warning,
                 sector,
                 hub_id: Some(hub.structure_id),
@@ -434,9 +462,13 @@ pub fn outpost_destruction_system(
         }
     }
 
-    if !destroyed_hub_ids.is_empty() {
+    if !destroyed_hubs.is_empty() {
         for (_, mut fac, fpos, fhp) in &mut factories_q {
-            if is_destroyed(fhp.current) || !destroyed_hub_ids.contains(&fac.parent_hub_id) {
+            if is_destroyed(fhp.current)
+                || !destroyed_hubs
+                    .iter()
+                    .any(|(id, _)| *id == fac.parent_hub_id)
+            {
                 continue;
             }
             fac.parent_hub_id = surviving_hubs
@@ -448,21 +480,55 @@ pub fn outpost_destruction_system(
                 })
                 .map_or(0, |(id, _)| *id);
         }
-        if let Some(entry) = registry.sectors.get_mut(&sector) {
-            for removed_id in &destroyed_hub_ids {
-                rebind_offscreen_orphaned_factories(&mut entry.structures, *removed_id);
+        for (entity, mut unit, fpos, hp) in &mut fleet_q {
+            if is_destroyed(hp.current) {
+                continue;
+            }
+            let FleetAssignment::Garrison {
+                sector: u_sec,
+                hub_id,
+            } = unit.assignment
+            else {
+                continue;
+            };
+            if u_sec != sector || !destroyed_hubs.iter().any(|(id, _)| *id == hub_id) {
+                continue;
+            }
+            if let Some(&(nearest_id, _)) = surviving_hubs.iter().min_by(|(_, a), (_, b)| {
+                a.distance_squared(fpos.0)
+                    .total_cmp(&b.distance_squared(fpos.0))
+            }) {
+                unit.assignment = FleetAssignment::Garrison {
+                    sector,
+                    hub_id: nearest_id,
+                };
+            } else {
+                res.reserve_state.pool.add(unit.kind, 1);
+                commands.entity(entity).despawn();
+            }
+        }
+        if let Some(entry) = res.registry.sectors.get_mut(&sector) {
+            for &(removed_id, removed_pos) in &destroyed_hubs {
+                rebind_offscreen_orphaned_factories(&mut entry.structures, removed_id);
+                sync_active_registry_orphaned_garrisons(
+                    &entry.structures,
+                    &mut entry.garrison_units,
+                    removed_id,
+                    from_bevy_vec2(removed_pos),
+                );
             }
         }
     }
 
     for (entity, factory, pos, hp) in &factories_q {
         if is_destroyed(hp.current) {
-            registry.remove_structure(sector, factory.structure_id);
-            destroyed_writer.write(OutpostStructureDestroyedMessage {
-                kind: StructureKind::Factory(factory.kind),
-                position: pos.0,
-            });
-            alert_writer.write(EmpireAlertMessage {
+            res.registry.remove_structure(sector, factory.structure_id);
+            res.destroyed_writer
+                .write(OutpostStructureDestroyedMessage {
+                    kind: StructureKind::Factory(factory.kind),
+                    position: pos.0,
+                });
+            res.alert_writer.write(EmpireAlertMessage {
                 severity: AlertSeverity::Warning,
                 sector,
                 hub_id: Some(factory.parent_hub_id),

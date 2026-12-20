@@ -15,7 +15,7 @@ use crate::messages::{MortarExplodedMessage, RocketExplodedMessage};
 use crate::resources::{PlayerLoadout, SpatialIndex, WorldConfig};
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
-use super::combat::{CombatHitMessages, CombatantHitQuery, apply_combat_hit};
+use super::combat::{CombatHitMessages, CombatHitScratch, CombatantHitQuery, apply_combat_hit};
 use super::quests::QuestTracker;
 
 const MORTAR_SPLASH_DAMAGE_MULT: f32 = 0.5;
@@ -26,6 +26,7 @@ const ROCKET_ACQUISITION_RANGE: f32 = 1200.0;
 pub struct ProjectileStepScratch {
     candidates: Vec<Entity>,
     splash_targets: Vec<Entity>,
+    hit: CombatHitScratch,
 }
 
 /// Reusable scratch buffers eliminating 60 Hz heap allocations in [`step_homing_rockets_system`].
@@ -33,6 +34,7 @@ pub struct ProjectileStepScratch {
 pub struct HomingRocketScratch {
     candidates: Vec<Entity>,
     domain_candidates: Vec<TargetCandidate>,
+    hit: CombatHitScratch,
 }
 
 /// Steps all laser/mortar projectiles and resolves direct, splash, elemental, and thorns hits
@@ -121,6 +123,7 @@ pub fn step_projectiles_system(
                 &spatial_index,
                 &mut combatants_q,
                 &mut hit_msgs,
+                &mut scratch.hit,
             )
             && proj.faction == Faction::Player
             && proj.ammo_type != LaserAmmoType::Plasma
@@ -181,6 +184,7 @@ pub fn step_projectiles_system(
                     &spatial_index,
                     &mut combatants_q,
                     &mut hit_msgs,
+                    &mut scratch.hit,
                 ) && proj.faction == Faction::Player
                     && proj.ammo_type != LaserAmmoType::Plasma
                 {
@@ -315,6 +319,7 @@ pub fn step_homing_rockets_system(
                 &spatial_index,
                 &mut combatants_q,
                 &mut hit_msgs,
+                &mut scratch.hit,
             );
         }
 

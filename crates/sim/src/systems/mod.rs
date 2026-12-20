@@ -73,8 +73,8 @@ use crate::components::{
     Position2D, SectorScoped, Shield, StatusEffects,
 };
 use crate::resources::{
-    ActiveSector, ConquestState, FleetCommandState, NextAlienId, NextSquadId, PlayerLoadout,
-    SectorRegistry, SimPaused, SimRng, SimTickCounter, SpatialIndex, WorldConfig,
+    ActiveSector, ConquestState, EmpireReserveState, FleetCommandState, NextAlienId, NextSquadId,
+    PlayerLoadout, SectorRegistry, SimPaused, SimRng, SimTickCounter, SpatialIndex, WorldConfig,
 };
 use crate::to_bevy_vec2;
 
@@ -133,6 +133,7 @@ pub fn spawn_initial_world(
     mut next_squad_id: ResMut<NextSquadId>,
     sector_registry: Res<SectorRegistry>,
     mut fleet_state: ResMut<FleetCommandState>,
+    mut reserve_state: ResMut<EmpireReserveState>,
     conquest_state: Res<ConquestState>,
 ) {
     let spawn_pos = to_bevy_vec2(PLAYER_SPAWN_POSITION);
@@ -173,6 +174,8 @@ pub fn spawn_initial_world(
         &mut next_squad_id,
         &sector_registry,
         &mut fleet_state,
+        &mut reserve_state,
+        0,
         false,
         &conquest_state,
     );

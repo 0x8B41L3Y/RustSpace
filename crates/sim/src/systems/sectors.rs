@@ -16,23 +16,23 @@ use domain::spawn::{
 };
 
 use crate::components::{
-    AimState, AlliedShieldTether, BaseSafeZone, DashState, DefenseTurret, FleetOrder, FleetUnit,
-    Health, JumpGate, LootPickup, MiningHub, OutpostFactory, Player, Position2D, SectorScoped,
-    Shield, SquadMember,
+    AimState, Alien, AlliedShieldTether, BaseSafeZone, DashState, DefenseTurret, FleetOrder,
+    FleetUnit, Health, JumpGate, LootPickup, MiningHub, OutpostFactory, Player, Position2D,
+    RaiderTarget, SectorScoped, Shield, SquadMember,
 };
 use crate::messages::{LootCollectedMessage, SectorChangedMessage};
 use crate::resources::{
-    ActiveSector, AmmoStock, ConquestState, DefensePhase, DefenseWaveState, FleetCommandState,
-    NextAlienId, NextSquadId, PendingAlienRespawns, PendingBonusBoxRespawns, PlayerInput,
-    PlayerLoadout, PlayerProgression, SectorRaidState, SectorRegistry, SimClockTimers, SimRng,
-    WorldConfig,
+    ActiveSector, AmmoStock, ConquestState, DefensePhase, DefenseWaveState, EmpireReserveState,
+    FleetCommandState, NextAlienId, NextSquadId, PendingAlienRespawns, PendingBonusBoxRespawns,
+    PlayerInput, PlayerLoadout, PlayerProgression, SectorRaidState, SectorRegistry, SimClockTimers,
+    SimRng, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::defense::spawn_warp_core;
 use super::industry::{
-    promote_offscreen_raid_to_live, restore_sector_outposts, snapshot_active_sector_outposts,
-    spawn_sector_asteroids,
+    demote_live_raid_to_offscreen, promote_offscreen_raid_to_live, restore_sector_outposts,
+    snapshot_active_sector_outposts, spawn_sector_asteroids,
 };
 use super::npc_roles::spawn_frontier_ambient_ships;
 use super::quests::QuestTracker;
@@ -41,9 +41,7 @@ use super::{pick_valid_alien_spawn, spawn_alien_entity};
 pub const JUMP_GATE_RADIUS: f32 = 110.0;
 pub const CARGO_DROP_LIFETIME_SECS: f32 = 45.0;
 pub const BONUS_BOX_RESPAWN_SECS: f32 = 20.0;
-pub const TRACTOR_PULL_RADIUS: f32 = 120.0;
 pub const TRACTOR_COLLECT_RADIUS: f32 = 32.0;
-pub const TRACTOR_PULL_SPEED: f32 = 380.0;
 
 /// Despawns all non-player entities marked with [`SectorScoped`].
 pub(super) fn despawn_sector_scoped(
@@ -129,6 +127,8 @@ pub(super) fn populate_sector_entities(
     next_squad_id: &mut NextSquadId,
     registry: &SectorRegistry,
     fleet_state: &mut FleetCommandState,
+    reserve_state: &mut EmpireReserveState,
+    live_wing_count: usize,
     has_mastery: bool,
     conquest: &ConquestState,
 ) {
@@ -238,7 +238,15 @@ pub(super) fn populate_sector_entities(
     }
 
     spawn_sector_asteroids(commands, sector_id);
-    restore_sector_outposts(commands, sector_id, registry, fleet_state, has_mastery);
+    restore_sector_outposts(
+        commands,
+        sector_id,
+        registry,
+        fleet_state,
+        reserve_state,
+        live_wing_count,
+        has_mastery,
+    );
     if conquest.should_spawn_stronghold(sector_id) {
         super::stronghold::spawn_sector_stronghold(
             commands,
@@ -300,6 +308,7 @@ pub struct JumpGateResources<'w> {
     clock_timers: Res<'w, SimClockTimers>,
     raid_state: ResMut<'w, SectorRaidState>,
     fleet_state: ResMut<'w, FleetCommandState>,
+    reserve_state: ResMut<'w, EmpireReserveState>,
 }
 
 /// Activates a Jump Gate when `PlayerInput.jump_gate_pressed` is set and the player
@@ -347,6 +356,7 @@ pub fn jump_gate_system(
             Without<DefenseTurret>,
         ),
     >,
+    raiders_q: Query<(&Alien, &RaiderTarget, &Health)>,
     old_entities_q: Query<Entity, With<SectorScoped>>,
 ) {
     if !res.input.jump_gate_pressed {
@@ -389,11 +399,18 @@ pub fn jump_gate_system(
         fleet_q.iter().map(|(_, u, _, _, sh, hp)| (u, hp, sh)),
     );
 
+    if res.raid_state.active_raid_sector == Some(from) {
+        demote_live_raid_to_offscreen(
+            from,
+            &mut res.raid_state,
+            &res.conquest_state,
+            hubs_q.iter().map(|(h, p, hp, _)| (h, p, hp)),
+            raiders_q.iter(),
+        );
+    }
+
     despawn_sector_scoped(&mut commands, old_entities_q.iter());
     despawn_non_wing_fleet_units(&mut commands, fleet_q.iter().map(|(e, u, ..)| (e, u)));
-    if res.raid_state.active_raid_sector == Some(from) {
-        res.raid_state.active_raid_sector = None;
-    }
 
     res.alien_respawns.timers.clear();
     res.box_respawns.timers.clear();
@@ -407,6 +424,12 @@ pub fn jump_gate_system(
     dash.start = arrival_pos;
     dash.end = arrival_pos;
 
+    let live_wing_count = fleet_q
+        .iter()
+        .filter(|(_, u, _, _, _, hp)| {
+            !is_destroyed(hp.current) && u.assignment == FleetAssignment::FlagshipWing
+        })
+        .count();
     let has_mastery = res.defense_state.has_mastery();
     populate_sector_entities(
         &mut commands,
@@ -417,17 +440,17 @@ pub fn jump_gate_system(
         &mut res.next_squad_id,
         &res.sector_registry,
         &mut res.fleet_state,
+        &mut res.reserve_state,
+        live_wing_count,
         has_mastery,
         &res.conquest_state,
     );
 
     // Seamless Live Join: if destination had an active off-screen raid, promote remaining raiders into live Aliens
-    let bounds = res.config.world_bounds();
     promote_offscreen_raid_to_live(
         &mut commands,
         destination,
         arrival_pos,
-        bounds,
         &mut res.raid_state,
         &res.sector_registry,
         &mut res.next_alien_id,

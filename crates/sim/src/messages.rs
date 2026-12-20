@@ -449,12 +449,11 @@ pub struct UpgradeMiningHubMessage {
     pub structure_id: u64,
 }
 
-/// Emitted whenever a [`crate::MiningBot`] or off-screen catch-up deposits Ore into player reserves.
+/// Emitted whenever a live [`crate::MiningBot`] deposits Ore into player reserves.
 #[derive(Message, Debug, Clone, Copy, PartialEq)]
 pub struct OreDepositedMessage {
     pub hub_pos: Vec2,
     pub amount: u32,
-    pub from_offscreen: bool,
 }
 
 /// Emitted when off-screen catch-up production deposits Ore into player reserves.

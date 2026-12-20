@@ -2,6 +2,7 @@
 //! turret combat & support AI (`turrets.rs`), escalating wave director, Wave 10 Warden boss finale,
 //! Victory extraction vs Endless continuation, and core destruction evacuation.
 
+mod cleanup;
 mod turrets;
 
 pub use turrets::{TurretAiScratch, defense_turret_destruction_system, defense_turret_system};
@@ -10,7 +11,6 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use domain::boss::BossProfileId;
 use domain::combat::is_destroyed;
-use domain::config::BASE_SAFE_ZONE;
 use domain::defense::{
     DEFENSE_PREP_DURATION_SECS, DEFENSE_VICTORY_WAVE, GATE_VICTORY_CREDITS, GATE_VICTORY_ORE,
     GATE_VICTORY_ROCKETS, GATE_VICTORY_SCRAP, WARP_CORE_HIT_RADIUS, WARP_CORE_MAX_HP,
@@ -24,8 +24,8 @@ use domain::movement::clamp_to_world_bounds;
 use domain::sector::SectorId;
 
 use crate::components::{
-    Alien, Boss, BossShieldPylon, CombatDamageTimer, Combatant, DashState, DefenseTurret,
-    FleetUnit, Health, LastHitTime, Player, Position2D, SectorScoped, Shield, WarpCore,
+    Alien, Boss, BossShieldPylon, CombatDamageTimer, Combatant, DefenseTurret, FleetUnit, Health,
+    LaserProjectile, Player, Position2D, ProximityMine, SectorScoped, Shield, WarpCore,
 };
 use crate::messages::{
     ContinueDefenseEndlessMessage, DefenseCoreDestroyedMessage, DefenseGateVictoryMessage,
@@ -34,16 +34,19 @@ use crate::messages::{
     SectorChangedMessage, SellTurretMessage, StartDefenseWaveEarlyMessage,
 };
 use crate::resources::{
-    ActiveSector, AmmoStock, ConquestState, DefensePhase, DefenseWaveState, FleetCommandState,
-    NextAlienId, NextSquadId, PendingAlienRespawns, PendingBonusBoxRespawns, PlayerInput,
-    PlayerProgression, SectorRegistry, SimRng, WorldConfig,
+    ActiveSector, AmmoStock, ConquestState, DefensePhase, DefenseWaveState, EmpireReserveState,
+    FleetCommandState, NextAlienId, NextSquadId, PendingAlienRespawns, PendingBonusBoxRespawns,
+    PlayerInput, PlayerProgression, SectorRegistry, SimPaused, SimRng, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::boss::spawn_boss_entity_scaled;
 use super::industry::spawn_outpost_turret;
-use super::sectors::{despawn_sector_scoped, populate_sector_entities, reposition_flagship_wing};
 use super::spawn_alien_entity;
+use cleanup::{
+    EvacuateFleetQuery, EvacuatePlayerQuery, EvacuateWorld, despawn_hostile_arena_hazards,
+    evacuate_defense_gate_to_frontier_bay,
+};
 
 /// Four perimeter rift spawn anchors around the `3200 x 2400` Defense Gate arena.
 const PERIMETER_RIFTS: [Vec2; 4] = [
@@ -108,121 +111,9 @@ fn begin_defense_wave(
     wave_started_msgs.write(DefenseWaveStartedMessage { wave });
 }
 
-type EvacuatePlayerQuery<'w, 's> = Query<
-    'w,
-    's,
-    (
-        &'static mut Position2D,
-        &'static mut Transform,
-        &'static mut DashState,
-        &'static mut LastHitTime,
-        &'static mut Shield,
-    ),
-    (With<Player>, Without<DefenseTurret>, Without<FleetUnit>),
->;
-
-type EvacuateFleetQuery<'w, 's> = Query<
-    'w,
-    's,
-    (
-        Entity,
-        &'static mut FleetUnit,
-        &'static mut Position2D,
-        &'static mut Transform,
-        &'static mut Shield,
-        &'static Health,
-    ),
-    (Without<Player>, Without<DefenseTurret>, Without<WarpCore>),
->;
-
-type EvacuatePlayerTuple<'a> = (
-    Mut<'a, Position2D>,
-    Mut<'a, Transform>,
-    Mut<'a, DashState>,
-    Mut<'a, LastHitTime>,
-    Mut<'a, Shield>,
-);
-
-#[allow(clippy::too_many_arguments)]
-fn evacuate_defense_gate_to_frontier_bay<'a>(
-    commands: &mut Commands,
-    active_sector: &mut ActiveSector,
-    player_input: &mut PlayerInput,
-    config: &mut WorldConfig,
-    rng: &mut SimRng,
-    next_alien_id: &mut NextAlienId,
-    next_squad_id: &mut NextSquadId,
-    alien_respawns: &mut PendingAlienRespawns,
-    box_respawns: &mut PendingBonusBoxRespawns,
-    defense_state: &mut DefenseWaveState,
-    conquest_state: &mut ConquestState,
-    sector_registry: &SectorRegistry,
-    fleet_state: &mut FleetCommandState,
-    sector_changed: &mut MessageWriter<SectorChangedMessage>,
-    arena_entities: impl IntoIterator<Item = Entity>,
-    mut player_opt: Option<EvacuatePlayerTuple<'a>>,
-    fleet_units: impl IntoIterator<
-        Item = (
-            Entity,
-            Mut<'a, FleetUnit>,
-            Mut<'a, Position2D>,
-            Mut<'a, Transform>,
-            Mut<'a, Shield>,
-            &'a Health,
-        ),
-    >,
-) {
-    despawn_sector_scoped(commands, arena_entities);
-    alien_respawns.timers.clear();
-    box_respawns.timers.clear();
-    defense_state.reset_run_state();
-    conquest_state.clear_transient_siege_for_sector(SectorId::DefenseGate);
-
-    active_sector.current = SectorId::FrontierBay;
-    populate_sector_entities(
-        commands,
-        SectorId::FrontierBay,
-        config,
-        rng,
-        next_alien_id,
-        next_squad_id,
-        sector_registry,
-        fleet_state,
-        defense_state.has_mastery(),
-        conquest_state,
-    );
-
-    let respawn_pos = to_bevy_vec2(BASE_SAFE_ZONE.center());
-    player_input.autopilot_target = None;
-    if let Some((ref mut p_pos, ref mut tf, ref mut dash, ref mut last_hit, ref mut shield)) =
-        player_opt
-    {
-        p_pos.0 = respawn_pos;
-        tf.translation.x = respawn_pos.x;
-        tf.translation.y = respawn_pos.y;
-        **dash = DashState::default();
-        last_hit.0 = -100.0;
-        shield.current = shield.max;
-    }
-
-    reposition_flagship_wing(
-        commands,
-        respawn_pos,
-        0.0,
-        config.world_bounds(),
-        true,
-        fleet_units,
-    );
-
-    sector_changed.write(SectorChangedMessage {
-        from: SectorId::DefenseGate,
-        to: SectorId::FrontierBay,
-        arrival_pos: respawn_pos,
-    });
-}
-
 #[derive(SystemParam)]
 pub struct DefenseCommandResources<'w> {
+    sim_paused: Res<'w, SimPaused>,
     active_sector: ResMut<'w, ActiveSector>,
     player_input: ResMut<'w, PlayerInput>,
     config: ResMut<'w, WorldConfig>,
@@ -236,6 +127,7 @@ pub struct DefenseCommandResources<'w> {
     conquest_state: ResMut<'w, ConquestState>,
     sector_registry: ResMut<'w, SectorRegistry>,
     fleet_state: ResMut<'w, FleetCommandState>,
+    reserve_state: ResMut<'w, EmpireReserveState>,
 }
 
 #[derive(SystemParam)]
@@ -387,8 +279,10 @@ pub fn process_defense_commands_system(
         };
     }
 
-    // 4. Start Defense Wave Early
-    if msgs.start_early_msgs.read().next().is_some()
+    // 4. Start Defense Wave Early (ignored while paused; always drain reader)
+    let wants_start_early = msgs.start_early_msgs.read().count() > 0;
+    if wants_start_early
+        && !res.sim_paused.0
         && matches!(res.defense_state.phase, DefensePhase::Prep { .. })
     {
         begin_defense_wave(
@@ -401,25 +295,28 @@ pub fn process_defense_commands_system(
     }
 
     // 5. Gate Cleared Victory Modal Choices: Extract vs Continue Endless
-    let wants_extract = msgs.extract_msgs.read().next().is_some();
-    let wants_continue = msgs.continue_endless_msgs.read().next().is_some();
+    let wants_extract = msgs.extract_msgs.read().count() > 0;
+    let wants_continue = msgs.continue_endless_msgs.read().count() > 0;
 
     if res.defense_state.phase == DefensePhase::Victory {
         if wants_extract {
             evacuate_defense_gate_to_frontier_bay(
                 &mut commands,
-                &mut res.active_sector,
-                &mut res.player_input,
-                &mut res.config,
-                &mut res.rng,
-                &mut res.next_alien_id,
-                &mut res.next_squad_id,
-                &mut res.alien_respawns,
-                &mut res.box_respawns,
-                &mut res.defense_state,
-                &mut res.conquest_state,
-                &res.sector_registry,
-                &mut res.fleet_state,
+                EvacuateWorld {
+                    active_sector: &mut res.active_sector,
+                    player_input: &mut res.player_input,
+                    config: &mut res.config,
+                    rng: &mut res.rng,
+                    next_alien_id: &mut res.next_alien_id,
+                    next_squad_id: &mut res.next_squad_id,
+                    alien_respawns: &mut res.alien_respawns,
+                    box_respawns: &mut res.box_respawns,
+                    defense_state: &mut res.defense_state,
+                    conquest_state: &mut res.conquest_state,
+                    sector_registry: &res.sector_registry,
+                    fleet_state: &mut res.fleet_state,
+                    reserve_state: &mut res.reserve_state,
+                },
                 &mut msgs.sector_changed_msgs,
                 arena_entities_q.iter(),
                 player_q.single_mut().ok(),
@@ -453,6 +350,7 @@ pub struct DefenseDirectorResources<'w> {
     conquest_state: ResMut<'w, ConquestState>,
     sector_registry: ResMut<'w, SectorRegistry>,
     fleet_state: ResMut<'w, FleetCommandState>,
+    reserve_state: ResMut<'w, EmpireReserveState>,
 }
 
 #[derive(SystemParam)]
@@ -514,6 +412,8 @@ pub fn defense_wave_director_system(
     >,
     mut player_q: EvacuatePlayerQuery,
     mut fleet_q: EvacuateFleetQuery,
+    projectiles_q: Query<(Entity, &LaserProjectile)>,
+    mines_q: Query<(Entity, &ProximityMine)>,
     arena_entities_q: Query<Entity, With<SectorScoped>>,
 ) {
     if res.active_sector.current != SectorId::DefenseGate {
@@ -552,18 +452,21 @@ pub fn defense_wave_director_system(
                 .write(DefenseCoreDestroyedMessage { wave_reached });
             evacuate_defense_gate_to_frontier_bay(
                 &mut commands,
-                &mut res.active_sector,
-                &mut res.player_input,
-                &mut res.config,
-                &mut res.rng,
-                &mut res.next_alien_id,
-                &mut res.next_squad_id,
-                &mut res.alien_respawns,
-                &mut res.box_respawns,
-                &mut res.defense_state,
-                &mut res.conquest_state,
-                &res.sector_registry,
-                &mut res.fleet_state,
+                EvacuateWorld {
+                    active_sector: &mut res.active_sector,
+                    player_input: &mut res.player_input,
+                    config: &mut res.config,
+                    rng: &mut res.rng,
+                    next_alien_id: &mut res.next_alien_id,
+                    next_squad_id: &mut res.next_squad_id,
+                    alien_respawns: &mut res.alien_respawns,
+                    box_respawns: &mut res.box_respawns,
+                    defense_state: &mut res.defense_state,
+                    conquest_state: &mut res.conquest_state,
+                    sector_registry: &res.sector_registry,
+                    fleet_state: &mut res.fleet_state,
+                    reserve_state: &mut res.reserve_state,
+                },
                 &mut msgs.sector_changed,
                 arena_entities_q.iter(),
                 player_q.single_mut().ok(),
@@ -649,6 +552,11 @@ pub fn defense_wave_director_system(
                     {
                         res.defense_state.victory_claimed_this_run = true;
                         res.defense_state.phase = DefensePhase::Victory;
+                        despawn_hostile_arena_hazards(
+                            &mut commands,
+                            projectiles_q.iter(),
+                            mines_q.iter(),
+                        );
                         let first_time_mastery = res.defense_state.defense_gate_clears == 0;
                         res.defense_state.defense_gate_clears =
                             res.defense_state.defense_gate_clears.saturating_add(1);

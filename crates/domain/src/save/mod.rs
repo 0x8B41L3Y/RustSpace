@@ -18,7 +18,7 @@ mod validate;
 pub use validate::validate_and_normalize_save_data;
 
 /// Current save file schema version.
-pub const SAVE_FORMAT_VERSION: u32 = 7;
+pub const SAVE_FORMAT_VERSION: u32 = 8;
 
 /// Maximum accepted raw JSON size (1 MiB) to guard against oversized/corrupt inputs.
 pub const MAX_SAVE_JSON_BYTES: usize = 1024 * 1024;
@@ -327,33 +327,57 @@ mod tests {
             highest_defense_wave: 4,
             defense_gate_clears: 1,
             ore: 350,
-            sector_outposts: vec![SavedSectorState {
-                sector: SectorId::AmberBelt,
-                structures: vec![crate::industry::SavedSectorStructure {
-                    structure_id: 1,
-                    kind: crate::industry::StructureKind::MiningHub,
-                    position: Position::new(2_160.0, 2_860.0),
-                    hp: 13_500.0,
-                    shield: 7_200.0,
-                    tier: 2,
-                    parent_hub_id: 0,
-                    forge_recipe: crate::industry::ForgeRecipe::default(),
-                    shipyard_recipe: crate::industry::ShipyardRecipe::default(),
-                    paused: false,
-                    output_mode: crate::industry::ShipyardOutputMode::default(),
-                    cycle_progress: 0.35,
-                    ore_remainder: 0.42,
-                }],
-                last_sim_elapsed_secs: 42.5,
-                garrison_units: vec![SavedGarrisonUnit {
-                    kind: FleetUnitKind::SiegeFrigate,
-                    hp: 8_500.0,
-                    shield: 6_500.0,
-                    hub_id: 1,
-                }],
-                sweep_order: crate::fleet::SectorSweepOrder::default(),
-                sweep_units: vec![],
-            }],
+            sector_outposts: vec![
+                SavedSectorState {
+                    sector: SectorId::AmberBelt,
+                    structures: vec![crate::industry::SavedSectorStructure {
+                        structure_id: 1,
+                        kind: crate::industry::StructureKind::MiningHub,
+                        position: Position::new(2_160.0, 2_860.0),
+                        hp: 13_500.0,
+                        shield: 7_200.0,
+                        tier: 2,
+                        parent_hub_id: 0,
+                        forge_recipe: crate::industry::ForgeRecipe::default(),
+                        shipyard_recipe: crate::industry::ShipyardRecipe::default(),
+                        paused: false,
+                        output_mode: crate::industry::ShipyardOutputMode::default(),
+                        cycle_progress: 0.35,
+                        ore_remainder: 0.42,
+                    }],
+                    last_sim_elapsed_secs: 42.5,
+                    garrison_units: vec![SavedGarrisonUnit {
+                        kind: FleetUnitKind::SiegeFrigate,
+                        hp: 8_500.0,
+                        shield: 6_500.0,
+                        hub_id: 1,
+                    }],
+                    sweep_order: crate::fleet::SectorSweepOrder::default(),
+                    sweep_units: vec![],
+                },
+                SavedSectorState {
+                    sector: SectorId::CrimsonRift,
+                    structures: vec![crate::industry::SavedSectorStructure {
+                        structure_id: 9,
+                        kind: crate::industry::StructureKind::MiningHub,
+                        position: Position::new(3_220.0, 3_120.0),
+                        hp: 14_000.0,
+                        shield: 8_000.0,
+                        tier: 1,
+                        parent_hub_id: 0,
+                        forge_recipe: crate::industry::ForgeRecipe::default(),
+                        shipyard_recipe: crate::industry::ShipyardRecipe::default(),
+                        paused: false,
+                        output_mode: crate::industry::ShipyardOutputMode::default(),
+                        cycle_progress: 0.0,
+                        ore_remainder: 0.0,
+                    }],
+                    last_sim_elapsed_secs: 42.5,
+                    garrison_units: vec![],
+                    sweep_order: crate::fleet::SectorSweepOrder::default(),
+                    sweep_units: vec![],
+                },
+            ],
             raid_states: vec![SavedSectorRaidState {
                 sector: SectorId::AmberBelt,
                 threat: 45.0,
@@ -951,5 +975,180 @@ mod tests {
         assert_eq!(decoded.sector, SectorId::FrontierBay);
         assert_eq!(decoded.player_pos, BASE_SAFE_ZONE.center());
         assert!((decoded.sector_outposts[0].structures[0].ore_remainder - 0.75).abs() < 1e-5);
+    }
+
+    #[test]
+    fn offscreen_raid_validation_clamps_bounds_sanitizes_non_finite_and_drops_missing_hubs() {
+        use crate::industry::{MAX_OFFSCREEN_RAID_POWER, MAX_OFFSCREEN_RAIDERS};
+
+        // 1. Absurd remaining_raiders & raider_power are clamped; raid targeting missing hub is dropped
+        let mut data = sample_save_data();
+        data.offscreen_raids = vec![
+            SavedOffscreenRaid {
+                sector: SectorId::AmberBelt,
+                target_hub_id: 1, // Exists in sample_save_data()
+                raider_power: 999_999.0,
+                initial_raider_power: 500_000.0,
+                remaining_raiders: 1_000_000,
+                low_hp_alerted: false,
+            },
+            SavedOffscreenRaid {
+                sector: SectorId::CrimsonRift,
+                target_hub_id: 9_999, // Does NOT exist in CrimsonRift sector_outposts
+                raider_power: 150.0,
+                initial_raider_power: 150.0,
+                remaining_raiders: 5,
+                low_hp_alerted: false,
+            },
+        ];
+
+        let encoded = encode_save(&data, 600).unwrap();
+        let decoded = decode_and_validate_save(&encoded).expect("clamped save must decode");
+        assert_eq!(
+            decoded.offscreen_raids.len(),
+            1,
+            "Raid targeting missing hub must be dropped"
+        );
+        assert_eq!(decoded.offscreen_raids[0].sector, SectorId::AmberBelt);
+        assert_eq!(
+            decoded.offscreen_raids[0].remaining_raiders,
+            MAX_OFFSCREEN_RAIDERS
+        );
+        assert_eq!(
+            decoded.offscreen_raids[0].raider_power,
+            MAX_OFFSCREEN_RAID_POWER
+        );
+        assert_eq!(
+            decoded.offscreen_raids[0].initial_raider_power,
+            MAX_OFFSCREEN_RAID_POWER
+        );
+
+        // 2. Non-finite raider_power is sanitized safely (dropped); non-finite initial_raider_power falls back cleanly
+        let mut nan_raid = sample_save_data();
+        nan_raid.offscreen_raids = vec![
+            SavedOffscreenRaid {
+                sector: SectorId::AmberBelt,
+                target_hub_id: 1,
+                raider_power: f32::NAN,
+                initial_raider_power: f32::INFINITY,
+                remaining_raiders: 50,
+                low_hp_alerted: false,
+            },
+            SavedOffscreenRaid {
+                sector: SectorId::CrimsonRift,
+                target_hub_id: 9,
+                raider_power: 250.0,
+                initial_raider_power: f32::NAN,
+                remaining_raiders: 0,
+                low_hp_alerted: false,
+            },
+        ];
+        let normalized = validate_and_normalize_save_data(nan_raid)
+            .expect("non-finite raid power must sanitize safely");
+        assert_eq!(normalized.offscreen_raids.len(), 1);
+        assert_eq!(normalized.offscreen_raids[0].sector, SectorId::CrimsonRift);
+        assert_eq!(normalized.offscreen_raids[0].raider_power, 250.0);
+        assert_eq!(normalized.offscreen_raids[0].initial_raider_power, 250.0);
+        assert_eq!(normalized.offscreen_raids[0].remaining_raiders, 1);
+
+        // 3. Overflow fleet_units on a smaller hull are docked into reserve_pool instead of deleted
+        let mut overflow = sample_save_data();
+        overflow.active_hull = ShipHullId::DartMk1; // command cap = 4
+        overflow.reserve_pool = EmpireReservePool::default();
+        overflow.fleet_units = vec![
+            SavedFleetUnit {
+                kind: FleetUnitKind::SiegeFrigate, // cost 3 -> kept (used 3/4)
+                hp: 8_500.0,
+                shield: 6_500.0,
+            },
+            SavedFleetUnit {
+                kind: FleetUnitKind::AegisSupportDrone, // cost 2 -> overflows cap 4 -> docked
+                hp: 3_800.0,
+                shield: 5_000.0,
+            },
+            SavedFleetUnit {
+                kind: FleetUnitKind::VanguardInterceptor, // cost 1 -> kept (used 4/4)
+                hp: 3_200.0,
+                shield: 2_400.0,
+            },
+            SavedFleetUnit {
+                kind: FleetUnitKind::VanguardInterceptor, // cost 1 -> overflows cap 4 -> docked
+                hp: 3_200.0,
+                shield: 2_400.0,
+            },
+        ];
+        let decoded_overflow =
+            decode_and_validate_save(&encode_save(&overflow, 601).unwrap()).unwrap();
+        assert_eq!(decoded_overflow.fleet_units.len(), 2);
+        assert_eq!(
+            decoded_overflow.fleet_units[0].kind,
+            FleetUnitKind::SiegeFrigate
+        );
+        assert_eq!(
+            decoded_overflow.fleet_units[1].kind,
+            FleetUnitKind::VanguardInterceptor
+        );
+        assert_eq!(decoded_overflow.reserve_pool.vanguards, 1);
+        assert_eq!(decoded_overflow.reserve_pool.aegis_drones, 1);
+        assert_eq!(decoded_overflow.reserve_pool.frigates, 0);
+    }
+
+    #[test]
+    fn rejects_non_finite_or_negative_f64_last_sim_elapsed_secs() {
+        let mut neg = sample_save_data();
+        neg.sector_outposts[0].last_sim_elapsed_secs = -1.0;
+        assert_eq!(
+            validate_and_normalize_save_data(neg),
+            Err(SaveValidationError::NonFiniteOrNegativeStat(
+                "sector_outposts.last_sim_elapsed_secs"
+            ))
+        );
+
+        let mut nan = sample_save_data();
+        nan.sector_outposts[0].last_sim_elapsed_secs = f64::NAN;
+        assert_eq!(
+            validate_and_normalize_save_data(nan),
+            Err(SaveValidationError::NonFiniteOrNegativeStat(
+                "sector_outposts.last_sim_elapsed_secs"
+            ))
+        );
+
+        // High-precision f64 timestamps (including > 524_288s and repeating 1/60s sums) must
+        // round-trip through encode_save -> decode_and_validate_save with exact checksum match
+        let stepped_60hz = (0..6).fold(0.0_f64, |acc, _| acc + 0.016_666_667_f64);
+        let high_clock = 524_288.0_f64 + (7.0_f64 / 60.0_f64);
+        let mut tricky = sample_save_data();
+        tricky.sector_outposts[0].last_sim_elapsed_secs = stepped_60hz;
+        tricky.sector_outposts[1].last_sim_elapsed_secs = high_clock;
+        let encoded = encode_save(&tricky, 602).expect("encode f64 save");
+        let decoded = decode_and_validate_save(&encoded).expect("f64 checksum must round-trip");
+        assert_eq!(
+            decoded.sector_outposts[0].last_sim_elapsed_secs,
+            stepped_60hz
+        );
+        assert_eq!(decoded.sector_outposts[1].last_sim_elapsed_secs, high_clock);
+    }
+
+    #[test]
+    fn crafted_inventory_item_stats_are_overwritten_from_authoritative_catalog_and_tier() {
+        use crate::economy::calculate_item_stats_for_tier;
+
+        let mut crafted = sample_save_data();
+        crafted.inventory[0].tier = 3;
+        crafted.inventory[0].stats.damage = Some(1.0e35);
+        crafted.inventory[0].stats.power_draw = 0.0;
+        crafted.inventory[1].tier = 2;
+        crafted.inventory[1].stats.shield = Some(9.9e34);
+
+        let encoded = encode_save(&crafted, 603).expect("encode crafted save");
+        let decoded = decode_and_validate_save(&encoded).expect("decode crafted save");
+
+        let catalog = item_catalog();
+        let expected_las =
+            calculate_item_stats_for_tier(catalog.iter().find(|c| c.id == "las_1").unwrap(), 3);
+        let expected_shd =
+            calculate_item_stats_for_tier(catalog.iter().find(|c| c.id == "shd_1").unwrap(), 2);
+        assert_eq!(decoded.inventory[0].stats, expected_las);
+        assert_eq!(decoded.inventory[1].stats, expected_shd);
     }
 }

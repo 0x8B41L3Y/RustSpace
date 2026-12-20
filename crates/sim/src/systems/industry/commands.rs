@@ -4,6 +4,7 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use domain::combat::is_destroyed;
+use domain::fleet::FleetAssignment;
 use domain::industry::{
     FactoryKind, ForgeRecipe, MAX_MINING_HUB_TIER, MINING_HUB_TETHER_RADIUS, SavedSectorStructure,
     ShipyardOutputMode, ShipyardRecipe, StructureKind, can_place_outpost_structure_with_stronghold,
@@ -27,7 +28,7 @@ use crate::messages::{
 };
 use crate::resources::{
     ActiveSector, DefenseWaveState, EmpireOverviewCache, EmpireReserveState, FleetCommandState,
-    PlayerProgression, SectorRegistry, SimClockTimers,
+    PlayerProgression, SectorRaidState, SectorRegistry, SimClockTimers,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
@@ -35,11 +36,11 @@ use super::logistics::{
     handle_deploy_from_reserve, handle_factory_toggles, handle_recall_to_reserve,
     handle_repair_outpost_all, handle_repair_single_structure,
 };
-use super::rebind_offscreen_orphaned_factories;
 use super::spawns::{
     FactorySpawnParams, spawn_mining_bot, spawn_mining_hub, spawn_outpost_factory,
     spawn_outpost_turret,
 };
+use super::{rebind_offscreen_orphaned_factories, sync_active_registry_orphaned_garrisons};
 
 #[derive(SystemParam)]
 pub struct OutpostCommandMessages<'w, 's> {
@@ -62,6 +63,7 @@ pub struct OutpostCommandMessages<'w, 's> {
 pub struct OutpostCommandResources<'w> {
     pub(super) active_sector: Res<'w, ActiveSector>,
     pub(super) defense_state: Res<'w, DefenseWaveState>,
+    pub(super) raid_state: Res<'w, SectorRaidState>,
     pub(super) progression: ResMut<'w, PlayerProgression>,
     pub(super) registry: ResMut<'w, SectorRegistry>,
     pub(super) reserve_state: ResMut<'w, EmpireReserveState>,
@@ -124,7 +126,12 @@ pub struct OutpostCommandQueries<'w, 's> {
     pub(super) fleet: Query<
         'w,
         's,
-        (Entity, &'static FleetUnit, &'static Health),
+        (
+            Entity,
+            &'static mut FleetUnit,
+            &'static Position2D,
+            &'static Health,
+        ),
         (
             Without<MiningHub>,
             Without<DefenseTurret>,
@@ -250,14 +257,14 @@ fn handle_sell_structures(
             .find(|(_, h, _, hp, _)| {
                 h.structure_id == msg.structure_id && !is_destroyed(hp.current)
             })
-            .map(|(e, ..)| (e, StructureKind::MiningHub))
+            .map(|(e, _, p, ..)| (e, StructureKind::MiningHub, p.0))
             .or_else(|| {
                 q.turrets
                     .iter()
                     .find(|(_, t, _, hp, _)| {
                         t.structure_id == msg.structure_id && !is_destroyed(hp.current)
                     })
-                    .map(|(e, t, ..)| (e, StructureKind::Turret(t.kind)))
+                    .map(|(e, t, p, ..)| (e, StructureKind::Turret(t.kind), p.0))
             })
             .or_else(|| {
                 q.factories
@@ -265,10 +272,10 @@ fn handle_sell_structures(
                     .find(|(_, f, _, hp, _)| {
                         f.structure_id == msg.structure_id && !is_destroyed(hp.current)
                     })
-                    .map(|(e, f, ..)| (e, StructureKind::Factory(f.kind)))
+                    .map(|(e, f, p, ..)| (e, StructureKind::Factory(f.kind), p.0))
             });
 
-        if let Some((entity, kind)) = sold_kind {
+        if let Some((entity, kind, sold_pos)) = sold_kind {
             let (c_ref, s_ref, o_ref) = structure_sell_refund_full(kind);
             res.progression.credits = res.progression.credits.saturating_add(c_ref);
             res.progression.scrap = res.progression.scrap.saturating_add(s_ref);
@@ -307,8 +314,43 @@ fn handle_sell_structures(
                         })
                         .map_or(0, |(id, _)| *id);
                 }
+                for (f_ent, mut unit, fpos, fhp) in &mut q.fleet {
+                    if is_destroyed(fhp.current) {
+                        continue;
+                    }
+                    let FleetAssignment::Garrison {
+                        sector: u_sec,
+                        hub_id,
+                    } = unit.assignment
+                    else {
+                        continue;
+                    };
+                    if u_sec != sector || hub_id != msg.structure_id {
+                        continue;
+                    }
+                    if let Some(&(nearest_id, _)) =
+                        surviving_hubs.iter().min_by(|(_, a), (_, b)| {
+                            a.distance_squared(fpos.0)
+                                .total_cmp(&b.distance_squared(fpos.0))
+                        })
+                    {
+                        unit.assignment = FleetAssignment::Garrison {
+                            sector,
+                            hub_id: nearest_id,
+                        };
+                    } else {
+                        res.reserve_state.pool.add(unit.kind, 1);
+                        commands.entity(f_ent).despawn();
+                    }
+                }
                 if let Some(entry) = res.registry.sectors.get_mut(&sector) {
                     rebind_offscreen_orphaned_factories(&mut entry.structures, msg.structure_id);
+                    sync_active_registry_orphaned_garrisons(
+                        &entry.structures,
+                        &mut entry.garrison_units,
+                        msg.structure_id,
+                        from_bevy_vec2(sold_pos),
+                    );
                 }
             }
         }
@@ -498,7 +540,7 @@ fn handle_place_structures(
         match msg.kind {
             StructureKind::MiningHub => {
                 existing_hub_records.push((structure_id, candidate));
-                spawn_mining_hub(commands, structure_id, 1, msg.position, None, None);
+                spawn_mining_hub(commands, structure_id, 1, msg.position, None, None, 0.0);
                 let mut rebound_ids: Vec<u64> = Vec::new();
                 for (_, mut fac, fpos, fhp, _) in &mut q.factories {
                     if !is_destroyed(fhp.current)

@@ -16,15 +16,13 @@ use crate::components::{
     AbilityCooldowns, AimState, Boss, FireCooldown, HomingRocket, LaserProjectile, Player,
     Position2D, SectorScoped, StrongholdCore,
 };
-use crate::messages::{
-    AlienHitMessage, EmpBurstMessage, PlayerHitMessage, PlayerShotMessage, RailgunFiredMessage,
-};
+use crate::messages::{AlienHitMessage, EmpBurstMessage, PlayerShotMessage, RailgunFiredMessage};
 use crate::resources::{
     AmmoStock, ConquestState, PlayerInput, PlayerLoadout, SpatialIndex, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
-use super::combat::{CombatHitMessages, CombatantHitQuery, apply_combat_hit};
+use super::combat::{CombatHitMessages, CombatHitScratch, CombatantHitQuery, apply_combat_hit};
 use super::quests::QuestTracker;
 
 /// Grouped weapon/ability VFX message writers for `player_weapons_and_abilities_system`.
@@ -55,6 +53,7 @@ pub fn player_weapons_and_abilities_system(
         With<Player>,
     >,
     mut pos_and_combatants: ParamSet<(Query<&mut Position2D, With<Player>>, CombatantHitQuery)>,
+    mut hit_scratch: Local<CombatHitScratch>,
 ) {
     let Ok((player_entity, aim, mut cooldown, mut abilities)) = player_meta_q.single_mut() else {
         return;
@@ -148,12 +147,13 @@ pub fn player_weapons_and_abilities_system(
                     let rail_dmg = base_dmg * emitter_def.damage_mult;
 
                     // Query SpatialIndex along the piercing beam segment and filter to hostile hits
-                    let mut segment_candidates = Vec::with_capacity(16);
-                    spatial_index.query_segment(origin, beam_end, 0.0, &mut segment_candidates);
+                    spatial_index.query_segment(origin, beam_end, 0.0, &mut hit_scratch.nearby);
 
                     let mut combatants_q = pos_and_combatants.p1();
-                    let hit_entities: Vec<Entity> = segment_candidates
-                        .into_iter()
+                    let hit_entities: Vec<Entity> = hit_scratch
+                        .nearby
+                        .iter()
+                        .copied()
                         .filter(|&cand| {
                             combatants_q.get(cand).is_ok_and(
                                 |(
@@ -203,6 +203,7 @@ pub fn player_weapons_and_abilities_system(
                             &spatial_index,
                             &mut combatants_q,
                             &mut hit_msgs,
+                            &mut hit_scratch,
                         ) && selected != LaserAmmoType::Plasma
                         {
                             quest.complete(QuestId::ElementalAmmo);
@@ -261,7 +262,9 @@ pub fn player_weapons_and_abilities_system(
 
     // --- 2. Homing Rocket Salvo (manual input OR Auto-Rocket CPU while firing outside Safe Zone) ---
     let manual_rocket_launch = input.launch_rockets_pressed;
-    input.launch_rockets_pressed = false;
+    if input.launch_rockets_pressed {
+        input.launch_rockets_pressed = false;
+    }
     let auto_rocket_launch = loadout.auto_rocket_cpu_unlocked
         && loadout.auto_rocket_cpu_enabled
         && input.fire_primary
@@ -306,12 +309,13 @@ pub fn player_weapons_and_abilities_system(
     if input.emp_pressed {
         input.emp_pressed = false;
         if abilities.emp_remaining <= 0.0 {
-            let mut nearby = Vec::with_capacity(24);
-            spatial_index.query_radius(player_pos, config.emp_radius, &mut nearby);
+            spatial_index.query_radius(player_pos, config.emp_radius, &mut hit_scratch.nearby);
 
             let mut combatants_q = pos_and_combatants.p1();
-            let targets: Vec<EmpTarget> = nearby
-                .into_iter()
+            let targets: Vec<EmpTarget> = hit_scratch
+                .nearby
+                .iter()
+                .copied()
                 .filter_map(|cand| {
                     let (_, c, cpos, hp, sh, _, _, _, _, _, _, boss, _, (sh_core, _, _)) =
                         combatants_q.get(cand).ok()?;
@@ -352,7 +356,7 @@ pub fn player_weapons_and_abilities_system(
                     _,
                     _,
                     alien,
-                    player,
+                    _,
                     mut dmg_timer,
                     boss,
                     pylon,
@@ -361,9 +365,7 @@ pub fn player_weapons_and_abilities_system(
                 {
                     shield.current = effect.remaining_shield;
                     if effect.shield_stripped > 0.0 {
-                        if player.is_none() {
-                            stripped_any_hostile = true;
-                        }
+                        stripped_any_hostile = true;
                         if let Some(ref mut timer) = dmg_timer {
                             timer.secs_since_damage = 0.0;
                         }
@@ -384,15 +386,6 @@ pub fn player_weapons_and_abilities_system(
                                 shield_damage: effect.shield_stripped,
                                 hp_damage: 0.0,
                                 ammo_type: LaserAmmoType::Arc,
-                            });
-                        }
-                        if player.is_some() {
-                            hit_msgs.player_hit.write(PlayerHitMessage {
-                                position: pos.0,
-                                hit_origin: Some(player_pos),
-                                damage: effect.shield_stripped,
-                                shield_damage: effect.shield_stripped,
-                                hp_damage: 0.0,
                             });
                         }
                     }

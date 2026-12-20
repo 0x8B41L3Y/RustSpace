@@ -23,12 +23,20 @@ use crate::messages::{
     DeployFromReserveMessage, EmpireAlertMessage, RecallToReserveMessage, RepairOutpostAllMessage,
     RepairStructureMessage, SetFactoryPausedMessage, SetShipyardOutputModeMessage,
 };
-use crate::resources::SectorRegistry;
+use crate::resources::{SectorRaidState, SectorRegistry};
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::super::fleet::{FleetSpawnParams, spawn_fleet_unit};
 use super::commands::{OutpostCommandQueries, OutpostCommandResources};
 use super::structure_repair_cost;
+
+fn sector_under_active_raid(sector: SectorId, raid_state: &SectorRaidState) -> bool {
+    raid_state.active_raid_sector == Some(sector)
+        || raid_state
+            .offscreen_raids
+            .iter()
+            .any(|r| r.sector == sector)
+}
 
 pub(super) fn handle_deploy_from_reserve(
     commands: &mut Commands,
@@ -40,10 +48,11 @@ pub(super) fn handle_deploy_from_reserve(
     let mut active_sector_fleet_count: usize = q
         .fleet
         .iter()
-        .filter(|(_, _, hp)| !is_destroyed(hp.current))
+        .filter(|(_, _, _, hp)| !is_destroyed(hp.current))
         .count();
     for msg in deploy_msgs.read() {
         if !sector_supports_outposts(msg.sector)
+            || sector_under_active_raid(msg.sector, &res.raid_state)
             || (msg.vanguards == 0 && msg.aegis_drones == 0 && msg.frigates == 0)
         {
             continue;
@@ -151,11 +160,13 @@ pub(super) fn handle_recall_to_reserve(
 ) {
     let mut recalled_entities: Vec<Entity> = Vec::new();
     for msg in recall_msgs.read() {
-        if !sector_supports_outposts(msg.sector) {
+        if !sector_supports_outposts(msg.sector)
+            || sector_under_active_raid(msg.sector, &res.raid_state)
+        {
             continue;
         }
         if msg.sector == sector {
-            for (entity, unit, hp) in &q.fleet {
+            for (entity, unit, _, hp) in &q.fleet {
                 if is_destroyed(hp.current) || recalled_entities.contains(&entity) {
                     continue;
                 }

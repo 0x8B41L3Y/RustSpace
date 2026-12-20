@@ -29,7 +29,8 @@ impl FleetCommandState {
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct PersistentSectorData {
     pub structures: Vec<SavedSectorStructure>,
-    pub last_sim_elapsed_secs: f32,
+    pub last_sim_elapsed_secs: f64,
+    pub out_of_combat_secs: f32,
     pub garrison_units: Vec<SavedGarrisonUnit>,
     pub sweep_order: SectorSweepOrder,
     pub sweep_units: Vec<SavedFleetUnit>,
@@ -92,10 +93,10 @@ impl SectorRegistry {
     /// Replaces the registry contents from a validated list of [`SavedSectorState`]s,
     /// advances `next_structure_id` past the highest restored structure ID, and returns
     /// the highest restored `last_sim_elapsed_secs` for [`SimClockTimers`].
-    pub fn load_from_saved_states(&mut self, states: Vec<SavedSectorState>) -> f32 {
+    pub fn load_from_saved_states(&mut self, states: Vec<SavedSectorState>) -> f64 {
         self.sectors.clear();
         let mut max_id = 0u64;
-        let mut max_elapsed = 0.0_f32;
+        let mut max_elapsed = 0.0_f64;
         for state in states {
             for st in &state.structures {
                 max_id = max_id.max(st.structure_id);
@@ -106,6 +107,7 @@ impl SectorRegistry {
                 PersistentSectorData {
                     structures: state.structures,
                     last_sim_elapsed_secs: state.last_sim_elapsed_secs,
+                    out_of_combat_secs: 0.0,
                     garrison_units: state.garrison_units,
                     sweep_order: state.sweep_order,
                     sweep_units: state.sweep_units,

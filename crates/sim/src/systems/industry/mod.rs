@@ -8,11 +8,12 @@ mod commands;
 mod logistics;
 mod overview;
 mod production;
+mod raid_transitions;
 mod raids;
 mod spawns;
 
 use bevy::prelude::*;
-use domain::fleet::calculate_global_supply_cap;
+use domain::fleet::{EmpireReservePool, SavedGarrisonUnit, calculate_global_supply_cap};
 use domain::industry::{
     MINING_HUB_TETHER_RADIUS, SavedSectorStructure, StructureKind, calculate_structure_repair_cost,
     sector_supports_outposts, structure_stats,
@@ -28,8 +29,9 @@ pub use background::{
 pub use commands::{OutpostCommandMessages, process_outpost_commands_system};
 pub use overview::refresh_empire_overview_system;
 pub use production::{mining_hub_and_bots_system, outpost_factory_production_system};
-pub(super) use raids::promote_offscreen_raid_to_live;
-pub use raids::{collect_offscreen_raids_for_save, sector_base_raid_system};
+pub use raid_transitions::collect_offscreen_raids_for_save;
+pub(super) use raid_transitions::{demote_live_raid_to_offscreen, promote_offscreen_raid_to_live};
+pub use raids::sector_base_raid_system;
 pub use spawns::collect_sector_outposts_for_save;
 pub(super) use spawns::{
     restore_sector_outposts, snapshot_active_sector_outposts, spawn_outpost_turret,
@@ -42,7 +44,7 @@ pub fn tick_sector_registry_clock_system(
     time: Res<Time<Fixed>>,
     mut clock_timers: ResMut<SimClockTimers>,
 ) {
-    clock_timers.sim_elapsed_secs += time.delta_secs();
+    clock_timers.sim_elapsed_secs += time.delta_secs_f64();
 }
 
 /// Computes `(total_empire_ships, global_supply_cap)` across active-sector units,
@@ -109,6 +111,81 @@ pub(super) fn rebind_offscreen_orphaned_factories(
                 })
                 .map_or(0, |(id, _)| *id);
         }
+    }
+}
+
+/// Rebinds off-screen garrison units whose hub (`removed_hub_id`) was destroyed/sold to the
+/// nearest surviving hub in `structures`, or docks them into `reserve_pool` if no hub survives.
+pub(super) fn rebind_or_dock_offscreen_orphaned_garrisons(
+    structures: &[SavedSectorStructure],
+    garrison_units: &mut Vec<SavedGarrisonUnit>,
+    removed_hub_id: u64,
+    removed_hub_pos: Option<Position>,
+    reserve_pool: &mut EmpireReservePool,
+) {
+    let fallback_hub = structures
+        .iter()
+        .filter(|s| {
+            s.kind == StructureKind::MiningHub && s.structure_id != removed_hub_id && s.hp > 0.0
+        })
+        .min_by(|a, b| match removed_hub_pos {
+            Some(ref_pos) => {
+                let da = domain::math::distance(a.position, ref_pos);
+                let db = domain::math::distance(b.position, ref_pos);
+                da.total_cmp(&db)
+            }
+            None => a.structure_id.cmp(&b.structure_id),
+        })
+        .map(|s| s.structure_id);
+
+    if let Some(target_id) = fallback_hub {
+        for u in garrison_units.iter_mut() {
+            if u.hub_id == removed_hub_id {
+                u.hub_id = target_id;
+            }
+        }
+    } else {
+        garrison_units.retain(|u| {
+            if u.hub_id == removed_hub_id {
+                if u.hp > 0.0 {
+                    reserve_pool.add(u.kind, 1);
+                }
+                false
+            } else {
+                true
+            }
+        });
+    }
+}
+
+/// Syncs persisted `garrison_units` for an active sector after a hub removal without double-docking
+/// live units that were already docked into `EmpireReserveState`.
+pub(super) fn sync_active_registry_orphaned_garrisons(
+    structures: &[SavedSectorStructure],
+    garrison_units: &mut Vec<SavedGarrisonUnit>,
+    removed_hub_id: u64,
+    removed_hub_pos: Position,
+) {
+    let fallback_hub = structures
+        .iter()
+        .filter(|s| {
+            s.kind == StructureKind::MiningHub && s.structure_id != removed_hub_id && s.hp > 0.0
+        })
+        .min_by(|a, b| {
+            let da = domain::math::distance(a.position, removed_hub_pos);
+            let db = domain::math::distance(b.position, removed_hub_pos);
+            da.total_cmp(&db)
+        })
+        .map(|s| s.structure_id);
+
+    if let Some(target_id) = fallback_hub {
+        for u in garrison_units.iter_mut() {
+            if u.hub_id == removed_hub_id {
+                u.hub_id = target_id;
+            }
+        }
+    } else {
+        garrison_units.retain(|u| u.hub_id != removed_hub_id);
     }
 }
 
