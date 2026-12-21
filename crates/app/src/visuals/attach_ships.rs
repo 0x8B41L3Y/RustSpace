@@ -263,7 +263,6 @@ pub fn attach_ambient_ship_visuals(
     }
 }
 
-#[allow(clippy::type_complexity)]
 pub fn attach_fleet_unit_visuals(
     mut commands: Commands,
     assets: Res<VectorAssets>,

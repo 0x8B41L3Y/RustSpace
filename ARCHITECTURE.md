@@ -59,14 +59,15 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
   - `movement.rs`: `AlienAiScratch`, shared `900px` squad aggro propagation, `SpatialIndex`-backed `find_nearest_hostile_target`, behavior selection, safe-zone retreat, and orbit/chase/wander steering.
   - `attacks.rs`: Per-archetype telegraph charge/lock-on and firing (Sniper lock, Swarmer lunge + snap burst, Juggernaut barrage, Skirmisher fan, HiveCarrier/Mite/AegisWeaver/Sapper bolts).
   - `respawn.rs`: `alien_respawn_system` (coordinated squad packs and loose respawn director respecting sector caps and liberation delays).
-- `systems/economy.rs`: Shop/hangar/dev commands.
+- `systems/economy/` (`mod.rs`, `dev_commands.rs`): Shop/hangar/hull/loadout command processor (`mod.rs`) and Dev Bar command handler (`dev_commands.rs`).
 - `systems/defense/`:
   - `mod.rs`: Galaxy Gate Wave Director, Wave 10 `GalaxyGateWarden` boss finale, `DefensePhase::Victory` payout & Mastery unlock, `ExtractDefenseGateMessage` vs `ContinueDefenseEndlessMessage`, `DevCommandMessage::SkipToDefenseWave10`.
   - `cleanup.rs`: `evacuate_defense_gate_to_frontier_bay` safe evacuation and `despawn_hostile_arena_hazards` Victory-transition projectile/mine cleanup.
   - `turrets.rs`: `defense_turret_system` (`Local<TurretAiScratch>`, Mastery damage scaling, invulnerable Phase 2 Boss filtering) and `defense_turret_destruction_system`.
 - `systems/sectors.rs`: Jump gates, sector teardown/reposition helpers, and tractor-beam loot collection.
 - `systems/stronghold/`:
-  - `mod.rs`: `spawn_sector_stronghold`, `process_conquest_commands_system`, `stronghold_director_system` (`StrongholdAiScratch` — Shield Pylon orbits, barrier unlock, garrison scramble & capped reinforcements), and `stronghold_destruction_and_liberation_system` (Core-to-Boss finale, Sector Liberation rewards, raid suppression, Replay Siege payouts).
+  - `mod.rs`: `spawn_sector_stronghold`, `process_conquest_commands_system`, `stronghold_director_system` (`StrongholdAiScratch` — Shield Pylon orbits, barrier unlock, garrison scramble & capped reinforcements).
+  - `destruction.rs`: `stronghold_destruction_and_liberation_system` (Core-to-Boss finale, Sector Liberation rewards, raid suppression, Replay Siege payouts).
   - `turrets.rs`: `alien_defense_turret_system` (`AlienTurretScratch` hostile Plasma Battery & Beam Pylon targeting/firing).
 - `systems/quests.rs`: `process_quest_commands_system` (consuming live and `OffscreenOreDepositedMessage` ore events), `award_quest_reward`, `notify_quest_completed`, and `sync_retroactive_quests`.
 - `systems/save_load.rs`: `SaveSnapshotInput`, `extract_save_data`, `extract_save_data_from_world`, and `save_load_system`.
@@ -132,7 +133,7 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
   - `spawn.rs`: Minimap container/overlay spawning, resize/layout sync, and Tactical/Pilot click-to-pan input.
   - `blips.rs`: Pooled minimap blip positioning/visibility updates, camera viewport frame, player dot, and autopilot waypoint marker/line.
 - `ui/alerts.rs` / `toast.rs` / `tooltips.rs` / `hints.rs` / `dev_bar.rs`: Alert stack (`HudAlertFeed`), toasts (including combined quest-ready toasts), pooled `UiTooltip` hover overlay, one-shot `ContextualHintId` card (`show_hints`) with a deduped `UiState::pending_hints` queue, suppression reset when `seen_hints` is empty, and `Pickable::IGNORE` on non-interactive descendants; collapsible dev bar.
-- `tests/ui_headless.rs` + `tests/ui_headless/{harness,modals_and_input,actions_setup,actions_exhaustive,invariants_and_save}.rs`: Single headless client integration binary mounting `MinimalPlugins + SimPlugin + GameUiPlugin + SavePersistencePlugin` (temp `SaveStorageConfig`), enforcing compile-time exhaustive coverage of all 8 `ActiveModal`s and all 107 `UiAction`s, hotkey routing, `BlocksWorldInput`, `Pickable::IGNORE` / `UiScrollable` structural invariants, and `clear_transient_client_state` reset hygiene.
+- `tests/ui_headless.rs` + `tests/ui_headless/{harness,modals_and_input,actions_setup,actions_exhaustive,invariants_and_save,e2e_flows}.rs`: Single headless client integration binary mounting `MinimalPlugins + SimPlugin + GameUiPlugin + SavePersistencePlugin` (temp `SaveStorageConfig`), enforcing compile-time exhaustive coverage of all 8 `ActiveModal`s and all 107 `UiAction`s (pinned via `UiAction::VARIANT_COUNT`), hotkey routing, `BlocksWorldInput`, `Pickable::IGNORE` / `UiScrollable` structural invariants, `clear_transient_client_state` reset hygiene, and full-loop client E2E flows.
 
 ## 3. Schedule & Ordering Pipeline
 
@@ -171,7 +172,7 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
 
 ## 5. Testing & Verification Gate
 
-- Run `./scripts/verify.sh` (auto-wraps in `rust-dev` Distrobox) to enforce all 6 checks: `python3 scripts/check_guardrails.py` (9 rules including `UI_BUTTON_PICKABLE_IGNORE`, pinned to `scripts/guardrail_baselines.json`, `file_size_budget: {}`), `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p domain` (146 unit tests), `cargo test -p sim` (118 tests: 1 unit + 117 integration in 1 `tests/sim_integration.rs` binary), `cargo test -p app` (40 tests: 33 unit + 7 headless integration tests in `crates/app/tests/ui_headless.rs`).
+- Run `./scripts/verify.sh` (auto-wraps in `rust-dev` Distrobox) to enforce all 6 checks: `python3 scripts/check_guardrails.py` (9 rules including `UI_BUTTON_PICKABLE_IGNORE`, pinned to `scripts/guardrail_baselines.json`, `file_size_budget: {}`), `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p domain` (151 unit tests), `cargo test -p sim` (118 tests: 1 unit + 117 integration in 1 `tests/sim_integration.rs` binary), `cargo test -p app` (43 tests: 33 unit + 10 headless integration tests in `crates/app/tests/ui_headless.rs`).
 - New `sim` integration tests belong in `crates/sim/tests/suites/<name>.rs` registered in `crates/sim/tests/sim_integration.rs`, importing `crate::common::{build_headless_sim_app, step_ticks, clear_all_aliens, warp_to_sector}`, which enables `SingleThreadedExecutor`, `ambiguity_detection: LogLevel::Error`, and randomized `shuffle_seed` on `FixedUpdate`.
 - New `app` UI/input/save changes must keep `crates/app/tests/ui_headless.rs` exhaustive over all `ActiveModal` and `UiAction` variants and pass `Pickable::IGNORE` + `UiScrollable` invariants.
 - For an on-demand live GPU/window + WGSL shader + 60 Hz BRP smoke test (outside headless `verify.sh`), run `python3 scripts/smoke_brp.py`.

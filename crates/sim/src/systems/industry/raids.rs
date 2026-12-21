@@ -82,25 +82,30 @@ type LiveRaidersQuery<'w, 's> = Query<
     ),
 >;
 
+#[derive(SystemParam)]
+pub struct RaidSectorQueries<'w, 's> {
+    hubs: RaidHubsQuery<'w, 's>,
+    factories: RaidFactoriesQuery<'w, 's>,
+    raiders: LiveRaidersQuery<'w, 's>,
+}
+
 /// Builds raid threat in contested open sectors (`AmberBelt`, `CrimsonRift`) both on-screen
 /// and off-screen, spawning live raiders in the active sector and resolving off-screen raids
 /// gradually every `2.0s` while emitting [`EmpireAlertMessage`]s.
-#[allow(clippy::too_many_arguments)]
 pub fn sector_base_raid_system(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     mut res: RaidSystemResources,
     mut msgs: RaidMessages,
-    hubs_q: RaidHubsQuery,
-    factories_q: RaidFactoriesQuery,
-    raiders_q: LiveRaidersQuery,
+    q: RaidSectorQueries,
     mut scratch: Local<RaidTickScratch>,
 ) {
     let dt = time.delta_secs();
     let sector = res.active_sector.current;
     let scratch = &mut *scratch;
 
-    let live_raider_count = raiders_q
+    let live_raider_count = q
+        .raiders
         .iter()
         .filter(|hp| !is_destroyed(hp.current))
         .count();
@@ -124,8 +129,7 @@ pub fn sector_base_raid_system(
                 sector,
                 &mut res,
                 &mut msgs,
-                &hubs_q,
-                &factories_q,
+                &q,
                 scratch,
             );
         }
@@ -135,17 +139,17 @@ pub fn sector_base_raid_system(
     step_active_offscreen_raids(dt, sector, &mut res, &mut msgs, scratch);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn tick_onscreen_raid(
     commands: &mut Commands,
     dt: f32,
     sector: SectorId,
     res: &mut RaidSystemResources,
     msgs: &mut RaidMessages,
-    hubs_q: &RaidHubsQuery,
-    factories_q: &RaidFactoriesQuery,
+    q: &RaidSectorQueries,
     scratch: &mut RaidTickScratch,
 ) {
+    let hubs_q = &q.hubs;
+    let factories_q = &q.factories;
     scratch.live_hubs.clear();
     for (h, p, hp) in hubs_q {
         if !is_destroyed(hp.current) {

@@ -35,19 +35,32 @@ pub const fn sector_uses_squads(sector: SectorId) -> bool {
     matches!(sector, SectorId::AmberBelt | SectorId::CrimsonRift)
 }
 
+/// Parameters for selecting a tactical squad composition via [`choose_sector_squad`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SectorSquadRequest {
+    pub sector: SectorId,
+    pub remaining_slots: usize,
+    pub juggernauts: usize,
+    pub max_juggernauts: usize,
+    pub carriers: usize,
+    pub max_carriers: usize,
+    pub roll: f32,
+    pub extra_swarmer_roll: f32,
+}
+
 /// Selects a tactical squad composition respecting `remaining_slots`, `max_juggernauts`, and `max_carriers`.
 #[must_use]
-#[allow(clippy::too_many_arguments)]
-pub fn choose_sector_squad(
-    sector: SectorId,
-    remaining_slots: usize,
-    juggernauts: usize,
-    max_juggernauts: usize,
-    carriers: usize,
-    max_carriers: usize,
-    roll: f32,
-    extra_swarmer_roll: f32,
-) -> Vec<AlienType> {
+pub fn choose_sector_squad(req: SectorSquadRequest) -> Vec<AlienType> {
+    let SectorSquadRequest {
+        sector,
+        remaining_slots,
+        juggernauts,
+        max_juggernauts,
+        carriers,
+        max_carriers,
+        roll,
+        extra_swarmer_roll,
+    } = req;
     if remaining_slots == 0 {
         return Vec::new();
     }
@@ -170,17 +183,44 @@ mod tests {
         assert!(sector_uses_squads(SectorId::AmberBelt));
         assert!(sector_uses_squads(SectorId::CrimsonRift));
 
-        let assault = choose_sector_squad(SectorId::AmberBelt, 5, 0, 1, 0, 1, 0.1, 0.8);
+        let assault = choose_sector_squad(SectorSquadRequest {
+            sector: SectorId::AmberBelt,
+            remaining_slots: 5,
+            juggernauts: 0,
+            max_juggernauts: 1,
+            carriers: 0,
+            max_carriers: 1,
+            roll: 0.1,
+            extra_swarmer_roll: 0.8,
+        });
         assert_eq!(assault.len(), 5);
         assert_eq!(assault[0], AlienType::Juggernaut);
         assert_eq!(assault[1], AlienType::AegisWeaver);
 
         // At Juggernaut cap, must not spawn another Juggernaut
-        let capped = choose_sector_squad(SectorId::AmberBelt, 5, 1, 1, 0, 1, 0.1, 0.8);
+        let capped = choose_sector_squad(SectorSquadRequest {
+            sector: SectorId::AmberBelt,
+            remaining_slots: 5,
+            juggernauts: 1,
+            max_juggernauts: 1,
+            carriers: 0,
+            max_carriers: 1,
+            roll: 0.1,
+            extra_swarmer_roll: 0.8,
+        });
         assert!(!capped.contains(&AlienType::Juggernaut));
 
         // Final 2-slot top-off must never exceed remaining_slots or spawn capped heavies
-        let topoff = choose_sector_squad(SectorId::AmberBelt, 2, 0, 1, 0, 1, 0.1, 0.8);
+        let topoff = choose_sector_squad(SectorSquadRequest {
+            sector: SectorId::AmberBelt,
+            remaining_slots: 2,
+            juggernauts: 0,
+            max_juggernauts: 1,
+            carriers: 0,
+            max_carriers: 1,
+            roll: 0.1,
+            extra_swarmer_roll: 0.8,
+        });
         assert_eq!(topoff.len(), 2);
         assert!(!topoff.contains(&AlienType::Juggernaut));
         assert!(!topoff.contains(&AlienType::HiveCarrier));

@@ -357,20 +357,33 @@ pub fn calculate_offscreen_raid_step(
     }
 }
 
+/// Inputs for [`calculate_economy_telemetry`] aggregated across active and off-screen sectors.
+#[derive(Debug, Clone, Copy)]
+pub struct EconomyTelemetryInput<'a> {
+    pub hubs: &'a [EconomyHubInput],
+    pub factories: &'a [EconomyFactoryInput],
+    pub total_turrets: usize,
+    pub total_fleet_ships: usize,
+    pub ships_in_transit: usize,
+    pub reserve_pool: EmpireReservePool,
+    pub conquered_strongholds: usize,
+    pub shipyards_globally_paused: bool,
+}
+
 /// Aggregates empire-wide production, consumption, bottleneck status, and asset totals across
 /// all active and off-screen sectors.
-#[allow(clippy::too_many_arguments)]
 #[must_use]
-pub fn calculate_economy_telemetry(
-    hubs: &[EconomyHubInput],
-    factories: &[EconomyFactoryInput],
-    total_turrets: usize,
-    total_fleet_ships: usize,
-    ships_in_transit: usize,
-    reserve_pool: EmpireReservePool,
-    conquered_strongholds: usize,
-    shipyards_globally_paused: bool,
-) -> EconomyTelemetry {
+pub fn calculate_economy_telemetry(input: &EconomyTelemetryInput<'_>) -> EconomyTelemetry {
+    let EconomyTelemetryInput {
+        hubs,
+        factories,
+        total_turrets,
+        total_fleet_ships,
+        ships_in_transit,
+        reserve_pool,
+        conquered_strongholds,
+        shipyards_globally_paused,
+    } = *input;
     let mut ore_produced_per_min = 0.0_f32;
     for hub in hubs {
         ore_produced_per_min +=
@@ -561,16 +574,16 @@ mod tests {
             },
         ];
 
-        let tele = calculate_economy_telemetry(
-            &hubs,
-            &factories,
-            2,
-            12,
-            4,
-            EmpireReservePool::default(),
-            0,
-            false,
-        );
+        let tele = calculate_economy_telemetry(&EconomyTelemetryInput {
+            hubs: &hubs,
+            factories: &factories,
+            total_turrets: 2,
+            total_fleet_ships: 12,
+            ships_in_transit: 4,
+            reserve_pool: EmpireReservePool::default(),
+            conquered_strongholds: 0,
+            shipyards_globally_paused: false,
+        });
         assert!(tele.has_ore_bottleneck);
         assert!(tele.net_ore_per_min < 0.0);
         assert!(tele.credits_per_min > 0.0);
@@ -608,16 +621,16 @@ mod tests {
             aegis_drones: 2,
             frigates: 1,
         };
-        let tele_ok = calculate_economy_telemetry(
-            &rich_hubs,
-            &balanced_factories,
-            4,
-            20,
-            0,
-            reserve,
-            0,
-            true,
-        );
+        let tele_ok = calculate_economy_telemetry(&EconomyTelemetryInput {
+            hubs: &rich_hubs,
+            factories: &balanced_factories,
+            total_turrets: 4,
+            total_fleet_ships: 20,
+            ships_in_transit: 0,
+            reserve_pool: reserve,
+            conquered_strongholds: 0,
+            shipyards_globally_paused: true,
+        });
         assert!(!tele_ok.has_ore_bottleneck);
         assert!(tele_ok.net_ore_per_min > 0.0);
         assert_eq!(tele_ok.active_shipyards, 1);

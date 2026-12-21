@@ -82,21 +82,19 @@ pub fn sync_player_orientation_and_thrusters(
     transform.rotation = Quat::from_rotation_z(aim.angle);
 }
 
+type AlienTintRow = (
+    Entity,
+    &'static mut MeshMaterial2d<HullTintMaterial>,
+    &'static StatusEffects,
+    Option<&'static mut HitFlash>,
+);
+
 /// Swaps shared opaque `MeshMaterial2d<HullTintMaterial>` handles on aliens for hit-flash and status effects.
-#[allow(clippy::type_complexity)]
 pub fn update_alien_materials_and_hit_flash(
     mut commands: Commands,
     time: Res<Time>,
     hull_tint: Res<HullTintAssets>,
-    mut alien_q: Query<
-        (
-            Entity,
-            &mut MeshMaterial2d<HullTintMaterial>,
-            &StatusEffects,
-            Option<&mut HitFlash>,
-        ),
-        With<Alien>,
-    >,
+    mut alien_q: Query<AlienTintRow, With<Alien>>,
 ) {
     let dt = time.delta_secs();
     for (entity, mut mat_handle, status, hit_flash) in &mut alien_q {

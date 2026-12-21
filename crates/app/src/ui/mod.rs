@@ -162,7 +162,6 @@ pub(super) fn player_can_swap_loadout(
 /// off-screen sector snapshots, transit squads, and reserves, without relying on
 /// `EmpireOverviewCache` (which freezes while `SimPaused` is true during open modals).
 #[must_use]
-#[allow(clippy::too_many_arguments)]
 pub(super) fn compute_live_empire_supply(
     active_sector: SectorId,
     live_fleet_count: usize,
@@ -253,6 +252,34 @@ impl UiState {
     }
 }
 
+macro_rules! define_ui_action_enum {
+    (
+        $(#[$meta:meta])*
+        pub enum $name:ident {
+            $(
+                $variant:ident
+                $( ( $($tuple:ty),* $(,)? ) )?
+                $( { $($field:ident : $ftype:ty),* $(,)? } )?
+            ),* $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        pub enum $name {
+            $(
+                $variant
+                $( ( $($tuple),* ) )?
+                $( { $($field : $ftype),* } )?
+            ),*
+        }
+
+        impl $name {
+            /// Exact number of variants in [`UiAction`], kept in compile-time lockstep with the enum.
+            pub const VARIANT_COUNT: usize = [$(stringify!($variant)),*].len();
+        }
+    };
+}
+
+define_ui_action_enum! {
 #[derive(Component)]
 pub enum UiAction {
     ToggleControlMode,
@@ -410,6 +437,7 @@ pub enum UiAction {
     ResetProgressClick,
     Dev(DevCommandMessage),
 }
+}
 
 #[derive(Component)]
 pub struct ModalRoot;
@@ -484,10 +512,10 @@ fn scroll_ui_containers_system(
     scroll_pos.y = (scroll_pos.y + delta_y).clamp(0.0, max_scroll);
 }
 
+type UiBlockFilter = Or<(With<UiButton>, With<BlocksWorldInput>)>;
+
 /// Shared query type used by [`ui_blocks_world_input`] across `input/{mod,pilot,rts}.rs` and UI systems.
-#[allow(clippy::type_complexity)]
-pub type UiBlockQuery<'w, 's> =
-    Query<'w, 's, (&'static Hovered, Has<Pressed>), Or<(With<UiButton>, With<BlocksWorldInput>)>>;
+pub type UiBlockQuery<'w, 's> = Query<'w, 's, (&'static Hovered, Has<Pressed>), UiBlockFilter>;
 
 /// Returns `true` when any modal is open or the pointer is hovering/pressing a UI button or opaque HUD panel.
 #[must_use]

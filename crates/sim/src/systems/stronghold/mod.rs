@@ -1,15 +1,18 @@
 //! Alien Stronghold fortress spawning, Shield Pylon barriers, garrison scrambles,
 //! Sector Boss finale transitions, and Sector Liberation rewards.
 
+mod destruction;
 mod turrets;
 
+pub use destruction::{
+    StrongholdDestructionResources, stronghold_destruction_and_liberation_system,
+};
 pub use turrets::alien_defense_turret_system;
 
 use std::f32::consts::TAU;
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use domain::boss::boss_profile;
 use domain::combat::is_destroyed;
 use domain::empire::AlertSeverity;
 use domain::fleet::FleetAssignment;
@@ -19,7 +22,7 @@ use domain::sector::{SectorId, sector_definition};
 use domain::stronghold::{
     ALIEN_TURRET_HIT_RADIUS, STRONGHOLD_AGGRO_RADIUS, STRONGHOLD_CORE_HIT_RADIUS,
     STRONGHOLD_EXCLUSION_RADIUS, STRONGHOLD_PYLON_HIT_RADIUS, alien_turret_stats,
-    sector_is_conquerable, stronghold_garrison_composition, stronghold_payout, stronghold_profile,
+    sector_is_conquerable, stronghold_garrison_composition, stronghold_profile,
     stronghold_pylon_position, stronghold_turret_layout,
 };
 
@@ -29,22 +32,16 @@ use crate::components::{
     StrongholdShieldPylon,
 };
 use crate::messages::{
-    BossDefeatedMessage, DevCommandMessage, EmpireAlertMessage, LaunchReplaySiegeMessage,
-    SectorLiberatedMessage, StrongholdBarrierBrokenMessage, StrongholdCoreDestroyedMessage,
-    StrongholdPylonDestroyedMessage,
+    DevCommandMessage, EmpireAlertMessage, LaunchReplaySiegeMessage, StrongholdBarrierBrokenMessage,
 };
 use crate::resources::{
-    ActiveSector, ActiveStrongholdBoss, ConquestState, NextAlienId, NextSquadId, PlayerProgression,
-    SectorRaidState, SimRng, SpatialIndex, WorldConfig,
+    ActiveSector, ConquestState, NextAlienId, NextSquadId, SimRng, SpatialIndex, WorldConfig,
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::spawn_alien_entity;
 
 const STRONGHOLD_PYLON_ORBIT_SPEED: f32 = 0.22;
-const ALIEN_TURRET_CREDIT_REWARD: u32 = 180;
-const ALIEN_TURRET_SCRAP_REWARD: u32 = 5;
-const ALIEN_TURRET_XP_REWARD: u32 = 35;
 
 #[derive(Default)]
 pub struct StrongholdAiScratch {
@@ -186,36 +183,70 @@ fn spawn_stronghold_garrison_wave(
     }
 }
 
+#[derive(SystemParam)]
+pub struct ConquestCommandResources<'w, 's> {
+    active_sector: Res<'w, ActiveSector>,
+    config: Res<'w, WorldConfig>,
+    conquest_state: ResMut<'w, ConquestState>,
+    replay_msgs: MessageReader<'w, 's, LaunchReplaySiegeMessage>,
+    dev_msgs: MessageReader<'w, 's, DevCommandMessage>,
+    alert_msgs: MessageWriter<'w, EmpireAlertMessage>,
+}
+
+type ConquestTurretsQuery<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, &'static AlienDefenseTurret),
+    (Without<StrongholdCore>, Without<StrongholdShieldPylon>),
+>;
+type ConquestGarrisonFilter = (
+    Without<StrongholdCore>,
+    Without<StrongholdShieldPylon>,
+    Without<AlienDefenseTurret>,
+);
+type ConquestWingQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static FleetUnit,
+        &'static mut Position2D,
+        &'static mut Transform,
+    ),
+    (Without<Player>, Without<StrongholdCore>),
+>;
+
+#[derive(SystemParam)]
+pub struct ConquestCommandQueries<'w, 's> {
+    cores_q: Query<'w, 's, (Entity, &'static StrongholdCore, &'static Health)>,
+    pylons_q: Query<'w, 's, (Entity, &'static StrongholdShieldPylon), Without<StrongholdCore>>,
+    turrets_q: ConquestTurretsQuery<'w, 's>,
+    garrison_q: Query<'w, 's, (Entity, &'static StrongholdGarrisonMember), ConquestGarrisonFilter>,
+    player_q: Query<'w, 's, (&'static mut Position2D, &'static mut Transform), With<Player>>,
+    wing_q: ConquestWingQuery<'w, 's>,
+}
+
 /// Processes `[M]` Counter-Offensive Replay Siege requests and `[DEV]` WarpToStronghold triggers.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn process_conquest_commands_system(
     mut commands: Commands,
-    active_sector: Res<ActiveSector>,
-    config: Res<WorldConfig>,
-    mut conquest_state: ResMut<ConquestState>,
-    mut replay_msgs: MessageReader<LaunchReplaySiegeMessage>,
-    mut dev_msgs: MessageReader<DevCommandMessage>,
-    mut alert_msgs: MessageWriter<EmpireAlertMessage>,
-    cores_q: Query<(Entity, &StrongholdCore, &Health)>,
-    pylons_q: Query<(Entity, &StrongholdShieldPylon), Without<StrongholdCore>>,
-    turrets_q: Query<
-        (Entity, &AlienDefenseTurret),
-        (Without<StrongholdCore>, Without<StrongholdShieldPylon>),
-    >,
-    garrison_q: Query<
-        (Entity, &StrongholdGarrisonMember),
-        (
-            Without<StrongholdCore>,
-            Without<StrongholdShieldPylon>,
-            Without<AlienDefenseTurret>,
-        ),
-    >,
-    mut player_q: Query<(&mut Position2D, &mut Transform), With<Player>>,
-    mut wing_q: Query<
-        (&FleetUnit, &mut Position2D, &mut Transform),
-        (Without<Player>, Without<StrongholdCore>),
-    >,
+    res: ConquestCommandResources,
+    q: ConquestCommandQueries,
 ) {
+    let ConquestCommandResources {
+        active_sector,
+        config,
+        mut conquest_state,
+        mut replay_msgs,
+        mut dev_msgs,
+        mut alert_msgs,
+    } = res;
+    let ConquestCommandQueries {
+        cores_q,
+        pylons_q,
+        turrets_q,
+        garrison_q,
+        mut player_q,
+        mut wing_q,
+    } = q;
     let mut launched_replay_sectors: Vec<SectorId> = Vec::new();
     for msg in replay_msgs.read() {
         if !sector_is_conquerable(msg.sector)
@@ -310,49 +341,96 @@ pub fn process_conquest_commands_system(
     }
 }
 
+#[derive(SystemParam)]
+pub struct StrongholdDirectorResources<'w> {
+    time: Res<'w, Time<Fixed>>,
+    config: Res<'w, WorldConfig>,
+    spatial_index: Res<'w, SpatialIndex>,
+    next_alien_id: ResMut<'w, NextAlienId>,
+    next_squad_id: ResMut<'w, NextSquadId>,
+    rng: ResMut<'w, SimRng>,
+    barrier_msgs: MessageWriter<'w, StrongholdBarrierBrokenMessage>,
+    alert_msgs: MessageWriter<'w, EmpireAlertMessage>,
+}
+
+type StrongholdCoreDirQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut StrongholdCore,
+        &'static Position2D,
+        &'static Health,
+        &'static Shield,
+    ),
+    (
+        Without<StrongholdShieldPylon>,
+        Without<StrongholdGarrisonMember>,
+    ),
+>;
+type StrongholdPylonDirQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut StrongholdShieldPylon,
+        &'static mut Position2D,
+        &'static Health,
+        &'static Shield,
+    ),
+    (Without<StrongholdCore>, Without<StrongholdGarrisonMember>),
+>;
+type StrongholdGarrisonDirQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Alien,
+        &'static StrongholdGarrisonMember,
+        &'static Health,
+    ),
+    (Without<StrongholdCore>, Without<StrongholdShieldPylon>),
+>;
+type StrongholdHostileFilter = (
+    Without<StrongholdCore>,
+    Without<StrongholdShieldPylon>,
+    Without<StrongholdGarrisonMember>,
+);
+
+#[derive(SystemParam)]
+pub struct StrongholdDirectorQueries<'w, 's> {
+    core_q: StrongholdCoreDirQuery<'w, 's>,
+    pylon_q: StrongholdPylonDirQuery<'w, 's>,
+    garrison_q: StrongholdGarrisonDirQuery<'w, 's>,
+    hostile_q: Query<
+        'w,
+        's,
+        (&'static Combatant, &'static Position2D, &'static Health),
+        StrongholdHostileFilter,
+    >,
+}
+
 /// Manages Stronghold Shield Pylon orbits, barrier unlocking, garrison scramble alerts,
 /// and capped garrison reinforcements (`SimSet::Ai`).
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn stronghold_director_system(
     mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    config: Res<WorldConfig>,
-    spatial_index: Res<SpatialIndex>,
-    mut next_alien_id: ResMut<NextAlienId>,
-    mut next_squad_id: ResMut<NextSquadId>,
-    mut rng: ResMut<SimRng>,
+    res: StrongholdDirectorResources,
     mut scratch: Local<StrongholdAiScratch>,
-    mut barrier_msgs: MessageWriter<StrongholdBarrierBrokenMessage>,
-    mut alert_msgs: MessageWriter<EmpireAlertMessage>,
-    mut core_q: Query<
-        (&mut StrongholdCore, &Position2D, &Health, &Shield),
-        (
-            Without<StrongholdShieldPylon>,
-            Without<StrongholdGarrisonMember>,
-        ),
-    >,
-    mut pylon_q: Query<
-        (
-            &mut StrongholdShieldPylon,
-            &mut Position2D,
-            &Health,
-            &Shield,
-        ),
-        (Without<StrongholdCore>, Without<StrongholdGarrisonMember>),
-    >,
-    mut garrison_q: Query<
-        (&mut Alien, &StrongholdGarrisonMember, &Health),
-        (Without<StrongholdCore>, Without<StrongholdShieldPylon>),
-    >,
-    hostile_q: Query<
-        (&Combatant, &Position2D, &Health),
-        (
-            Without<StrongholdCore>,
-            Without<StrongholdShieldPylon>,
-            Without<StrongholdGarrisonMember>,
-        ),
-    >,
+    q: StrongholdDirectorQueries,
 ) {
+    let StrongholdDirectorResources {
+        time,
+        config,
+        spatial_index,
+        mut next_alien_id,
+        mut next_squad_id,
+        mut rng,
+        mut barrier_msgs,
+        mut alert_msgs,
+    } = res;
+    let StrongholdDirectorQueries {
+        mut core_q,
+        mut pylon_q,
+        mut garrison_q,
+        hostile_q,
+    } = q;
     let dt = time.delta_secs();
     let bounds = config.world_bounds();
 
@@ -465,218 +543,5 @@ pub fn stronghold_director_system(
                 }
             }
         }
-    }
-}
-
-#[derive(SystemParam)]
-pub struct StrongholdDestructionResources<'w> {
-    progression: ResMut<'w, PlayerProgression>,
-    conquest_state: ResMut<'w, ConquestState>,
-    raid_state: ResMut<'w, SectorRaidState>,
-    next_alien_id: ResMut<'w, NextAlienId>,
-    rng: ResMut<'w, SimRng>,
-}
-
-/// Processes destroyed Stronghold Shield Pylons, Alien Defense Turrets, Citadel Cores
-/// (spawning the matching Sector Boss), and Sector Boss defeats -> Sector Liberation (`SimSet::Combat`).
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub fn stronghold_destruction_and_liberation_system(
-    mut commands: Commands,
-    mut res: StrongholdDestructionResources,
-    mut boss_defeated_msgs: MessageReader<BossDefeatedMessage>,
-    mut pylon_destroyed_msgs: MessageWriter<StrongholdPylonDestroyedMessage>,
-    mut core_destroyed_msgs: MessageWriter<StrongholdCoreDestroyedMessage>,
-    mut liberated_msgs: MessageWriter<SectorLiberatedMessage>,
-    mut alert_msgs: MessageWriter<EmpireAlertMessage>,
-    pylon_q: Query<(Entity, &StrongholdShieldPylon, &Position2D, &Health)>,
-    turret_q: Query<
-        (Entity, &AlienDefenseTurret, &Health),
-        (Without<StrongholdShieldPylon>, Without<StrongholdCore>),
-    >,
-    core_q: Query<
-        (Entity, &StrongholdCore, &Position2D, &Health),
-        (Without<StrongholdShieldPylon>, Without<AlienDefenseTurret>),
-    >,
-    garrison_q: Query<
-        (Entity, &StrongholdGarrisonMember),
-        (
-            Without<StrongholdShieldPylon>,
-            Without<AlienDefenseTurret>,
-            Without<StrongholdCore>,
-        ),
-    >,
-) {
-    let (mut alive_amber, mut alive_crimson) = (0u8, 0u8);
-    for (_, pylon, _, hp) in &pylon_q {
-        if !is_destroyed(hp.current) {
-            match pylon.sector {
-                SectorId::AmberBelt => alive_amber = alive_amber.saturating_add(1),
-                SectorId::CrimsonRift => alive_crimson = alive_crimson.saturating_add(1),
-                SectorId::FrontierBay | SectorId::DefenseGate => {}
-            }
-        }
-    }
-
-    for (entity, pylon, pos, hp) in &pylon_q {
-        if !is_destroyed(hp.current) {
-            continue;
-        }
-        let remaining = match pylon.sector {
-            SectorId::AmberBelt => alive_amber,
-            SectorId::CrimsonRift => alive_crimson,
-            SectorId::FrontierBay | SectorId::DefenseGate => 0,
-        };
-        res.progression.credits = res.progression.credits.saturating_add(750);
-        res.progression.scrap = res.progression.scrap.saturating_add(15);
-        res.progression.xp = res.progression.xp.saturating_add(150);
-        pylon_destroyed_msgs.write(StrongholdPylonDestroyedMessage {
-            sector: pylon.sector,
-            pos: pos.0,
-            remaining_pylons: remaining,
-        });
-        commands.entity(entity).despawn();
-    }
-
-    for (entity, _, hp) in &turret_q {
-        if !is_destroyed(hp.current) {
-            continue;
-        }
-        res.progression.credits = res
-            .progression
-            .credits
-            .saturating_add(ALIEN_TURRET_CREDIT_REWARD);
-        res.progression.scrap = res
-            .progression
-            .scrap
-            .saturating_add(ALIEN_TURRET_SCRAP_REWARD);
-        res.progression.xp = res.progression.xp.saturating_add(ALIEN_TURRET_XP_REWARD);
-        commands.entity(entity).despawn();
-    }
-
-    for (entity, core, core_pos, hp) in &core_q {
-        if !is_destroyed(hp.current) {
-            continue;
-        }
-        if let Some(prof) = stronghold_profile(core.sector) {
-            super::boss::spawn_boss_entity(
-                &mut commands,
-                prof.boss_profile,
-                core_pos.0,
-                &mut res.next_alien_id,
-                &mut res.rng,
-            );
-            res.conquest_state.active_stronghold_boss = Some(ActiveStrongholdBoss {
-                sector: core.sector,
-                boss_id: res.next_alien_id.0,
-                is_replay: core.is_replay,
-            });
-            core_destroyed_msgs.write(StrongholdCoreDestroyedMessage {
-                sector: core.sector,
-                core_pos: core_pos.0,
-                boss_profile: prof.boss_profile,
-            });
-            let boss_name = boss_profile(prof.boss_profile).name;
-            alert_msgs.write(EmpireAlertMessage {
-                severity: AlertSeverity::Critical,
-                sector: core.sector,
-                hub_id: None,
-                title: format!("{} BREACHED — {} EMERGING!", prof.name, boss_name),
-                detail: format!(
-                    "Defeat {boss_name} to liberate {}!",
-                    sector_definition(core.sector).name
-                ),
-            });
-        }
-        commands.entity(entity).despawn();
-    }
-
-    for msg in boss_defeated_msgs.read() {
-        let Some(active_boss) = res.conquest_state.active_stronghold_boss else {
-            continue;
-        };
-        if msg.boss_id != active_boss.boss_id {
-            continue;
-        }
-
-        res.conquest_state.active_stronghold_boss = None;
-        let sector = active_boss.sector;
-
-        // Despawn all surviving hostile perimeter turrets, pylons, cores, and garrison for this sector.
-        for (e, t, _) in &turret_q {
-            if t.sector == sector {
-                commands.entity(e).despawn();
-            }
-        }
-        for (e, p, _, _) in &pylon_q {
-            if p.sector == sector {
-                commands.entity(e).despawn();
-            }
-        }
-        for (e, c, _, _) in &core_q {
-            if c.sector == sector {
-                commands.entity(e).despawn();
-            }
-        }
-        for (e, g) in &garrison_q {
-            if g.sector == sector {
-                commands.entity(e).despawn();
-            }
-        }
-
-        let is_replay = active_boss.is_replay;
-        let is_first_liberation = if is_replay {
-            res.conquest_state.replay_siege_sector = None;
-            false
-        } else {
-            res.conquest_state.mark_liberated(sector)
-        };
-
-        let (credits, scrap, ore) = stronghold_payout(sector, is_replay);
-        res.progression.credits = res.progression.credits.saturating_add(credits);
-        res.progression.scrap = res.progression.scrap.saturating_add(scrap);
-        res.progression.ore = res.progression.ore.saturating_add(ore);
-
-        res.raid_state.sectors.remove(&sector);
-        if res.raid_state.active_raid_sector == Some(sector) {
-            res.raid_state.active_raid_sector = None;
-        }
-        res.raid_state
-            .offscreen_raids
-            .retain(|r| r.sector != sector);
-
-        liberated_msgs.write(SectorLiberatedMessage {
-            sector,
-            boss_profile: msg.profile,
-            is_first_liberation,
-            is_replay,
-            credits,
-            scrap,
-            ore,
-        });
-
-        let sec_name = sector_definition(sector).name;
-        let detail = if is_replay {
-            format!("Counter-Offensive repelled! +{credits} C / +{scrap} Scrap / +{ore} Ore")
-        } else {
-            let extra = if sector == SectorId::CrimsonRift {
-                ", +15% Flagship DMG"
-            } else {
-                ""
-            };
-            format!(
-                "+50 Supply Cap, Raids Suppressed, +25% Ore{extra}. Payout: +{credits} C / +{scrap} Scrap / +{ore} Ore"
-            )
-        };
-        alert_msgs.write(EmpireAlertMessage {
-            severity: AlertSeverity::Logistics,
-            sector,
-            hub_id: None,
-            title: if is_replay {
-                format!("{sec_name} COUNTER-OFFENSIVE CLEARED!")
-            } else {
-                format!("{sec_name} LIBERATED!")
-            },
-            detail,
-        });
     }
 }

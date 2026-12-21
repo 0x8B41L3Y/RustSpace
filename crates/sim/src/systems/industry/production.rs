@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use domain::combat::is_destroyed;
 use domain::fleet::{FleetAssignment, MAX_SECTOR_FLEET_UNITS};
 use domain::industry::{
-    AsteroidGrade, FactoryKind, ForgeRecipe, MINING_BOT_ASTEROID_RIM_PADDING,
+    AsteroidGrade, FactoryCycleInput, FactoryKind, ForgeRecipe, MINING_BOT_ASTEROID_RIM_PADDING,
     MINING_BOT_DEPOSIT_RADIUS, MINING_BOT_REBUILD_DELAY_SECS, MINING_BOT_SPEED_PER_60HZ,
     ShipyardOutputMode, factory_has_power, factory_stats, hub_bot_cap, mining_duration_secs,
     mining_trip_ore_yield_with_bonus, step_factory_cycle,
@@ -57,47 +57,59 @@ pub struct MiningBotScratch {
     in_range: Vec<AsteroidSnapshot>,
 }
 
-#[allow(clippy::type_complexity)]
+type MiningAsteroidsQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static AsteroidNode, &'static Position2D),
+    (Without<MiningBot>, Without<MiningHub>),
+>;
+type MiningHubsQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut MiningHub, &'static Position2D, &'static Health),
+    (Without<MiningBot>, Without<AsteroidNode>),
+>;
+type MiningBotsQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static mut MiningBot,
+        &'static mut Position2D,
+        &'static Health,
+    ),
+    (Without<MiningHub>, Without<AsteroidNode>),
+>;
+
 #[derive(SystemParam)]
 pub struct MiningBotQueries<'w, 's> {
-    asteroids: Query<
-        'w,
-        's,
-        (&'static AsteroidNode, &'static Position2D),
-        (Without<MiningBot>, Without<MiningHub>),
-    >,
-    hubs: Query<
-        'w,
-        's,
-        (&'static mut MiningHub, &'static Position2D, &'static Health),
-        (Without<MiningBot>, Without<AsteroidNode>),
-    >,
-    bots: Query<
-        'w,
-        's,
-        (
-            Entity,
-            &'static mut MiningBot,
-            &'static mut Position2D,
-            &'static Health,
-        ),
-        (Without<MiningHub>, Without<AsteroidNode>),
-    >,
+    asteroids: MiningAsteroidsQuery<'w, 's>,
+    hubs: MiningHubsQuery<'w, 's>,
+    bots: MiningBotsQuery<'w, 's>,
+}
+
+#[derive(SystemParam)]
+pub struct MiningBotResources<'w> {
+    time: Res<'w, Time<Fixed>>,
+    active_sector: Res<'w, ActiveSector>,
+    conquest_state: Res<'w, ConquestState>,
+    progression: ResMut<'w, PlayerProgression>,
+    ore_msgs: MessageWriter<'w, OreDepositedMessage>,
 }
 
 /// Steps autonomous [`MiningBot`] harvesting loops and parent [`MiningHub`] bot rebuild timers
 /// in `SimSet::Ai`.
-#[allow(clippy::too_many_arguments)]
 pub fn mining_hub_and_bots_system(
     mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    active_sector: Res<ActiveSector>,
-    conquest_state: Res<ConquestState>,
-    mut progression: ResMut<PlayerProgression>,
-    mut ore_msgs: MessageWriter<OreDepositedMessage>,
+    mut res: MiningBotResources,
     mut q: MiningBotQueries,
     mut scratch: Local<MiningBotScratch>,
 ) {
+    let time = &res.time;
+    let active_sector = &res.active_sector;
+    let conquest_state = &res.conquest_state;
+    let progression = &mut res.progression;
+    let ore_msgs = &mut res.ore_msgs;
     let dt = time.delta_secs();
     let bot_step = MINING_BOT_SPEED_PER_60HZ * 60.0 * dt;
     let ore_bonus_mult = conquest_state.mining_bonus_mult(active_sector.current);
@@ -330,20 +342,29 @@ pub struct ActiveFactoryScratch {
     live_hub_ids: Vec<u64>,
 }
 
+#[derive(SystemParam)]
+pub struct ActiveFactoryQueries<'w, 's> {
+    hubs_q: ActiveFactoryHubsQuery<'w, 's>,
+    fleet_q: ActiveFactoryFleetQuery<'w, 's>,
+    factories_q: ActiveFactoriesMutQuery<'w, 's>,
+}
+
 /// Steps all active-sector [`OutpostFactory`] production cycles (`ScrapSmelter`, `MunitionsForge`,
 /// `FleetShipyard`) in `SimSet::Ai`, pausing cleanly without wasting Ore when paused, at global
 /// supply cap, or when output is full.
-#[allow(clippy::too_many_arguments)]
 pub fn outpost_factory_production_system(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     mut res: ActiveFactoryResources,
     mut cycle_msgs: MessageWriter<FactoryCycleCompletedMessage>,
-    hubs_q: ActiveFactoryHubsQuery,
-    fleet_q: ActiveFactoryFleetQuery,
-    mut factories_q: ActiveFactoriesMutQuery,
+    q: ActiveFactoryQueries,
     mut scratch: Local<ActiveFactoryScratch>,
 ) {
+    let ActiveFactoryQueries {
+        hubs_q,
+        fleet_q,
+        mut factories_q,
+    } = q;
     if factories_q.is_empty() {
         return;
     }
@@ -396,17 +417,16 @@ pub fn outpost_factory_production_system(
             }
         };
 
-        let step = step_factory_cycle(
-            factory.kind,
-            factory.forge_recipe,
-            factory.shipyard_recipe,
-            factory.cycle_progress,
-            dt,
+        let step = step_factory_cycle(FactoryCycleInput {
+            kind: factory.kind,
+            shipyard_recipe: factory.shipyard_recipe,
+            current_progress: factory.cycle_progress,
+            dt_secs: dt,
             has_power,
-            is_paused,
-            res.progression.ore,
-            has_capacity,
-        );
+            paused: is_paused,
+            available_ore: res.progression.ore,
+            has_output_capacity: has_capacity,
+        });
         factory.cycle_progress = step.next_progress;
         if step.completed_cycles == 0 {
             continue;

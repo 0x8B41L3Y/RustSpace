@@ -24,7 +24,10 @@ use crate::messages::MineDetonatedMessage;
 use crate::resources::{NextAlienId, PlayerLoadout, SimRng, SpatialIndex, WorldConfig};
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
-use super::combat::{CombatHitMessages, CombatHitScratch, CombatantHitQuery, apply_combat_hit};
+use super::combat::{
+    CombatHitContext, CombatHitMessages, CombatHitParams, CombatHitScratch, CombatantHitQuery,
+    apply_combat_hit,
+};
 use super::spawn_alien_entity;
 
 pub const WEAVER_HEAL_RANGE: f32 = 360.0;
@@ -119,28 +122,29 @@ impl WeaverScratch {
     }
 }
 
+type WeaverCombatantRow = (
+    Entity,
+    &'static Combatant,
+    &'static mut Position2D,
+    &'static Health,
+    &'static mut Shield,
+    Option<&'static mut Alien>,
+    Option<&'static mut ShieldTether>,
+    Option<&'static SquadMember>,
+    Option<&'static Boss>,
+    Option<&'static StatusEffects>,
+);
+
 /// `AegisWeaver` support drone system: queries nearby allied [`Combatant`]s within `360px` via
 /// [`SpatialIndex`], orbits the best injured ally, regenerates `450 shield/sec`, and maintains
 /// `ShieldTether` for VFX. Never heals or tethers to an invulnerable [`Boss`].
-#[allow(clippy::type_complexity)]
 pub fn aegis_weaver_support_system(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     config: Res<WorldConfig>,
     spatial_index: Res<SpatialIndex>,
     mut scratch: Local<WeaverScratch>,
-    mut combatant_q: Query<(
-        Entity,
-        &Combatant,
-        &mut Position2D,
-        &Health,
-        &mut Shield,
-        Option<&mut Alien>,
-        Option<&mut ShieldTether>,
-        Option<&SquadMember>,
-        Option<&Boss>,
-        Option<&StatusEffects>,
-    )>,
+    mut combatant_q: Query<WeaverCombatantRow>,
 ) {
     let dt = time.delta_secs();
     let frame_scale = dt * 60.0;
@@ -299,26 +303,39 @@ pub fn aegis_weaver_support_system(
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct CarrierSpawnResources<'w> {
+    time: Res<'w, Time<Fixed>>,
+    config: Res<'w, WorldConfig>,
+    spatial_index: Res<'w, SpatialIndex>,
+    rng: ResMut<'w, SimRng>,
+    next_id: ResMut<'w, NextAlienId>,
+}
+
+type CarrierRow = (
+    Entity,
+    &'static Combatant,
+    &'static Position2D,
+    &'static Health,
+    &'static mut CarrierSpawner,
+);
+
 /// `HiveCarrier` system: periodically deploys up to `2` `Mite` drones (capped at `6` active per carrier)
 /// whenever any hostile [`Combatant`] is within `750px` (outside any active safe zone) via [`SpatialIndex`].
-#[allow(clippy::too_many_arguments)]
 pub fn hive_carrier_spawn_system(
     mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    config: Res<WorldConfig>,
-    spatial_index: Res<SpatialIndex>,
-    mut rng: ResMut<SimRng>,
-    mut next_id: ResMut<NextAlienId>,
+    res: CarrierSpawnResources,
     mut nearby: Local<Vec<Entity>>,
     target_q: Query<(&Combatant, &Position2D, &Health), Without<CarrierSpawner>>,
-    mut carrier_q: Query<(
-        Entity,
-        &Combatant,
-        &Position2D,
-        &Health,
-        &mut CarrierSpawner,
-    )>,
+    mut carrier_q: Query<CarrierRow>,
 ) {
+    let CarrierSpawnResources {
+        time,
+        config,
+        spatial_index,
+        mut rng,
+        mut next_id,
+    } = res;
     let dt = time.delta_secs();
     let bounds = config.world_bounds();
 
@@ -389,26 +406,40 @@ pub struct SapperScratch {
     hit: CombatHitScratch,
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct SapperMineResources<'w> {
+    time: Res<'w, Time<Fixed>>,
+    config: Res<'w, WorldConfig>,
+    loadout: Res<'w, PlayerLoadout>,
+    spatial_index: Res<'w, SpatialIndex>,
+    mine_det_msgs: MessageWriter<'w, MineDetonatedMessage>,
+}
+
 /// `Sapper` mine-laying & `ProximityMine` arming/detonation system using [`SpatialIndex`]
 /// to detect and damage any hostile [`Combatant`] in trigger/blast radius.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sapper_mine_system(
     mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    config: Res<WorldConfig>,
-    loadout: Res<PlayerLoadout>,
-    spatial_index: Res<SpatialIndex>,
+    mut res: SapperMineResources,
     mut hit_msgs: CombatHitMessages,
-    mut mine_det_msgs: MessageWriter<MineDetonatedMessage>,
     mut scratch: Local<SapperScratch>,
     mut sapper_cd_q: Query<(Entity, &mut MineLayerCooldown)>,
     mut mines_q: Query<(Entity, &Position2D, &mut ProximityMine)>,
     mut combatants_q: CombatantHitQuery,
 ) {
+    let time = &res.time;
+    let config = &res.config;
+    let loadout = &res.loadout;
+    let spatial_index = &res.spatial_index;
+    let mine_det_msgs = &mut res.mine_det_msgs;
     let dt = time.delta_secs();
     let now_secs = time.elapsed_secs_f64();
-    let player_shield_ratio = loadout.shield_damage_ratio();
-    let thorns_ratio = loadout.thorns_damage_ratio();
+    let hit_ctx = CombatHitContext {
+        now_secs,
+        config,
+        player_shield_damage_ratio: loadout.shield_damage_ratio(),
+        player_thorns_ratio: loadout.thorns_damage_ratio(),
+        spatial_index,
+    };
     let scratch = &mut *scratch;
 
     // 1. Sappers deploy proximity mines while engaged with any hostile Combatant
@@ -520,17 +551,15 @@ pub fn sapper_mine_system(
 
             for &target_entity in &scratch.blast_targets {
                 apply_combat_hit(
-                    mine.faction,
-                    None,
-                    target_entity,
-                    Some(mine_pos.0),
-                    mine.damage,
-                    LaserAmmoType::Plasma,
-                    now_secs,
-                    &config,
-                    player_shield_ratio,
-                    thorns_ratio,
-                    &spatial_index,
+                    CombatHitParams {
+                        attacker_faction: mine.faction,
+                        owner_entity: None,
+                        target_entity,
+                        hit_origin: Some(mine_pos.0),
+                        damage: mine.damage,
+                        ammo_type: LaserAmmoType::Plasma,
+                    },
+                    &hit_ctx,
                     &mut combatants_q,
                     &mut hit_msgs,
                     &mut scratch.hit,

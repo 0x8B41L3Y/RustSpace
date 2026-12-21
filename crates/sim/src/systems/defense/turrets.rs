@@ -19,7 +19,8 @@ use crate::resources::{
 };
 
 use super::super::combat::{
-    CombatHitMessages, CombatHitScratch, CombatantHitQuery, apply_combat_hit,
+    CombatHitContext, CombatHitMessages, CombatHitParams, CombatHitScratch, CombatantHitQuery,
+    apply_combat_hit,
 };
 
 const FLAK_BOLT_COUNT: usize = 4;
@@ -57,26 +58,42 @@ impl TurretAiScratch {
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct DefenseTurretResources<'w> {
+    time: Res<'w, Time<Fixed>>,
+    config: Res<'w, WorldConfig>,
+    loadout: Res<'w, PlayerLoadout>,
+    defense_state: Res<'w, DefenseWaveState>,
+    spatial_index: Res<'w, SpatialIndex>,
+    railgun_msgs: MessageWriter<'w, RailgunFiredMessage>,
+    emp_msgs: MessageWriter<'w, EmpBurstMessage>,
+}
+
 /// Runs combat & support AI for all [`DefenseTurret`]s in `SimSet::Weapons` via [`SpatialIndex`].
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn defense_turret_system(
     mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    config: Res<WorldConfig>,
-    loadout: Res<PlayerLoadout>,
-    defense_state: Res<DefenseWaveState>,
-    spatial_index: Res<SpatialIndex>,
+    mut res: DefenseTurretResources,
     mut hit_msgs: CombatHitMessages,
-    mut railgun_msgs: MessageWriter<RailgunFiredMessage>,
-    mut emp_msgs: MessageWriter<EmpBurstMessage>,
     mut turrets_q: Query<(Entity, &mut DefenseTurret, &mut FireCooldown)>,
     mut combatants_q: CombatantHitQuery,
     mut scratch: Local<TurretAiScratch>,
 ) {
+    let time = &res.time;
+    let config = &res.config;
+    let loadout = &res.loadout;
+    let defense_state = &res.defense_state;
+    let spatial_index = &res.spatial_index;
+    let railgun_msgs = &mut res.railgun_msgs;
+    let emp_msgs = &mut res.emp_msgs;
     let dt = time.delta_secs();
     let now_secs = time.elapsed_secs_f64();
-    let player_shield_ratio = loadout.shield_damage_ratio();
-    let thorns_ratio = loadout.thorns_damage_ratio();
+    let hit_ctx = CombatHitContext {
+        now_secs,
+        config,
+        player_shield_damage_ratio: loadout.shield_damage_ratio(),
+        player_thorns_ratio: loadout.thorns_damage_ratio(),
+        spatial_index,
+    };
     let dmg_mult = turret_damage_mult(defense_state.has_mastery());
 
     scratch.clear_for_tick();
@@ -200,17 +217,15 @@ pub fn defense_turret_system(
                         }
                         for &hit_entity in &scratch.pierced {
                             apply_combat_hit(
-                                Faction::Player,
-                                Some(snap.entity),
-                                hit_entity,
-                                Some(snap.pos),
-                                scaled_damage,
-                                LaserAmmoType::Plasma,
-                                now_secs,
-                                &config,
-                                player_shield_ratio,
-                                thorns_ratio,
-                                &spatial_index,
+                                CombatHitParams {
+                                    attacker_faction: Faction::Player,
+                                    owner_entity: Some(snap.entity),
+                                    target_entity: hit_entity,
+                                    hit_origin: Some(snap.pos),
+                                    damage: scaled_damage,
+                                    ammo_type: LaserAmmoType::Plasma,
+                                },
+                                &hit_ctx,
                                 &mut combatants_q,
                                 &mut hit_msgs,
                                 &mut scratch.hit,
@@ -258,17 +273,15 @@ pub fn defense_turret_system(
                     if !scratch.cryo_targets.is_empty() {
                         for &target_entity in &scratch.cryo_targets {
                             apply_combat_hit(
-                                Faction::Player,
-                                Some(snap.entity),
-                                target_entity,
-                                Some(snap.pos),
-                                scaled_damage,
-                                LaserAmmoType::Cryo,
-                                now_secs,
-                                &config,
-                                player_shield_ratio,
-                                thorns_ratio,
-                                &spatial_index,
+                                CombatHitParams {
+                                    attacker_faction: Faction::Player,
+                                    owner_entity: Some(snap.entity),
+                                    target_entity,
+                                    hit_origin: Some(snap.pos),
+                                    damage: scaled_damage,
+                                    ammo_type: LaserAmmoType::Cryo,
+                                },
+                                &hit_ctx,
                                 &mut combatants_q,
                                 &mut hit_msgs,
                                 &mut scratch.hit,

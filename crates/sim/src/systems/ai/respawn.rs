@@ -5,7 +5,8 @@ use domain::models::AlienType;
 use domain::movement::clamp_to_world_bounds;
 use domain::sector::{determine_sector_alien_type_with_caps, sector_definition};
 use domain::spawn::{
-    calculate_squad_member_offset, choose_sector_squad, is_advanced_alien, sector_uses_squads,
+    SectorSquadRequest, calculate_squad_member_offset, choose_sector_squad, is_advanced_alien,
+    sector_uses_squads,
 };
 use domain::stronghold::sector_ambient_respawn_delay_mult;
 
@@ -17,21 +18,35 @@ use crate::resources::{
 use crate::systems::{pick_valid_alien_spawn, spawn_alien_entity};
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct AlienRespawnResources<'w> {
+    time: Res<'w, Time<Fixed>>,
+    active_sector: Res<'w, ActiveSector>,
+    config: Res<'w, WorldConfig>,
+    conquest_state: Res<'w, ConquestState>,
+    respawns: ResMut<'w, PendingAlienRespawns>,
+    rng: ResMut<'w, SimRng>,
+    next_id: ResMut<'w, NextAlienId>,
+    next_squad_id: ResMut<'w, NextSquadId>,
+}
+
 /// Ticks pending alien respawn timers and spawns replacements (coordinated squads in Amber Belt
 /// and Crimson Rift; loose enemies in Frontier Bay) respecting sector caps.
-#[allow(clippy::too_many_arguments)]
 pub fn alien_respawn_system(
     mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    active_sector: Res<ActiveSector>,
-    config: Res<WorldConfig>,
-    conquest_state: Res<ConquestState>,
-    mut respawns: ResMut<PendingAlienRespawns>,
-    mut rng: ResMut<SimRng>,
-    mut next_id: ResMut<NextAlienId>,
-    mut next_squad_id: ResMut<NextSquadId>,
+    res: AlienRespawnResources,
     aliens_q: Query<&Alien>,
 ) {
+    let AlienRespawnResources {
+        time,
+        active_sector,
+        config,
+        conquest_state,
+        mut respawns,
+        mut rng,
+        mut next_id,
+        mut next_squad_id,
+    } = res;
     if respawns.timers.is_empty() {
         return;
     }
@@ -92,16 +107,16 @@ pub fn alien_respawn_system(
 
         let mut consumed = 0usize;
         while remaining_slots > 0 {
-            let squad_members = choose_sector_squad(
-                active_sector.current,
+            let squad_members = choose_sector_squad(SectorSquadRequest {
+                sector: active_sector.current,
                 remaining_slots,
                 juggernauts,
-                sector_def.max_juggernauts,
+                max_juggernauts: sector_def.max_juggernauts,
                 carriers,
-                sector_def.max_carriers,
-                rng.next_f32(),
-                rng.next_f32(),
-            );
+                max_carriers: sector_def.max_carriers,
+                roll: rng.next_f32(),
+                extra_swarmer_roll: rng.next_f32(),
+            });
             if squad_members.is_empty() {
                 break;
             }

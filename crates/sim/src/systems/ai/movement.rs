@@ -73,16 +73,25 @@ type AlienAiEntityQuery<'w, 's> = Query<
     With<Alien>,
 >;
 
-#[allow(clippy::too_many_arguments)]
-fn find_nearest_hostile_target(
+struct HostileTargetProbe {
     origin: Vec2,
     faction: Faction,
     radius: f32,
     active_safe_zone: Option<domain::Rect>,
+}
+
+fn find_nearest_hostile_target(
+    probe: HostileTargetProbe,
     spatial_index: &SpatialIndex,
     target_q: &AlienAiTargetQuery,
     candidates: &mut Vec<Entity>,
 ) -> Option<Vec2> {
+    let HostileTargetProbe {
+        origin,
+        faction,
+        radius,
+        active_safe_zone,
+    } = probe;
     spatial_index.query_radius(origin, radius, candidates);
     candidates
         .iter()
@@ -110,22 +119,34 @@ fn find_nearest_hostile_target(
         .map(|(p, _)| p)
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct AlienAiResources<'w> {
+    time: Res<'w, Time<Fixed>>,
+    active_sector: Res<'w, ActiveSector>,
+    config: Res<'w, WorldConfig>,
+    spatial_index: Res<'w, SpatialIndex>,
+    rng: ResMut<'w, SimRng>,
+    telegraph_msgs: MessageWriter<'w, TelegraphCueMessage>,
+}
+
 /// Updates alien AI state (chasing, strafing, wandering, safe-zone retreat, Cryo chill slow, heading),
 /// propagates `900px` shared squad aggro, fixes `AegisWeaver` double-movement when tethered, and executes
 /// per-archetype telegraphed attacks.
-#[allow(clippy::too_many_arguments)]
 pub fn alien_ai_system(
     mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    active_sector: Res<ActiveSector>,
-    config: Res<WorldConfig>,
-    spatial_index: Res<SpatialIndex>,
-    mut rng: ResMut<SimRng>,
-    mut telegraph_msgs: MessageWriter<TelegraphCueMessage>,
+    res: AlienAiResources,
     target_q: AlienAiTargetQuery,
     mut alien_q: AlienAiEntityQuery,
     mut scratch: Local<AlienAiScratch>,
 ) {
+    let AlienAiResources {
+        time,
+        active_sector,
+        config,
+        spatial_index,
+        mut rng,
+        mut telegraph_msgs,
+    } = res;
     let dt = time.delta_secs();
     let frame_scale = dt * 60.0;
     let active_safe_zone = config.active_safe_zone();
@@ -162,10 +183,12 @@ pub fn alien_ai_system(
             search_radius
         };
         if let Some(target_pos) = find_nearest_hostile_target(
-            pos.0,
-            combatant.faction,
-            probe_radius,
-            active_safe_zone,
+            HostileTargetProbe {
+                origin: pos.0,
+                faction: combatant.faction,
+                radius: probe_radius,
+                active_safe_zone,
+            },
             &spatial_index,
             &target_q,
             &mut scratch.candidates,
@@ -210,10 +233,12 @@ pub fn alien_ai_system(
         };
 
         let mut nearest_target = find_nearest_hostile_target(
-            alien_pos_comp.0,
-            alien_combatant.faction,
-            direct_radius,
-            active_safe_zone,
+            HostileTargetProbe {
+                origin: alien_pos_comp.0,
+                faction: alien_combatant.faction,
+                radius: direct_radius,
+                active_safe_zone,
+            },
             &spatial_index,
             &target_q,
             &mut scratch.candidates,

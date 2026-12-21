@@ -13,40 +13,41 @@ use crate::components::{
     OutpostFactory, Player, Shield, WarpCore,
 };
 
+type RepairShipTags = (
+    Option<&'static Alien>,
+    Option<&'static FleetUnit>,
+    Option<&'static MiningBot>,
+);
+
+type RepairStructureTags = (
+    Option<&'static MiningHub>,
+    Option<&'static OutpostFactory>,
+    Option<&'static DefenseTurret>,
+    Option<&'static WarpCore>,
+);
+
+type RepairEntityRow = (
+    &'static mut CombatDamageTimer,
+    &'static mut Health,
+    &'static mut Shield,
+    RepairShipTags,
+    RepairStructureTags,
+);
+
 /// Regenerates shields out-of-combat (`6.0s` delay) for all `Alien`, `FleetUnit`, `MiningBot`,
 /// `MiningHub`, `OutpostFactory`, `DefenseTurret`, and `WarpCore` entities, plus
 /// out-of-combat (`8.0s` delay) hull repair for allied `FleetUnit`s in `SimSet::Repair`.
-#[allow(clippy::type_complexity)]
 pub fn entity_shield_and_fleet_repair_system(
     time: Res<Time<Fixed>>,
-    mut entities_q: Query<
-        (
-            &mut CombatDamageTimer,
-            &mut Health,
-            &mut Shield,
-            Option<&Alien>,
-            Option<&FleetUnit>,
-            Option<&MiningBot>,
-            Option<&MiningHub>,
-            Option<&OutpostFactory>,
-            Option<&DefenseTurret>,
-            Option<&WarpCore>,
-        ),
-        Without<Player>,
-    >,
+    mut entities_q: Query<RepairEntityRow, Without<Player>>,
 ) {
     let dt = time.delta_secs();
     for (
         mut timer,
         mut health,
         mut shield,
-        alien,
-        fleet_unit,
-        mining_bot,
-        hub,
-        factory,
-        turret,
-        warp_core,
+        (alien, fleet_unit, mining_bot),
+        (hub, factory, turret, warp_core),
     ) in &mut entities_q
     {
         if is_destroyed(health.current) {

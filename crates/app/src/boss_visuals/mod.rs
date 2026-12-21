@@ -387,28 +387,27 @@ pub fn attach_boss_and_pylon_visuals(
     }
 }
 
-#[allow(clippy::type_complexity)]
+type BossAnimRow = (
+    Entity,
+    &'static Boss,
+    &'static mut MeshMaterial2d<HullTintMaterial>,
+    &'static StatusEffects,
+    Option<&'static mut HitFlash>,
+);
+type PylonAnimRow = (
+    Entity,
+    &'static mut MeshMaterial2d<HullTintMaterial>,
+    &'static mut Transform,
+    Option<&'static mut HitFlash>,
+);
+
 pub fn animate_boss_and_pylons_and_hit_flash(
     mut commands: Commands,
     time: Res<Time>,
     hull_tint: Res<HullTintAssets>,
-    mut boss_q: Query<(
-        Entity,
-        &Boss,
-        &mut MeshMaterial2d<HullTintMaterial>,
-        &StatusEffects,
-        Option<&mut HitFlash>,
-    )>,
+    mut boss_q: Query<BossAnimRow>,
     mut ring_q: Query<&mut Transform, (With<BossInnerRing>, Without<BossShieldPylon>)>,
-    mut pylon_q: Query<
-        (
-            Entity,
-            &mut MeshMaterial2d<HullTintMaterial>,
-            &mut Transform,
-            Option<&mut HitFlash>,
-        ),
-        (With<BossShieldPylon>, Without<Boss>),
-    >,
+    mut pylon_q: Query<PylonAnimRow, (With<BossShieldPylon>, Without<Boss>)>,
 ) {
     let dt = time.delta_secs();
     let elapsed = time.elapsed_secs();

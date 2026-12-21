@@ -29,12 +29,18 @@ pub fn attach_mine_visuals(
     }
 }
 
-#[allow(clippy::type_complexity)]
+type UnattachedProjectileQuery<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, &'static LaserProjectile, &'static Position2D),
+    (Without<Sprite>, Without<Mesh2d>),
+>;
+
 pub fn attach_projectile_visuals(
     mut commands: Commands,
     assets: Res<VectorAssets>,
     settings: Res<AppSettings>,
-    proj_q: Query<(Entity, &LaserProjectile, &Position2D), (Without<Sprite>, Without<Mesh2d>)>,
+    proj_q: UnattachedProjectileQuery,
     flashes_q: Query<(), With<MuzzleFlashVfx>>,
 ) {
     let spawn_flashes = settings.graphics.light_pools != LightPoolMode::Off;

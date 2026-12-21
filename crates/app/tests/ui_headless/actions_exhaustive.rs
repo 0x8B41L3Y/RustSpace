@@ -642,12 +642,12 @@ fn exhaustive_ui_action_observer_dispatches_every_variant() {
     let mut h = HeadlessClientHarness::build("actions_exhaustive");
     seed_rich_action_world(&mut h);
 
-    let actions = all_ui_actions();
+    let actions: [UiAction; UiAction::VARIANT_COUNT] = all_ui_actions();
     let unique_discriminants: HashSet<_> = actions.iter().map(discriminant).collect();
     assert_eq!(
         unique_discriminants.len(),
-        actions.len(),
-        "all_ui_actions() must contain each UiAction variant exactly once"
+        UiAction::VARIANT_COUNT,
+        "all_ui_actions() must contain every unique UiAction variant exactly once (no duplicates or omissions)"
     );
 
     for action in actions {

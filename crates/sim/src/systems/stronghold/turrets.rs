@@ -14,7 +14,8 @@ use crate::from_bevy_vec2;
 use crate::resources::{PlayerLoadout, SpatialIndex, WorldConfig};
 
 use super::super::combat::{
-    CombatHitMessages, CombatHitScratch, CombatantHitQuery, apply_combat_hit,
+    CombatHitContext, CombatHitMessages, CombatHitParams, CombatHitScratch, CombatantHitQuery,
+    apply_combat_hit,
 };
 
 const ALIEN_TURRET_PLASMA_SPREAD_RAD: f32 = 0.14;
@@ -29,26 +30,46 @@ pub struct AlienTurretScratch {
     hit: CombatHitScratch,
 }
 
+type AlienTurretQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static mut AlienDefenseTurret,
+        &'static Position2D,
+        &'static Health,
+    ),
+>;
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct AlienTurretResources<'w> {
+    time: Res<'w, Time<Fixed>>,
+    config: Res<'w, WorldConfig>,
+    loadout: Res<'w, PlayerLoadout>,
+    spatial_index: Res<'w, SpatialIndex>,
+}
+
 /// Hostile perimeter Alien Defense Turret targeting and firing system (`SimSet::Weapons`).
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn alien_defense_turret_system(
     mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    config: Res<WorldConfig>,
-    loadout: Res<PlayerLoadout>,
-    spatial_index: Res<SpatialIndex>,
+    res: AlienTurretResources,
     mut scratch: Local<AlienTurretScratch>,
-    mut param_set: ParamSet<(
-        Query<(Entity, &mut AlienDefenseTurret, &Position2D, &Health)>,
-        CombatantHitQuery,
-    )>,
+    mut param_set: ParamSet<(AlienTurretQuery, CombatantHitQuery)>,
     mut hit_msgs: CombatHitMessages,
 ) {
+    let time = &res.time;
+    let config = &res.config;
+    let loadout = &res.loadout;
+    let spatial_index = &res.spatial_index;
     let dt = time.delta_secs();
-    let now_secs = time.elapsed_secs_f64();
     let active_safe_zone = config.active_safe_zone();
-    let player_shield_ratio = loadout.shield_damage_ratio();
-    let thorns_ratio = loadout.thorns_damage_ratio();
+    let hit_ctx = CombatHitContext {
+        now_secs: time.elapsed_secs_f64(),
+        config,
+        player_shield_damage_ratio: loadout.shield_damage_ratio(),
+        player_thorns_ratio: loadout.thorns_damage_ratio(),
+        spatial_index,
+    };
     let scratch = &mut *scratch;
 
     scratch.turrets.clear();
@@ -154,17 +175,15 @@ pub fn alien_defense_turret_system(
 
         for &(t_entity, target_ent, dmg) in &scratch.beam_hits {
             apply_combat_hit(
-                Faction::Enemy,
-                Some(t_entity),
-                target_ent,
-                None,
-                dmg,
-                LaserAmmoType::Plasma,
-                now_secs,
-                &config,
-                player_shield_ratio,
-                thorns_ratio,
-                &spatial_index,
+                CombatHitParams {
+                    attacker_faction: Faction::Enemy,
+                    owner_entity: Some(t_entity),
+                    target_entity: target_ent,
+                    hit_origin: None,
+                    damage: dmg,
+                    ammo_type: LaserAmmoType::Plasma,
+                },
+                &hit_ctx,
                 &mut combatants_q,
                 &mut hit_msgs,
                 &mut scratch.hit,

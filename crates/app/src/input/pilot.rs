@@ -18,8 +18,14 @@ use crate::ui::{ActiveModal, MinimapPanState, UiBlockQuery, UiState, ui_blocks_w
 
 use super::{ControlMode, toggle_control_mode};
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct ToggleModeMessages<'w> {
+    sound_msgs: MessageWriter<'w, UiSoundEvent>,
+    toast_msgs: MessageWriter<'w, UiToastMessage>,
+    milestone_msgs: MessageWriter<'w, UiMilestoneMessage>,
+}
+
 /// Handles `Tab` keybind to toggle between `Pilot` and `TacticalCommand` when no modal is open.
-#[allow(clippy::too_many_arguments)]
 pub fn toggle_control_mode_system(
     keys: Res<ButtonInput<KeyCode>>,
     mut ui_state: ResMut<UiState>,
@@ -27,9 +33,7 @@ pub fn toggle_control_mode_system(
     mut live_cam: ResMut<LiveCameraState>,
     mut minimap_pan: ResMut<MinimapPanState>,
     player_q: Query<&Position2D, With<Player>>,
-    mut sound_msgs: MessageWriter<UiSoundEvent>,
-    mut toast_msgs: MessageWriter<UiToastMessage>,
-    mut milestone_msgs: MessageWriter<UiMilestoneMessage>,
+    mut msgs: ToggleModeMessages,
 ) {
     if ui_state.active_modal != ActiveModal::None {
         return;
@@ -43,34 +47,59 @@ pub fn toggle_control_mode_system(
             &mut minimap_pan,
             &mut ui_state,
             player_pos,
-            &mut sound_msgs,
-            &mut toast_msgs,
+            &mut msgs.sound_msgs,
+            &mut msgs.toast_msgs,
         );
         if *mode == ControlMode::TacticalCommand {
-            milestone_msgs.write(UiMilestoneMessage(UiMilestoneKind::TacticalViewOpened));
+            msgs.milestone_msgs
+                .write(UiMilestoneMessage(UiMilestoneKind::TacticalViewOpened));
         }
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct BridgeInputResources<'w> {
+    keys: Res<'w, ButtonInput<KeyCode>>,
+    mouse_buttons: Res<'w, ButtonInput<MouseButton>>,
+    control_mode: Res<'w, ControlMode>,
+    ui_state: Res<'w, UiState>,
+    minimap_pan: Res<'w, MinimapPanState>,
+    loadout: Res<'w, PlayerLoadout>,
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct BridgeInputMessages<'w> {
+    cycle_emitter_msgs: MessageWriter<'w, CycleWeaponEmitterMessage>,
+    toggle_auto_rocket_msgs: MessageWriter<'w, ToggleAutoRocketCpuMessage>,
+    milestone_msgs: MessageWriter<'w, UiMilestoneMessage>,
+    toast_msgs: MessageWriter<'w, UiToastMessage>,
+    sound_msgs: MessageWriter<'w, UiSoundEvent>,
+}
+
 /// Maps raw OS keyboard/mouse state into `sim::PlayerInput`, respecting UI blocks and `ControlMode`.
-#[allow(clippy::too_many_arguments)]
 pub fn bridge_os_input(
-    keys: Res<ButtonInput<KeyCode>>,
-    mouse_buttons: Res<ButtonInput<MouseButton>>,
-    control_mode: Res<ControlMode>,
-    ui_state: Res<UiState>,
-    minimap_pan: Res<MinimapPanState>,
-    loadout: Res<PlayerLoadout>,
+    res: BridgeInputResources,
     ui_hovered: UiBlockQuery,
     window_q: Query<&Window, With<PrimaryWindow>>,
     camera_q: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
     mut player_input: ResMut<PlayerInput>,
-    mut cycle_emitter_msgs: MessageWriter<CycleWeaponEmitterMessage>,
-    mut toggle_auto_rocket_msgs: MessageWriter<ToggleAutoRocketCpuMessage>,
-    mut milestone_msgs: MessageWriter<UiMilestoneMessage>,
-    mut toast_msgs: MessageWriter<UiToastMessage>,
-    mut sound_msgs: MessageWriter<UiSoundEvent>,
+    msgs: BridgeInputMessages,
 ) {
+    let BridgeInputResources {
+        keys,
+        mouse_buttons,
+        control_mode,
+        ui_state,
+        minimap_pan,
+        loadout,
+    } = res;
+    let BridgeInputMessages {
+        mut cycle_emitter_msgs,
+        mut toggle_auto_rocket_msgs,
+        mut milestone_msgs,
+        mut toast_msgs,
+        mut sound_msgs,
+    } = msgs;
     // Always keep aim_world_pos synced to cursor for world hover/reticle/tactical queries
     if let (Ok(window), Ok((camera, cam_transform))) = (window_q.single(), camera_q.single())
         && let Some(cursor_pos) = window.cursor_position()

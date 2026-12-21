@@ -72,85 +72,86 @@ pub struct OutpostCommandResources<'w> {
     pub(super) clock_timers: ResMut<'w, SimClockTimers>,
 }
 
-#[allow(clippy::type_complexity)]
+type OutpostHubsQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static mut MiningHub,
+        &'static Position2D,
+        &'static mut Health,
+        &'static mut Shield,
+    ),
+    (
+        Without<DefenseTurret>,
+        Without<OutpostFactory>,
+        Without<FleetUnit>,
+    ),
+>;
+type OutpostTurretsQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static DefenseTurret,
+        &'static Position2D,
+        &'static mut Health,
+        &'static Shield,
+    ),
+    (
+        Without<MiningHub>,
+        Without<OutpostFactory>,
+        Without<FleetUnit>,
+    ),
+>;
+type OutpostFactoriesQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static mut OutpostFactory,
+        &'static Position2D,
+        &'static mut Health,
+        &'static Shield,
+    ),
+    (
+        Without<MiningHub>,
+        Without<DefenseTurret>,
+        Without<FleetUnit>,
+    ),
+>;
+type OutpostFleetQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static mut FleetUnit,
+        &'static Position2D,
+        &'static Health,
+    ),
+    (
+        Without<MiningHub>,
+        Without<DefenseTurret>,
+        Without<OutpostFactory>,
+    ),
+>;
+type OutpostStrongholdFilter = (
+    With<StrongholdCore>,
+    Without<MiningHub>,
+    Without<DefenseTurret>,
+    Without<OutpostFactory>,
+    Without<FleetUnit>,
+);
+
 #[derive(SystemParam)]
 pub struct OutpostCommandQueries<'w, 's> {
-    pub(super) hubs: Query<
-        'w,
-        's,
-        (
-            Entity,
-            &'static mut MiningHub,
-            &'static Position2D,
-            &'static mut Health,
-            &'static mut Shield,
-        ),
-        (
-            Without<DefenseTurret>,
-            Without<OutpostFactory>,
-            Without<FleetUnit>,
-        ),
-    >,
-    pub(super) turrets: Query<
-        'w,
-        's,
-        (
-            Entity,
-            &'static DefenseTurret,
-            &'static Position2D,
-            &'static mut Health,
-            &'static Shield,
-        ),
-        (
-            Without<MiningHub>,
-            Without<OutpostFactory>,
-            Without<FleetUnit>,
-        ),
-    >,
-    pub(super) factories: Query<
-        'w,
-        's,
-        (
-            Entity,
-            &'static mut OutpostFactory,
-            &'static Position2D,
-            &'static mut Health,
-            &'static Shield,
-        ),
-        (
-            Without<MiningHub>,
-            Without<DefenseTurret>,
-            Without<FleetUnit>,
-        ),
-    >,
-    pub(super) fleet: Query<
-        'w,
-        's,
-        (
-            Entity,
-            &'static mut FleetUnit,
-            &'static Position2D,
-            &'static Health,
-        ),
-        (
-            Without<MiningHub>,
-            Without<DefenseTurret>,
-            Without<OutpostFactory>,
-        ),
-    >,
+    pub(super) hubs: OutpostHubsQuery<'w, 's>,
+    pub(super) turrets: OutpostTurretsQuery<'w, 's>,
+    pub(super) factories: OutpostFactoriesQuery<'w, 's>,
+    pub(super) fleet: OutpostFleetQuery<'w, 's>,
     pub(super) bots: Query<'w, 's, (Entity, &'static MiningBot)>,
-    pub(super) strongholds: Query<
-        'w,
-        's,
-        (&'static Position2D, &'static Health),
-        (
-            With<StrongholdCore>,
-            Without<MiningHub>,
-            Without<DefenseTurret>,
-            Without<OutpostFactory>,
-            Without<FleetUnit>,
-        ),
-    >,
+    pub(super) strongholds:
+        Query<'w, 's, (&'static Position2D, &'static Health), OutpostStrongholdFilter>,
 }
 
 /// Processes outpost construction, selling, upgrades, factory pause/routing, reserve deploy/recall,

@@ -99,13 +99,20 @@ impl BloomPreset {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioSettings {
+    #[serde(default = "default_true")]
     pub master_enabled: bool,
     pub master_volume: f32,
+    #[serde(default = "default_true")]
     pub weapons_sfx: bool,
+    #[serde(default = "default_true")]
     pub explosions_sfx: bool,
+    #[serde(default = "default_true")]
     pub abilities_sfx: bool,
+    #[serde(default = "default_true")]
     pub loot_and_warp_sfx: bool,
+    #[serde(default = "default_true")]
     pub damage_alerts_sfx: bool,
+    #[serde(default = "default_true")]
     pub ui_sfx: bool,
 }
 
@@ -367,6 +374,7 @@ pub struct DisplaySettings {
     pub camera_zoom: f32,
     pub fps_limit: FpsLimit,
     pub bloom_preset: BloomPreset,
+    #[serde(default = "default_true")]
     pub screen_shake: bool,
     pub show_fps_overlay: bool,
     #[serde(default = "default_true")]
@@ -792,5 +800,58 @@ mod tests {
         assert!(!round_trip.show_hints);
         custom.show_tooltips = true;
         assert!(custom.sanitized().show_tooltips);
+    }
+
+    #[test]
+    fn partial_seeded_and_empty_json_preserve_omitted_defaults() {
+        let seeded = r#"{"graphics_preset_chosen": true, "fps_limit": "Cap60", "audio": {"master_enabled": false}}"#;
+        let parsed = serde_json::from_str::<DisplaySettings>(seeded)
+            .expect("parse partial seeded settings json")
+            .sanitized();
+
+        assert!(parsed.graphics_preset_chosen);
+        assert_eq!(parsed.fps_limit, FpsLimit::Cap60);
+        assert_eq!(parsed.ui_scale, UI_SCALE_DEFAULT);
+        assert_eq!(parsed.camera_zoom, CAMERA_ZOOM_DEFAULT);
+        assert_eq!(parsed.bloom_preset, BloomPreset::Normal);
+        assert!(parsed.screen_shake);
+        assert!(!parsed.show_fps_overlay);
+        assert!(parsed.show_damage_numbers);
+        assert!(parsed.show_tooltips);
+        assert!(parsed.show_hints);
+        assert_eq!(parsed.graphics, GraphicsSettings::default());
+        assert_eq!(parsed.hud, HudSettings::default());
+        assert!(!parsed.audio.master_enabled);
+        assert_eq!(parsed.audio.master_volume, MASTER_VOLUME_DEFAULT);
+        assert!(parsed.audio.weapons_sfx);
+        assert!(parsed.audio.explosions_sfx);
+        assert!(parsed.audio.abilities_sfx);
+        assert!(parsed.audio.loot_and_warp_sfx);
+        assert!(parsed.audio.damage_alerts_sfx);
+        assert!(parsed.audio.ui_sfx);
+
+        let empty = serde_json::from_str::<DisplaySettings>("{}")
+            .expect("parse empty json")
+            .sanitized();
+        assert_eq!(empty, DisplaySettings::default());
+    }
+
+    #[test]
+    fn sanitized_handles_all_non_finite_float_variants() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let s = DisplaySettings {
+                ui_scale: bad,
+                camera_zoom: bad,
+                audio: AudioSettings {
+                    master_volume: bad,
+                    ..AudioSettings::default()
+                },
+                ..DisplaySettings::default()
+            }
+            .sanitized();
+            assert_eq!(s.ui_scale, UI_SCALE_DEFAULT);
+            assert_eq!(s.camera_zoom, CAMERA_ZOOM_DEFAULT);
+            assert_eq!(s.audio.master_volume, MASTER_VOLUME_DEFAULT);
+        }
     }
 }

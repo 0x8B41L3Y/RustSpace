@@ -74,26 +74,52 @@ pub struct CombatHitScratch {
     domain_chain_candidates: Vec<ChainLightningCandidate>,
 }
 
+/// Per-hit attacker/target payload for [`apply_combat_hit`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CombatHitParams {
+    pub attacker_faction: Faction,
+    pub owner_entity: Option<Entity>,
+    pub target_entity: Entity,
+    pub hit_origin: Option<Vec2>,
+    pub damage: f32,
+    pub ammo_type: LaserAmmoType,
+}
+
+/// Shared per-tick world & player-modifier context for [`apply_combat_hit`].
+#[derive(Clone, Copy)]
+pub(crate) struct CombatHitContext<'a> {
+    pub now_secs: f64,
+    pub config: &'a WorldConfig,
+    pub player_shield_damage_ratio: f32,
+    pub player_thorns_ratio: f32,
+    pub spatial_index: &'a SpatialIndex,
+}
+
 /// Applies direct hit damage, elemental effects (`Cryo`, `Acid`, `Arc` Chain Lightning, `SAB`
 /// shield drain), and Reactive Shield Thorns retaliation from any attacker faction against any
 /// hostile [`Combatant`] target.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_combat_hit(
-    attacker_faction: Faction,
-    owner_entity: Option<Entity>,
-    target_entity: Entity,
-    hit_origin: Option<Vec2>,
-    damage: f32,
-    ammo_type: LaserAmmoType,
-    now_secs: f64,
-    config: &WorldConfig,
-    player_shield_damage_ratio: f32,
-    player_thorns_ratio: f32,
-    spatial_index: &SpatialIndex,
+    hit: CombatHitParams,
+    ctx: &CombatHitContext<'_>,
     combatants_q: &mut CombatantHitQuery,
     msgs: &mut CombatHitMessages,
     scratch: &mut CombatHitScratch,
 ) -> bool {
+    let CombatHitParams {
+        attacker_faction,
+        owner_entity,
+        target_entity,
+        hit_origin,
+        damage,
+        ammo_type,
+    } = hit;
+    let CombatHitContext {
+        now_secs,
+        config,
+        player_shield_damage_ratio,
+        player_thorns_ratio,
+        spatial_index,
+    } = *ctx;
     let (target_pos, target_faction, is_player, hit_id_opt, had_shield) = {
         let Ok((
             _,

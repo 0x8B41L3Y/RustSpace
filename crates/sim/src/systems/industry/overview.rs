@@ -6,9 +6,10 @@ use bevy::prelude::*;
 use domain::combat::is_destroyed;
 use domain::defense::{TurretKind, turret_stats};
 use domain::empire::{
-    AlertSeverity, EconomyFactoryInput, EconomyHubInput, OutpostSnapshot, SectorSweepSnapshot,
-    calculate_defender_power, calculate_economy_telemetry, calculate_outpost_defense_rating,
-    count_outpost_defenders, factory_belongs_to_hub, turret_belongs_to_hub,
+    AlertSeverity, EconomyFactoryInput, EconomyHubInput, EconomyTelemetryInput, OutpostSnapshot,
+    SectorSweepSnapshot, calculate_defender_power, calculate_economy_telemetry,
+    calculate_outpost_defense_rating, count_outpost_defenders, factory_belongs_to_hub,
+    turret_belongs_to_hub,
 };
 use domain::fleet::{FleetAssignment, FleetUnitKind};
 use domain::industry::{
@@ -48,6 +49,32 @@ pub struct OverviewResources<'w> {
     cache: ResMut<'w, EmpireOverviewCache>,
 }
 
+type OverviewHubsQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static MiningHub,
+        &'static Position2D,
+        &'static Health,
+        &'static Shield,
+    ),
+>;
+type OverviewTurretsQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static DefenseTurret, &'static Position2D, &'static Health),
+    (Without<MiningHub>, Without<OutpostFactory>),
+>;
+type OverviewFactoriesQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static OutpostFactory,
+        &'static Position2D,
+        &'static Health,
+    ),
+    (Without<MiningHub>, Without<DefenseTurret>),
+>;
 type OverviewFleetQuery<'w, 's> = Query<
     'w,
     's,
@@ -55,35 +82,11 @@ type OverviewFleetQuery<'w, 's> = Query<
     (Without<MiningHub>, Without<OutpostFactory>),
 >;
 
-#[allow(clippy::type_complexity)]
 #[derive(SystemParam)]
 pub struct OverviewQueries<'w, 's> {
-    hubs: Query<
-        'w,
-        's,
-        (
-            &'static MiningHub,
-            &'static Position2D,
-            &'static Health,
-            &'static Shield,
-        ),
-    >,
-    turrets: Query<
-        'w,
-        's,
-        (&'static DefenseTurret, &'static Position2D, &'static Health),
-        (Without<MiningHub>, Without<OutpostFactory>),
-    >,
-    factories: Query<
-        'w,
-        's,
-        (
-            &'static OutpostFactory,
-            &'static Position2D,
-            &'static Health,
-        ),
-        (Without<MiningHub>, Without<DefenseTurret>),
-    >,
+    hubs: OverviewHubsQuery<'w, 's>,
+    turrets: OverviewTurretsQuery<'w, 's>,
+    factories: OverviewFactoriesQuery<'w, 's>,
     fleet: OverviewFleetQuery<'w, 's>,
     raiders: Query<'w, 's, &'static RaiderTarget, With<Alien>>,
 }
@@ -140,13 +143,15 @@ pub fn refresh_empire_overview_system(
             continue;
         }
         snapshot_saved_sector(
-            sec,
+            SavedSectorSnapshotCtx {
+                sec,
+                shipyards_globally_paused: res.reserve_state.shipyards_globally_paused,
+                has_mastery,
+                is_liberated: res.conquest_state.is_liberated(sec),
+                ore_bonus_mult: res.conquest_state.mining_bonus_mult(sec),
+            },
             data,
             &res.raid_state,
-            res.reserve_state.shipyards_globally_paused,
-            has_mastery,
-            res.conquest_state.is_liberated(sec),
-            res.conquest_state.mining_bonus_mult(sec),
             &mut acc,
         );
     }
@@ -161,16 +166,16 @@ pub fn refresh_empire_overview_system(
         .sum();
     acc.total_fleet_ships += ships_in_transit;
 
-    let economy = calculate_economy_telemetry(
-        &acc.econ_hubs,
-        &acc.econ_factories,
-        acc.total_turrets,
-        acc.total_fleet_ships,
+    let economy = calculate_economy_telemetry(&EconomyTelemetryInput {
+        hubs: &acc.econ_hubs,
+        factories: &acc.econ_factories,
+        total_turrets: acc.total_turrets,
+        total_fleet_ships: acc.total_fleet_ships,
         ships_in_transit,
-        res.reserve_state.pool,
-        res.conquest_state.liberated_count(),
-        res.reserve_state.shipyards_globally_paused,
-    );
+        reserve_pool: res.reserve_state.pool,
+        conquered_strongholds: res.conquest_state.liberated_count(),
+        shipyards_globally_paused: res.reserve_state.shipyards_globally_paused,
+    });
 
     if economy.has_ore_bottleneck && res.clock_timers.bottleneck_alert_cooldown <= 0.0 {
         res.clock_timers.bottleneck_alert_cooldown = BOTTLENECK_ALERT_COOLDOWN_SECS;
@@ -375,17 +380,28 @@ fn snapshot_live_sector(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn snapshot_saved_sector(
+#[derive(Clone, Copy)]
+struct SavedSectorSnapshotCtx {
     sec: SectorId,
-    data: &PersistentSectorData,
-    raid_state: &SectorRaidState,
     shipyards_globally_paused: bool,
     has_mastery: bool,
     is_liberated: bool,
     ore_bonus_mult: f32,
+}
+
+fn snapshot_saved_sector(
+    ctx: SavedSectorSnapshotCtx,
+    data: &PersistentSectorData,
+    raid_state: &SectorRaidState,
     acc: &mut OverviewAccumulator,
 ) {
+    let SavedSectorSnapshotCtx {
+        sec,
+        shipyards_globally_paused,
+        has_mastery,
+        is_liberated,
+        ore_bonus_mult,
+    } = ctx;
     let sec_asteroids = sector_asteroid_nodes(sec);
     let sec_hub_ids: Vec<u64> = data
         .structures

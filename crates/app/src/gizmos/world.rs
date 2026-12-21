@@ -39,46 +39,72 @@ pub struct GizmoWorldState<'w, 's> {
     pub(super) ghost_scratch: Local<'s, BuildGhostScratch>,
     pub(super) sim_time: Local<'s, f32>,
 }
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+type GizmoAlienRow = (
+    Entity,
+    &'static Alien,
+    &'static Position2D,
+    &'static Health,
+    &'static Shield,
+    Option<&'static SniperTelegraph>,
+    Option<&'static ShieldTether>,
+);
+type GizmoFleetRow = (
+    &'static FleetUnit,
+    &'static Combatant,
+    &'static Position2D,
+    &'static Health,
+    &'static Shield,
+    Option<&'static AlliedShieldTether>,
+);
+
+#[derive(SystemParam)]
+pub struct GizmoWorldQueries<'w, 's> {
+    camera_q: Query<'w, 's, (&'static Transform, &'static Projection), With<Camera2d>>,
+    player_q: Query<
+        'w,
+        's,
+        (
+            &'static Position2D,
+            &'static AimState,
+            &'static Health,
+            &'static Shield,
+        ),
+        With<Player>,
+    >,
+    alien_q: Query<'w, 's, GizmoAlienRow, With<Alien>>,
+    fleet_q: Query<'w, 's, GizmoFleetRow, Without<Alien>>,
+    core_q: CoreQuery<'w, 's>,
+    turret_q: TurretQuery<'w, 's>,
+    hub_q: HubQuery<'w, 's>,
+    factory_q: FactoryQuery<'w, 's>,
+    bot_q: Query<'w, 's, (&'static MiningBot, &'static Position2D)>,
+    asteroid_q: AsteroidQuery<'w, 's>,
+    gate_q: Query<'w, 's, (&'static Position2D, &'static JumpGate)>,
+    loot_q: Query<'w, 's, (&'static Position2D, &'static LootPickup)>,
+    mine_q: Query<'w, 's, (&'static Position2D, &'static ProximityMine)>,
+}
+
 pub fn draw_world_gizmos(
     time: Res<Time>,
     mut gizmos: Gizmos,
     mut state: GizmoWorldState,
-    camera_q: Query<(&Transform, &Projection), With<Camera2d>>,
-    player_q: Query<(&Position2D, &AimState, &Health, &Shield), With<Player>>,
-    alien_q: Query<
-        (
-            Entity,
-            &Alien,
-            &Position2D,
-            &Health,
-            &Shield,
-            Option<&SniperTelegraph>,
-            Option<&ShieldTether>,
-        ),
-        With<Alien>,
-    >,
-    fleet_q: Query<
-        (
-            &FleetUnit,
-            &Combatant,
-            &Position2D,
-            &Health,
-            &Shield,
-            Option<&AlliedShieldTether>,
-        ),
-        Without<Alien>,
-    >,
-    core_q: CoreQuery<'_, '_>,
-    turret_q: TurretQuery<'_, '_>,
-    hub_q: HubQuery<'_, '_>,
-    factory_q: FactoryQuery<'_, '_>,
-    bot_q: Query<(&MiningBot, &Position2D)>,
-    asteroid_q: AsteroidQuery<'_, '_>,
-    gate_q: Query<(&Position2D, &JumpGate)>,
-    loot_q: Query<(&Position2D, &LootPickup)>,
-    mine_q: Query<(&Position2D, &ProximityMine)>,
+    q: GizmoWorldQueries,
 ) {
+    let GizmoWorldQueries {
+        camera_q,
+        player_q,
+        alien_q,
+        fleet_q,
+        core_q,
+        turret_q,
+        hub_q,
+        factory_q,
+        bot_q,
+        asteroid_q,
+        gate_q,
+        loot_q,
+        mine_q,
+    } = q;
     if !state.paused.0 {
         *state.sim_time += time.delta_secs();
     }

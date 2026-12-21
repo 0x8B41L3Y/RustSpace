@@ -227,32 +227,31 @@ fn color_differs(a: Color, b: Color, eps: f32) -> bool {
         || (a.alpha - b.alpha).abs() > eps
 }
 
+type UiButtonAnimRow = (
+    Entity,
+    &'static Hovered,
+    Has<Pressed>,
+    &'static UiButtonStyle,
+    Option<&'static mut UiClickFlash>,
+    &'static mut BackgroundColor,
+    &'static mut BorderColor,
+    Option<&'static mut UiTransform>,
+);
+type UiTileAnimRow = (
+    Entity,
+    &'static UiTileBaseColors,
+    &'static mut UiClickFlash,
+    &'static mut BackgroundColor,
+    &'static mut BorderColor,
+);
+
 /// Smoothly interpolates button colors, borders, tactile scale, and click flashes every frame,
 /// skipping writes for buttons already at rest within `1e-3`.
-#[allow(clippy::type_complexity)]
 pub(super) fn animate_ui_buttons_system(
     mut commands: Commands,
     time: Res<Time>,
-    mut buttons_q: Query<(
-        Entity,
-        &Hovered,
-        Has<Pressed>,
-        &UiButtonStyle,
-        Option<&mut UiClickFlash>,
-        &mut BackgroundColor,
-        &mut BorderColor,
-        Option<&mut UiTransform>,
-    )>,
-    mut tiles_q: Query<
-        (
-            Entity,
-            &UiTileBaseColors,
-            &mut UiClickFlash,
-            &mut BackgroundColor,
-            &mut BorderColor,
-        ),
-        Without<UiButtonStyle>,
-    >,
+    mut buttons_q: Query<UiButtonAnimRow>,
+    mut tiles_q: Query<UiTileAnimRow, Without<UiButtonStyle>>,
 ) {
     let dt = time.delta_secs();
     let smooth = 1.0 - (-18.0 * dt).exp();

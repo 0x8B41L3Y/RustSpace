@@ -207,36 +207,64 @@ pub(in super::super) fn spawn_boss_hud_bar(parent: &mut ChildSpawnerCommands) {
         });
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub(in super::super) fn update_boss_hud_bar_system(
-    time: Res<Time>,
-    paused: Res<SimPaused>,
-    mut pulse_time: Local<f32>,
-    mut cache: Local<BossHudCache>,
-    boss_q: Query<(Entity, &Boss, &Health, &Shield)>,
-    pylon_q: Query<(&BossShieldPylon, &Health)>,
-    player_q: Query<&Position2D, With<Player>>,
-    sh_core_q: Query<(&StrongholdCore, &Position2D, &Health, &Shield)>,
-    sh_pylon_q: Query<(&StrongholdShieldPylon, &Health)>,
-    mut root_q: Query<
-        &mut Node,
+type BossHudRootFilter = (
+    With<BossHudBarRoot>,
+    Without<BossHudShieldFill>,
+    Without<BossHudHpFill>,
+);
+type BossHudShieldFillQ<'w, 's> =
+    Query<'w, 's, (&'static mut Node, &'static mut BackgroundColor), With<BossHudShieldFill>>;
+type BossHudHpFillQ<'w, 's> =
+    Query<'w, 's, (&'static mut Node, &'static mut BackgroundColor), With<BossHudHpFill>>;
+type BossHudNameTextQ<'w, 's> =
+    Query<'w, 's, (&'static mut Text, &'static mut TextColor), With<BossHudNameText>>;
+type BossHudPhaseTextQ<'w, 's> =
+    Query<'w, 's, (&'static mut Text, &'static mut TextColor), With<BossHudPhaseText>>;
+type BossHudShieldTextQ<'w, 's> = Query<'w, 's, &'static mut Text, With<BossHudShieldText>>;
+type BossHudHpTextQ<'w, 's> = Query<'w, 's, &'static mut Text, With<BossHudHpText>>;
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub(in super::super) struct BossHudWorldQueries<'w, 's> {
+    time: Res<'w, Time>,
+    paused: Res<'w, SimPaused>,
+    boss_q: Query<'w, 's, (Entity, &'static Boss, &'static Health, &'static Shield)>,
+    pylon_q: Query<'w, 's, (&'static BossShieldPylon, &'static Health)>,
+    player_q: Query<'w, 's, &'static Position2D, With<Player>>,
+    sh_core_q: Query<
+        'w,
+        's,
         (
-            With<BossHudBarRoot>,
-            Without<BossHudShieldFill>,
-            Without<BossHudHpFill>,
+            &'static StrongholdCore,
+            &'static Position2D,
+            &'static Health,
+            &'static Shield,
         ),
     >,
-    mut fills_q: ParamSet<(
-        Query<(&mut Node, &mut BackgroundColor), With<BossHudShieldFill>>,
-        Query<(&mut Node, &mut BackgroundColor), With<BossHudHpFill>>,
-    )>,
+    sh_pylon_q: Query<'w, 's, (&'static StrongholdShieldPylon, &'static Health)>,
+}
+
+pub(in super::super) fn update_boss_hud_bar_system(
+    mut pulse_time: Local<f32>,
+    mut cache: Local<BossHudCache>,
+    world_q: BossHudWorldQueries,
+    mut root_q: Query<&mut Node, BossHudRootFilter>,
+    mut fills_q: ParamSet<(BossHudShieldFillQ, BossHudHpFillQ)>,
     mut texts_q: ParamSet<(
-        Query<(&mut Text, &mut TextColor), With<BossHudNameText>>,
-        Query<(&mut Text, &mut TextColor), With<BossHudPhaseText>>,
-        Query<&mut Text, With<BossHudShieldText>>,
-        Query<&mut Text, With<BossHudHpText>>,
+        BossHudNameTextQ,
+        BossHudPhaseTextQ,
+        BossHudShieldTextQ,
+        BossHudHpTextQ,
     )>,
 ) {
+    let BossHudWorldQueries {
+        time,
+        paused,
+        boss_q,
+        pylon_q,
+        player_q,
+        sh_core_q,
+        sh_pylon_q,
+    } = world_q;
     if !paused.0 {
         *pulse_time += time.delta_secs();
     }

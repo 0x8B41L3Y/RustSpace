@@ -227,22 +227,39 @@ pub fn encode_save(data: &SaveData, saved_at_unix: u64) -> Result<String, String
     serde_json::to_string_pretty(&envelope).map_err(|e| e.to_string())
 }
 
+#[derive(Deserialize)]
+struct SaveVersionHeader {
+    version: u32,
+}
+
 /// Parses, checksum-verifies, validates, and normalizes a raw save JSON string.
 pub fn decode_and_validate_save(raw_json: &str) -> Result<SaveData, SaveValidationError> {
-    if raw_json.trim().is_empty() {
-        return Err(SaveValidationError::MalformedJson(
-            "empty save file".to_string(),
-        ));
-    }
     if raw_json.len() > MAX_SAVE_JSON_BYTES {
         return Err(SaveValidationError::MalformedJson(format!(
             "save file exceeds {} byte limit",
             MAX_SAVE_JSON_BYTES
         )));
     }
+    if raw_json.trim().is_empty() {
+        return Err(SaveValidationError::MalformedJson(
+            "empty save file".to_string(),
+        ));
+    }
 
-    let envelope: SaveFileEnvelope = serde_json::from_str(raw_json)
-        .map_err(|err| SaveValidationError::MalformedJson(err.to_string()))?;
+    let envelope: SaveFileEnvelope = match serde_json::from_str(raw_json) {
+        Ok(env) => env,
+        Err(err) => {
+            if let Ok(header) = serde_json::from_str::<SaveVersionHeader>(raw_json)
+                && header.version != SAVE_FORMAT_VERSION
+            {
+                return Err(SaveValidationError::UnsupportedVersion {
+                    found: header.version,
+                    expected: SAVE_FORMAT_VERSION,
+                });
+            }
+            return Err(SaveValidationError::MalformedJson(err.to_string()));
+        }
+    };
 
     if envelope.version != SAVE_FORMAT_VERSION {
         return Err(SaveValidationError::UnsupportedVersion {
@@ -1150,5 +1167,195 @@ mod tests {
             calculate_item_stats_for_tier(catalog.iter().find(|c| c.id == "shd_1").unwrap(), 2);
         assert_eq!(decoded.inventory[0].stats, expected_las);
         assert_eq!(decoded.inventory[1].stats, expected_shd);
+    }
+
+    #[test]
+    fn rejects_oversized_payload_and_wrong_version_incompatible_schema() {
+        let oversized = "a".repeat(MAX_SAVE_JSON_BYTES + 1);
+        assert!(matches!(
+            decode_and_validate_save(&oversized),
+            Err(SaveValidationError::MalformedJson(msg)) if msg.contains("byte limit")
+        ));
+
+        let oversized_ws = " ".repeat(MAX_SAVE_JSON_BYTES + 1);
+        assert!(matches!(
+            decode_and_validate_save(&oversized_ws),
+            Err(SaveValidationError::MalformedJson(msg)) if msg.contains("byte limit")
+        ));
+
+        let incompatible_old =
+            r#"{"version": 1, "checksum": 0, "saved_at_unix": 0, "data": {"legacy_only": true}}"#;
+        assert_eq!(
+            decode_and_validate_save(incompatible_old),
+            Err(SaveValidationError::UnsupportedVersion {
+                found: 1,
+                expected: SAVE_FORMAT_VERSION,
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_non_finite_numeric_fields_across_all_save_sections() {
+        let non_finite_f32 = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+
+        for bad in non_finite_f32 {
+            let mut d = sample_save_data();
+            d.player_pos.x = bad;
+            assert_eq!(
+                validate_and_normalize_save_data(d),
+                Err(SaveValidationError::NonFiniteOrNegativeStat("player_pos.x"))
+            );
+
+            let mut d = sample_save_data();
+            d.player_pos.y = bad;
+            assert_eq!(
+                validate_and_normalize_save_data(d),
+                Err(SaveValidationError::NonFiniteOrNegativeStat("player_pos.y"))
+            );
+
+            let mut d = sample_save_data();
+            d.fleet_units[0].hp = bad;
+            assert_eq!(
+                validate_and_normalize_save_data(d),
+                Err(SaveValidationError::NonFiniteOrNegativeStat(
+                    "fleet_units.hp"
+                ))
+            );
+
+            let mut d = sample_save_data();
+            d.sector_outposts[0].structures[0].cycle_progress = bad;
+            assert_eq!(
+                validate_and_normalize_save_data(d),
+                Err(SaveValidationError::NonFiniteOrNegativeStat(
+                    "sector_outposts.cycle_progress"
+                ))
+            );
+
+            let mut d = sample_save_data();
+            d.sector_outposts[0].structures[0].ore_remainder = bad;
+            assert_eq!(
+                validate_and_normalize_save_data(d),
+                Err(SaveValidationError::NonFiniteOrNegativeStat(
+                    "sector_outposts.ore_remainder"
+                ))
+            );
+
+            let mut d = sample_save_data();
+            d.sector_outposts[0].structures[0].position.x = bad;
+            assert_eq!(
+                validate_and_normalize_save_data(d),
+                Err(SaveValidationError::NonFiniteOrNegativeStat(
+                    "sector_outposts.position.x"
+                ))
+            );
+
+            let mut d = sample_save_data();
+            d.sector_outposts[0].garrison_units[0].shield = bad;
+            assert_eq!(
+                validate_and_normalize_save_data(d),
+                Err(SaveValidationError::NonFiniteOrNegativeStat(
+                    "sector_outposts.garrison_units.shield"
+                ))
+            );
+
+            let mut d = sample_save_data();
+            d.sector_outposts[0].sweep_order.reinforce_threshold_ratio = bad;
+            assert_eq!(
+                validate_and_normalize_save_data(d),
+                Err(SaveValidationError::NonFiniteOrNegativeStat(
+                    "sector_outposts.sweep_order.reinforce_threshold_ratio"
+                ))
+            );
+
+            let mut d = sample_save_data();
+            d.raid_states[0].threat = bad;
+            assert_eq!(
+                validate_and_normalize_save_data(d),
+                Err(SaveValidationError::NonFiniteOrNegativeStat(
+                    "raid_states.threat"
+                ))
+            );
+
+            let mut d = sample_save_data();
+            d.transit_squads[0].remaining_secs = bad;
+            assert_eq!(
+                validate_and_normalize_save_data(d),
+                Err(SaveValidationError::NonFiniteOrNegativeStat(
+                    "transit_squads.remaining_secs"
+                ))
+            );
+
+            let mut d = sample_save_data();
+            d.transit_squads[0].total_secs = bad;
+            assert_eq!(
+                validate_and_normalize_save_data(d),
+                Err(SaveValidationError::NonFiniteOrNegativeStat(
+                    "transit_squads.total_secs"
+                ))
+            );
+
+            let mut d = sample_save_data();
+            d.inventory[0].stats.power_draw = bad;
+            assert_eq!(
+                validate_and_normalize_save_data(d),
+                Err(SaveValidationError::NonFiniteOrNegativeStat(
+                    "item.stats.power_draw"
+                ))
+            );
+        }
+
+        for bad_f64 in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut d = sample_save_data();
+            d.sector_outposts[0].last_sim_elapsed_secs = bad_f64;
+            assert_eq!(
+                validate_and_normalize_save_data(d),
+                Err(SaveValidationError::NonFiniteOrNegativeStat(
+                    "sector_outposts.last_sim_elapsed_secs"
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn normalizes_out_of_range_progress_threat_transit_tier_and_sweep_targets() {
+        let mut d = sample_save_data();
+        d.sector_outposts[0].structures[0].tier = 0;
+        d.sector_outposts[0].structures[0].cycle_progress = 9.5;
+        d.sector_outposts[0].structures[0].ore_remainder = 4.2;
+        d.sector_outposts[0].sweep_order.enabled = true;
+        d.sector_outposts[0].sweep_order.target_vanguards = 9_999;
+        d.sector_outposts[0].sweep_order.target_aegis = 9_999;
+        d.sector_outposts[0].sweep_order.target_frigates = 9_999;
+        d.sector_outposts[0].sweep_order.reinforce_threshold_ratio = 5.0;
+        d.raid_states[0].threat = 250.0;
+        d.transit_squads[0].remaining_secs = 999.0;
+        d.transit_squads[0].total_secs = 8.0;
+
+        let encoded = encode_save(&d, 604).expect("encode out-of-range save");
+        let decoded = decode_and_validate_save(&encoded).expect("out-of-range save normalizes");
+        let st = &decoded.sector_outposts[0].structures[0];
+        assert_eq!(st.tier, 1);
+        assert!(st.cycle_progress < 1.0 && st.cycle_progress >= 0.0);
+        assert!(st.ore_remainder < 1.0 && st.ore_remainder >= 0.0);
+        assert_eq!(
+            decoded.sector_outposts[0].sweep_order.target_vanguards,
+            MAX_SECTOR_FLEET_UNITS as u32
+        );
+        assert_eq!(
+            decoded.sector_outposts[0].sweep_order.target_aegis,
+            MAX_SECTOR_FLEET_UNITS as u32
+        );
+        assert_eq!(
+            decoded.sector_outposts[0].sweep_order.target_frigates,
+            MAX_SECTOR_FLEET_UNITS as u32
+        );
+        assert_eq!(
+            decoded.sector_outposts[0]
+                .sweep_order
+                .reinforce_threshold_ratio,
+            1.0
+        );
+        assert_eq!(decoded.raid_states[0].threat, 100.0);
+        assert_eq!(decoded.transit_squads[0].remaining_secs, 8.0);
     }
 }

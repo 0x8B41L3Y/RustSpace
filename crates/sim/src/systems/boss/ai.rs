@@ -36,7 +36,8 @@ use crate::resources::{
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
 use super::super::combat::{
-    CombatHitMessages, CombatHitScratch, CombatantHitQuery, apply_combat_hit,
+    CombatHitContext, CombatHitMessages, CombatHitParams, CombatHitScratch, CombatantHitQuery,
+    apply_combat_hit,
 };
 use super::super::npc_roles::{
     MINE_ARM_TIME_SECS, MINE_BLAST_RADIUS, MINE_DAMAGE, MINE_LIFETIME_SECS, MINE_TRIGGER_RADIUS,
@@ -111,23 +112,36 @@ type PylonQuery<'w, 's> = Query<
     Without<Boss>,
 >;
 
+#[derive(SystemParam)]
+pub struct BossAiResources<'w> {
+    time: Res<'w, Time<Fixed>>,
+    active_sector: Res<'w, ActiveSector>,
+    config: Res<'w, WorldConfig>,
+    loadout: Res<'w, PlayerLoadout>,
+    spatial_index: Res<'w, SpatialIndex>,
+    rng: ResMut<'w, SimRng>,
+    next_id: ResMut<'w, NextAlienId>,
+}
+
 /// Steps all live [`Boss`] state machines: 3-phase transitions, Phase 2 Shield Pylon spawning &
 /// orbital updates, telegraphed sweeping beams, directional volleys, and Phase 3 radial barrages.
-#[allow(clippy::too_many_arguments)]
 pub fn boss_ai_and_phase_system(
     mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    active_sector: Res<ActiveSector>,
-    config: Res<WorldConfig>,
-    loadout: Res<PlayerLoadout>,
-    spatial_index: Res<SpatialIndex>,
-    mut rng: ResMut<SimRng>,
-    mut next_id: ResMut<NextAlienId>,
+    res: BossAiResources,
     mut boss_msgs: BossEventMessages,
     mut hit_msgs: CombatHitMessages,
     mut queries: ParamSet<(BossQuery, PylonQuery, CombatantHitQuery)>,
     mut scratch: Local<BossAiScratch>,
 ) {
+    let BossAiResources {
+        time,
+        active_sector,
+        config,
+        loadout,
+        spatial_index,
+        mut rng,
+        mut next_id,
+    } = res;
     let dt = time.delta_secs();
     let frame_scale = dt * 60.0;
     let now_secs = time.elapsed_secs_f64();
@@ -575,20 +589,25 @@ pub fn boss_ai_and_phase_system(
 
     // 6. Apply active sweeping beam hits (respecting Dash invulnerability & Base Safe Zone)
     if !scratch.beam_hits.is_empty() {
+        let hit_ctx = CombatHitContext {
+            now_secs,
+            config: &config,
+            player_shield_damage_ratio: player_shield_ratio,
+            player_thorns_ratio: thorns_ratio,
+            spatial_index: &spatial_index,
+        };
         let mut combatants_q = queries.p2();
         for &(boss_entity, faction, target_entity, dmg) in &scratch.beam_hits {
             apply_combat_hit(
-                faction,
-                Some(boss_entity),
-                target_entity,
-                None,
-                dmg,
-                LaserAmmoType::Plasma,
-                now_secs,
-                &config,
-                player_shield_ratio,
-                thorns_ratio,
-                &spatial_index,
+                CombatHitParams {
+                    attacker_faction: faction,
+                    owner_entity: Some(boss_entity),
+                    target_entity,
+                    hit_origin: None,
+                    damage: dmg,
+                    ammo_type: LaserAmmoType::Plasma,
+                },
+                &hit_ctx,
                 &mut combatants_q,
                 &mut hit_msgs,
                 &mut scratch.hit,

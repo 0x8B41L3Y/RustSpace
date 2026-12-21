@@ -20,7 +20,7 @@ use crate::resources::{
 use crate::to_bevy_vec2;
 
 use super::super::sectors::{
-    despawn_sector_scoped, populate_sector_entities, reposition_flagship_wing,
+    SectorPopulateCtx, despawn_sector_scoped, populate_sector_entities, reposition_flagship_wing,
 };
 
 pub(super) type EvacuatePlayerQuery<'w, 's> = Query<
@@ -132,17 +132,19 @@ pub(super) fn evacuate_defense_gate_to_frontier_bay<'a>(
     world.active_sector.current = SectorId::FrontierBay;
     populate_sector_entities(
         commands,
-        SectorId::FrontierBay,
-        world.config,
-        world.rng,
-        world.next_alien_id,
-        world.next_squad_id,
-        world.sector_registry,
-        world.fleet_state,
-        world.reserve_state,
-        live_wing_count,
-        world.defense_state.has_mastery(),
-        world.conquest_state,
+        SectorPopulateCtx {
+            sector_id: SectorId::FrontierBay,
+            config: world.config,
+            rng: world.rng,
+            next_alien_id: world.next_alien_id,
+            next_squad_id: world.next_squad_id,
+            registry: world.sector_registry,
+            fleet_state: world.fleet_state,
+            reserve_state: world.reserve_state,
+            live_wing_count,
+            has_mastery: world.defense_state.has_mastery(),
+            conquest: world.conquest_state,
+        },
     );
 
     let respawn_pos = to_bevy_vec2(BASE_SAFE_ZONE.center());

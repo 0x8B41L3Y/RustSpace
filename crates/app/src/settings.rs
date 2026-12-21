@@ -154,7 +154,6 @@ fn sync_camera_zoom_from_settings_system(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn apply_display_settings_system(
     mut commands: Commands,
     settings: Res<AppSettings>,

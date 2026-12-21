@@ -69,14 +69,18 @@ pub fn setup_camera(
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct CameraZoomPanInput<'w, 's> {
+    time: Res<'w, Time>,
+    keys: Res<'w, ButtonInput<KeyCode>>,
+    mouse_buttons: Res<'w, ButtonInput<MouseButton>>,
+    wheel_msgs: MessageReader<'w, 's, MouseWheel>,
+    motion_msgs: MessageReader<'w, 's, MouseMotion>,
+}
+
 /// Handles mouse-wheel zoom (decoupled from disk settings) and Tactical Command panning (`WASD` / Arrows / MMB drag / `C` / `Home`).
-#[allow(clippy::too_many_arguments)]
 pub fn handle_camera_zoom_and_pan_system(
-    time: Res<Time>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mouse_buttons: Res<ButtonInput<MouseButton>>,
-    mut wheel_msgs: MessageReader<MouseWheel>,
-    mut motion_msgs: MessageReader<MouseMotion>,
+    input: CameraZoomPanInput,
     ui_state: Res<UiState>,
     ui_hovered: UiBlockQuery,
     control_mode: Res<ControlMode>,
@@ -84,6 +88,13 @@ pub fn handle_camera_zoom_and_pan_system(
     mut live_cam: ResMut<LiveCameraState>,
     player_q: Query<&Position2D, With<Player>>,
 ) {
+    let CameraZoomPanInput {
+        time,
+        keys,
+        mouse_buttons,
+        mut wheel_msgs,
+        mut motion_msgs,
+    } = input;
     if ui_state.active_modal != ActiveModal::None {
         wheel_msgs.clear();
         motion_msgs.clear();
@@ -171,20 +182,33 @@ pub fn handle_camera_zoom_and_pan_system(
     live_cam.tactical_focus.y = live_cam.tactical_focus.y.clamp(bounds.min_y, bounds.max_y);
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct CameraTransformResources<'w, 's> {
+    time: Res<'w, Time>,
+    paused: Res<'w, SimPaused>,
+    settings: Res<'w, AppSettings>,
+    control_mode: Res<'w, ControlMode>,
+    live_cam: ResMut<'w, LiveCameraState>,
+    shake: ResMut<'w, CameraShake>,
+    sector_msgs: MessageReader<'w, 's, SectorChangedMessage>,
+}
+
 /// Smoothly updates camera position, zoom scale, sector-warp snaps, and screen shake.
-#[allow(clippy::too_many_arguments)]
 pub fn update_camera_transform_system(
-    time: Res<Time>,
-    paused: Res<SimPaused>,
-    settings: Res<AppSettings>,
-    control_mode: Res<ControlMode>,
-    mut live_cam: ResMut<LiveCameraState>,
-    mut shake: ResMut<CameraShake>,
+    res: CameraTransformResources,
     mut shake_time: Local<f32>,
-    mut sector_msgs: MessageReader<SectorChangedMessage>,
     player_q: Query<&Position2D, With<Player>>,
     mut camera_q: Query<(&mut Transform, &mut Projection), With<Camera2d>>,
 ) {
+    let CameraTransformResources {
+        time,
+        paused,
+        settings,
+        control_mode,
+        mut live_cam,
+        mut shake,
+        mut sector_msgs,
+    } = res;
     let Ok((mut cam_transform, mut projection)) = camera_q.single_mut() else {
         return;
     };

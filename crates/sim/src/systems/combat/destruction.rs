@@ -24,35 +24,46 @@ use crate::to_bevy_vec2;
 
 use super::super::industry::{demote_live_raid_to_offscreen, snapshot_active_sector_outposts};
 use super::super::sectors::{
-    CARGO_DROP_LIFETIME_SECS, despawn_non_wing_fleet_units, despawn_sector_scoped,
-    populate_sector_entities, reposition_flagship_wing,
+    CARGO_DROP_LIFETIME_SECS, SectorPopulateCtx, despawn_non_wing_fleet_units,
+    despawn_sector_scoped, populate_sector_entities, reposition_flagship_wing,
 };
+
+#[derive(SystemParam)]
+pub struct AlienDestructResources<'w> {
+    active_sector: Res<'w, ActiveSector>,
+    config: Res<'w, WorldConfig>,
+    rng: ResMut<'w, SimRng>,
+    progression: ResMut<'w, PlayerProgression>,
+    respawns: ResMut<'w, PendingAlienRespawns>,
+    destroyed_messages: MessageWriter<'w, AlienDestroyedMessage>,
+}
+
+type AlienDestructRow = (
+    Entity,
+    &'static Alien,
+    &'static Position2D,
+    &'static Health,
+    Option<&'static MiteOwner>,
+    Option<&'static StrongholdGarrisonMember>,
+);
 
 /// Processes destroyed aliens: awards XP/Credits/Scrap, applies kill-heal, spawns physical
 /// Enemy Cargo Drops, schedules respawn, and despawns the alien.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn alien_destruction_system(
     mut commands: Commands,
-    active_sector: Res<ActiveSector>,
-    config: Res<WorldConfig>,
-    mut rng: ResMut<SimRng>,
-    mut progression: ResMut<PlayerProgression>,
-    mut respawns: ResMut<PendingAlienRespawns>,
-    mut destroyed_messages: MessageWriter<AlienDestroyedMessage>,
-    alien_q: Query<
-        (
-            Entity,
-            &Alien,
-            &Position2D,
-            &Health,
-            Option<&MiteOwner>,
-            Option<&StrongholdGarrisonMember>,
-        ),
-        Without<Player>,
-    >,
+    res: AlienDestructResources,
+    alien_q: Query<AlienDestructRow, Without<Player>>,
     mut carrier_q: Query<&mut CarrierSpawner, With<Alien>>,
     mut player_q: Query<(&mut Health, &mut Shield), With<Player>>,
 ) {
+    let AlienDestructResources {
+        active_sector,
+        config,
+        mut rng,
+        mut progression,
+        mut respawns,
+        mut destroyed_messages,
+    } = res;
     let sector_def = sector_definition(active_sector.current);
 
     for (entity, alien, pos, health, mite_owner, garrison_member) in &alien_q {
@@ -142,65 +153,107 @@ pub struct PlayerRespawnResources<'w> {
     conquest_state: ResMut<'w, ConquestState>,
 }
 
+type RespawnPlayerRow = (
+    &'static mut Position2D,
+    &'static mut Health,
+    &'static mut Shield,
+    &'static mut DashState,
+    &'static mut LastHitTime,
+);
+
+type RespawnFleetRow = (
+    Entity,
+    &'static mut FleetUnit,
+    &'static mut Position2D,
+    &'static mut Transform,
+    &'static mut Shield,
+    &'static Health,
+);
+
+type RespawnTurretFilter = (
+    Without<Player>,
+    Without<FleetUnit>,
+    Without<MiningHub>,
+    Without<OutpostFactory>,
+);
+
+type RespawnFactoryFilter = (
+    Without<Player>,
+    Without<FleetUnit>,
+    Without<MiningHub>,
+    Without<DefenseTurret>,
+);
+
+type RespawnHubsQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static MiningHub,
+        &'static Position2D,
+        &'static Health,
+        &'static Shield,
+    ),
+    (Without<Player>, Without<FleetUnit>),
+>;
+
+#[derive(SystemParam)]
+pub struct PlayerRespawnQueries<'w, 's> {
+    player_q: Query<'w, 's, RespawnPlayerRow, With<Player>>,
+    sniper_telegraphs: Query<'w, 's, Entity, (With<Alien>, With<SniperTelegraph>)>,
+    swarmer_lunges: Query<'w, 's, Entity, (With<Alien>, With<SwarmerLunge>)>,
+    jugg_barrages: Query<'w, 's, &'static mut JuggernautBarrage, With<Alien>>,
+    fleet_q: Query<'w, 's, RespawnFleetRow, Without<Player>>,
+    hubs_q: RespawnHubsQuery<'w, 's>,
+    turrets_q: Query<
+        'w,
+        's,
+        (
+            &'static DefenseTurret,
+            &'static Position2D,
+            &'static Health,
+            &'static Shield,
+        ),
+        RespawnTurretFilter,
+    >,
+    factories_q: Query<
+        'w,
+        's,
+        (
+            &'static OutpostFactory,
+            &'static Position2D,
+            &'static Health,
+            &'static Shield,
+        ),
+        RespawnFactoryFilter,
+    >,
+    raiders_q:
+        Query<'w, 's, (&'static Alien, &'static RaiderTarget, &'static Health), Without<Player>>,
+    old_sector_entities: Query<'w, 's, Entity, With<SectorScoped>>,
+}
+
 /// Handles player destruction: emits `PlayerDestroyedMessage`, respawns at Frontier Bay's
 /// Base Safe Zone with full HP/Shield (snapshotting outposts & repopulating Frontier Bay and
 /// emitting `SectorChangedMessage` if destroyed in a deep sector), resets `DashState` &
 /// `LastHitTime`, and clears `SniperTelegraph` locks.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn player_death_and_respawn_system(
     mut commands: Commands,
     mut res: PlayerRespawnResources,
     mut destroyed_messages: MessageWriter<PlayerDestroyedMessage>,
     mut sector_messages: MessageWriter<SectorChangedMessage>,
-    mut player_q: Query<
-        (
-            &mut Position2D,
-            &mut Health,
-            &mut Shield,
-            &mut DashState,
-            &mut LastHitTime,
-        ),
-        With<Player>,
-    >,
-    sniper_telegraphs: Query<Entity, (With<Alien>, With<SniperTelegraph>)>,
-    swarmer_lunges: Query<Entity, (With<Alien>, With<SwarmerLunge>)>,
-    mut jugg_barrages: Query<&mut JuggernautBarrage, With<Alien>>,
-    mut fleet_q: Query<
-        (
-            Entity,
-            &mut FleetUnit,
-            &mut Position2D,
-            &mut Transform,
-            &mut Shield,
-            &Health,
-        ),
-        Without<Player>,
-    >,
-    hubs_q: Query<
-        (&MiningHub, &Position2D, &Health, &Shield),
-        (Without<Player>, Without<FleetUnit>),
-    >,
-    turrets_q: Query<
-        (&DefenseTurret, &Position2D, &Health, &Shield),
-        (
-            Without<Player>,
-            Without<FleetUnit>,
-            Without<MiningHub>,
-            Without<OutpostFactory>,
-        ),
-    >,
-    factories_q: Query<
-        (&OutpostFactory, &Position2D, &Health, &Shield),
-        (
-            Without<Player>,
-            Without<FleetUnit>,
-            Without<MiningHub>,
-            Without<DefenseTurret>,
-        ),
-    >,
-    raiders_q: Query<(&Alien, &RaiderTarget, &Health), Without<Player>>,
-    old_sector_entities: Query<Entity, With<SectorScoped>>,
+    q: PlayerRespawnQueries,
 ) {
+    let PlayerRespawnQueries {
+        mut player_q,
+        sniper_telegraphs,
+        swarmer_lunges,
+        mut jugg_barrages,
+        mut fleet_q,
+        hubs_q,
+        turrets_q,
+        factories_q,
+        raiders_q,
+        old_sector_entities,
+    } = q;
     let Ok((mut player_pos, mut player_hp, mut player_shield, mut dash, mut last_hit)) =
         player_q.single_mut()
     else {
@@ -253,17 +306,19 @@ pub fn player_death_and_respawn_system(
         let has_mastery = res.defense_state.has_mastery();
         populate_sector_entities(
             &mut commands,
-            SectorId::FrontierBay,
-            &mut res.config,
-            &mut res.rng,
-            &mut res.next_alien_id,
-            &mut res.next_squad_id,
-            &res.sector_registry,
-            &mut res.fleet_state,
-            &mut res.reserve_state,
-            live_wing_count,
-            has_mastery,
-            &res.conquest_state,
+            SectorPopulateCtx {
+                sector_id: SectorId::FrontierBay,
+                config: &mut res.config,
+                rng: &mut res.rng,
+                next_alien_id: &mut res.next_alien_id,
+                next_squad_id: &mut res.next_squad_id,
+                registry: &res.sector_registry,
+                fleet_state: &mut res.fleet_state,
+                reserve_state: &mut res.reserve_state,
+                live_wing_count,
+                has_mastery,
+                conquest: &res.conquest_state,
+            },
         );
 
         let respawn_pos = to_bevy_vec2(BASE_SAFE_ZONE.center());

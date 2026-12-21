@@ -31,18 +31,29 @@ pub(super) struct BossVfxMessages<'w, 's> {
     sh_core: MessageReader<'w, 's, StrongholdCoreDestroyedMessage>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct BossVfxResources<'w> {
+    settings: Res<'w, AppSettings>,
+    vfx_assets: Res<'w, VfxAssets>,
+    vector_assets: Res<'w, VectorAssets>,
+    shake: ResMut<'w, CameraShake>,
+    rng: ResMut<'w, VfxRng>,
+}
+
 pub(super) fn spawn_boss_vfx_system(
     mut commands: Commands,
-    settings: Res<AppSettings>,
-    vfx_assets: Res<VfxAssets>,
-    vector_assets: Res<VectorAssets>,
-    mut shake: ResMut<CameraShake>,
-    mut rng: ResMut<VfxRng>,
+    res: BossVfxResources,
     pools_q: Query<(), With<LightPoolVfx>>,
     debris_q: Query<(), With<DebrisShardVfx>>,
     mut msgs: BossVfxMessages,
 ) {
+    let BossVfxResources {
+        settings,
+        vfx_assets,
+        vector_assets,
+        mut shake,
+        mut rng,
+    } = res;
     let vfx_density = settings.graphics.vfx_density;
     let mut debris_budget = vfx_density
         .scaled_cap(MAX_ACTIVE_DEBRIS_SHARDS)

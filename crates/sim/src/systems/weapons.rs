@@ -22,7 +22,10 @@ use crate::resources::{
 };
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
-use super::combat::{CombatHitMessages, CombatHitScratch, CombatantHitQuery, apply_combat_hit};
+use super::combat::{
+    CombatHitContext, CombatHitMessages, CombatHitParams, CombatHitScratch, CombatantHitQuery,
+    apply_combat_hit,
+};
 use super::quests::QuestTracker;
 
 /// Grouped weapon/ability VFX message writers for `player_weapons_and_abilities_system`.
@@ -33,28 +36,53 @@ pub struct WeaponAbilityMessages<'w> {
     emp: MessageWriter<'w, EmpBurstMessage>,
 }
 
+#[derive(SystemParam)]
+pub struct WeaponAbilityResources<'w> {
+    time: Res<'w, Time<Fixed>>,
+    config: Res<'w, WorldConfig>,
+    loadout: Res<'w, PlayerLoadout>,
+    conquest_state: Res<'w, ConquestState>,
+    spatial_index: Res<'w, SpatialIndex>,
+    input: ResMut<'w, PlayerInput>,
+    ammo: ResMut<'w, AmmoStock>,
+    weapon_msgs: WeaponAbilityMessages<'w>,
+}
+
+type PlayerWeaponMetaQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static AimState,
+        &'static mut FireCooldown,
+        &'static mut AbilityCooldowns,
+    ),
+    With<Player>,
+>;
+
+type PlayerPosMutQuery<'w, 's> = Query<'w, 's, &'static mut Position2D, With<Player>>;
+
 /// Handles all 4 primary weapon archetypes (`Pulse`, `Flak`, `Railgun`, `Mortar`),
 /// plus Homing Rocket Salvo (`4.0s` cooldown) and EMP Shockwave (`8.0s` cooldown).
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn player_weapons_and_abilities_system(
     mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    config: Res<WorldConfig>,
-    loadout: Res<PlayerLoadout>,
-    conquest_state: Res<ConquestState>,
-    spatial_index: Res<SpatialIndex>,
-    mut input: ResMut<PlayerInput>,
-    mut ammo: ResMut<AmmoStock>,
-    mut weapon_msgs: WeaponAbilityMessages,
+    res: WeaponAbilityResources,
     mut hit_msgs: CombatHitMessages,
     mut quest: QuestTracker,
-    mut player_meta_q: Query<
-        (Entity, &AimState, &mut FireCooldown, &mut AbilityCooldowns),
-        With<Player>,
-    >,
-    mut pos_and_combatants: ParamSet<(Query<&mut Position2D, With<Player>>, CombatantHitQuery)>,
+    mut player_meta_q: PlayerWeaponMetaQuery,
+    mut pos_and_combatants: ParamSet<(PlayerPosMutQuery, CombatantHitQuery)>,
     mut hit_scratch: Local<CombatHitScratch>,
 ) {
+    let WeaponAbilityResources {
+        time,
+        config,
+        loadout,
+        conquest_state,
+        spatial_index,
+        mut input,
+        mut ammo,
+        mut weapon_msgs,
+    } = res;
     let Ok((player_entity, aim, mut cooldown, mut abilities)) = player_meta_q.single_mut() else {
         return;
     };
@@ -188,19 +216,24 @@ pub fn player_weapons_and_abilities_system(
                         })
                         .collect();
 
+                    let hit_ctx = CombatHitContext {
+                        now_secs,
+                        config: &config,
+                        player_shield_damage_ratio: loadout.shield_damage_ratio(),
+                        player_thorns_ratio: loadout.thorns_damage_ratio(),
+                        spatial_index: &spatial_index,
+                    };
                     for target_entity in hit_entities {
                         if apply_combat_hit(
-                            Faction::Player,
-                            Some(player_entity),
-                            target_entity,
-                            Some(player_pos),
-                            rail_dmg,
-                            selected,
-                            now_secs,
-                            &config,
-                            loadout.shield_damage_ratio(),
-                            loadout.thorns_damage_ratio(),
-                            &spatial_index,
+                            CombatHitParams {
+                                attacker_faction: Faction::Player,
+                                owner_entity: Some(player_entity),
+                                target_entity,
+                                hit_origin: Some(player_pos),
+                                damage: rail_dmg,
+                                ammo_type: selected,
+                            },
+                            &hit_ctx,
                             &mut combatants_q,
                             &mut hit_msgs,
                             &mut hit_scratch,

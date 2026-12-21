@@ -51,11 +51,9 @@ pub(super) struct AlienAttackState<'a> {
     pub jugg_barrage: Option<Mut<'a, JuggernautBarrage>>,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn spawn_enemy_bolt(
     commands: &mut Commands,
-    faction: Faction,
-    owner: Entity,
+    ctx: &AlienAttackContext,
     pos: Vec2,
     angle: f32,
     speed: f32,
@@ -65,8 +63,8 @@ fn spawn_enemy_bolt(
     commands.spawn((
         SectorScoped,
         LaserProjectile {
-            faction,
-            owner_entity: Some(owner),
+            faction: ctx.faction,
+            owner_entity: Some(ctx.entity),
             ammo_type: LaserAmmoType::Plasma,
             angle,
             speed,
@@ -123,8 +121,7 @@ pub(super) fn run_alien_attacks(
             let spawn_pos = ctx.current_pos + Vec2::new(shot_angle.cos(), shot_angle.sin()) * 24.0;
             spawn_enemy_bolt(
                 commands,
-                ctx.faction,
-                ctx.entity,
+                ctx,
                 spawn_pos,
                 shot_angle,
                 ctx.laser_speed * 1.25,
@@ -160,8 +157,7 @@ pub(super) fn run_alien_attacks(
                     let spawn_pos = ctx.current_pos + Vec2::new(angle.cos(), angle.sin()) * 20.0;
                     spawn_enemy_bolt(
                         commands,
-                        ctx.faction,
-                        ctx.entity,
+                        ctx,
                         spawn_pos,
                         angle,
                         ctx.laser_speed * 0.85,
@@ -202,8 +198,7 @@ pub(super) fn run_alien_attacks(
                 let spawn_pos = ctx.current_pos + Vec2::new(angle.cos(), angle.sin()) * 30.0;
                 spawn_enemy_bolt(
                     commands,
-                    ctx.faction,
-                    ctx.entity,
+                    ctx,
                     spawn_pos,
                     angle,
                     ctx.laser_speed * 0.78,
@@ -246,8 +241,7 @@ pub(super) fn run_alien_attacks(
                         ctx.current_pos + Vec2::new(shot_angle.cos(), shot_angle.sin()) * 22.0;
                     spawn_enemy_bolt(
                         commands,
-                        ctx.faction,
-                        ctx.entity,
+                        ctx,
                         spawn_pos,
                         shot_angle,
                         ctx.laser_speed * 0.80,
@@ -269,8 +263,7 @@ pub(super) fn run_alien_attacks(
                     let spawn_pos = ctx.current_pos + Vec2::new(angle.cos(), angle.sin()) * 24.0;
                     spawn_enemy_bolt(
                         commands,
-                        ctx.faction,
-                        ctx.entity,
+                        ctx,
                         spawn_pos,
                         angle,
                         ctx.laser_speed * 0.78,
@@ -321,8 +314,7 @@ pub(super) fn run_alien_attacks(
                             + perp * (JUGGERNAUT_BOLT_OFFSET_PX * sign);
                         spawn_enemy_bolt(
                             commands,
-                            ctx.faction,
-                            ctx.entity,
+                            ctx,
                             spawn_pos,
                             shot_angle,
                             ctx.laser_speed * 0.75,
@@ -343,8 +335,7 @@ pub(super) fn run_alien_attacks(
                         + perp * (JUGGERNAUT_BOLT_OFFSET_PX * sign);
                     spawn_enemy_bolt(
                         commands,
-                        ctx.faction,
-                        ctx.entity,
+                        ctx,
                         spawn_pos,
                         shot_angle,
                         ctx.laser_speed * 0.72,
@@ -360,8 +351,7 @@ pub(super) fn run_alien_attacks(
                     ctx.current_pos + Vec2::new(shot_angle.cos(), shot_angle.sin()) * 14.0;
                 spawn_enemy_bolt(
                     commands,
-                    ctx.faction,
-                    ctx.entity,
+                    ctx,
                     spawn_pos,
                     shot_angle,
                     ctx.laser_speed * 0.88,
@@ -376,8 +366,7 @@ pub(super) fn run_alien_attacks(
                     ctx.current_pos + Vec2::new(shot_angle.cos(), shot_angle.sin()) * 24.0;
                 spawn_enemy_bolt(
                     commands,
-                    ctx.faction,
-                    ctx.entity,
+                    ctx,
                     spawn_pos,
                     shot_angle,
                     ctx.laser_speed * 0.78,

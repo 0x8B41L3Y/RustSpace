@@ -143,32 +143,49 @@ pub struct DefenseCommandMessages<'w, 's> {
     structure_placed_msgs: MessageWriter<'w, OutpostStructurePlacedMessage>,
 }
 
+type DefenseCorePosFilter = (
+    With<WarpCore>,
+    Without<DefenseTurret>,
+    Without<Player>,
+    Without<FleetUnit>,
+);
+
+type DefenseTurretRow = (
+    Entity,
+    &'static DefenseTurret,
+    &'static Position2D,
+    &'static Health,
+);
+type DefenseTurretFilter = (Without<WarpCore>, Without<Player>, Without<FleetUnit>);
+type DefenseHostileFilter = Or<(With<Alien>, With<Boss>, With<BossShieldPylon>)>;
+
+#[derive(SystemParam)]
+pub struct DefenseCommandQueries<'w, 's> {
+    core_q: Query<'w, 's, &'static Position2D, DefenseCorePosFilter>,
+    turrets_q: Query<'w, 's, DefenseTurretRow, DefenseTurretFilter>,
+    player_q: EvacuatePlayerQuery<'w, 's>,
+    fleet_q: EvacuateFleetQuery<'w, 's>,
+    hostiles_q: Query<'w, 's, Entity, DefenseHostileFilter>,
+    arena_entities_q: Query<'w, 's, Entity, With<SectorScoped>>,
+}
+
 /// Processes [`PlaceTurretMessage`], [`SellTurretMessage`], [`StartDefenseWaveEarlyMessage`],
 /// [`ExtractDefenseGateMessage`], [`ContinueDefenseEndlessMessage`], and [`DevCommandMessage::SkipToDefenseWave10`].
 /// Runs in `Update` so placement clicks and modal buttons respond on the same frame (even while paused).
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn process_defense_commands_system(
     mut commands: Commands,
     mut res: DefenseCommandResources,
     mut msgs: DefenseCommandMessages,
-    core_q: Query<
-        &Position2D,
-        (
-            With<WarpCore>,
-            Without<DefenseTurret>,
-            Without<Player>,
-            Without<FleetUnit>,
-        ),
-    >,
-    turrets_q: Query<
-        (Entity, &DefenseTurret, &Position2D, &Health),
-        (Without<WarpCore>, Without<Player>, Without<FleetUnit>),
-    >,
-    mut player_q: EvacuatePlayerQuery,
-    mut fleet_q: EvacuateFleetQuery,
-    hostiles_q: Query<Entity, Or<(With<Alien>, With<Boss>, With<BossShieldPylon>)>>,
-    arena_entities_q: Query<Entity, With<SectorScoped>>,
+    q: DefenseCommandQueries,
 ) {
+    let DefenseCommandQueries {
+        core_q,
+        turrets_q,
+        mut player_q,
+        mut fleet_q,
+        hostiles_q,
+        arena_entities_q,
+    } = q;
     if res.active_sector.current != SectorId::DefenseGate {
         msgs.place_msgs.clear();
         msgs.sell_msgs.clear();
@@ -362,60 +379,68 @@ pub struct DefenseDirectorMessages<'w> {
     sector_changed: MessageWriter<'w, SectorChangedMessage>,
 }
 
+type CoreHealthFilter = (
+    With<WarpCore>,
+    Without<Alien>,
+    Without<Boss>,
+    Without<BossShieldPylon>,
+);
+type AlienHealthFilter = (
+    With<Alien>,
+    Without<WarpCore>,
+    Without<Boss>,
+    Without<BossShieldPylon>,
+);
+type BossHealthFilter = (
+    With<Boss>,
+    Without<Alien>,
+    Without<WarpCore>,
+    Without<BossShieldPylon>,
+);
+type PylonHealthFilter = (
+    With<BossShieldPylon>,
+    Without<Boss>,
+    Without<Alien>,
+    Without<WarpCore>,
+);
+type DefenseTurretShieldFilter = (Without<Player>, Without<FleetUnit>, Without<WarpCore>);
+
+#[derive(SystemParam)]
+pub struct DefenseDirectorQueries<'w, 's> {
+    core_q: Query<'w, 's, &'static Health, CoreHealthFilter>,
+    aliens_q: Query<'w, 's, &'static Health, AlienHealthFilter>,
+    bosses_q: Query<'w, 's, &'static Health, BossHealthFilter>,
+    pylons_q: Query<'w, 's, &'static Health, PylonHealthFilter>,
+    turrets_q:
+        Query<'w, 's, (&'static DefenseTurret, &'static mut Shield), DefenseTurretShieldFilter>,
+    player_q: EvacuatePlayerQuery<'w, 's>,
+    fleet_q: EvacuateFleetQuery<'w, 's>,
+    projectiles_q: Query<'w, 's, (Entity, &'static LaserProjectile)>,
+    mines_q: Query<'w, 's, (Entity, &'static ProximityMine)>,
+    arena_entities_q: Query<'w, 's, Entity, With<SectorScoped>>,
+}
+
 /// Manages Galaxy Gate Tower Defense prep countdowns, perimeter wave spawning, Wave 10 Boss Finale,
 /// Victory payout & Mastery unlock, and safe evacuation back to Frontier Bay if the `WarpCore` falls.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn defense_wave_director_system(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     mut res: DefenseDirectorResources,
     mut msgs: DefenseDirectorMessages,
-    core_q: Query<
-        &Health,
-        (
-            With<WarpCore>,
-            Without<Alien>,
-            Without<Boss>,
-            Without<BossShieldPylon>,
-        ),
-    >,
-    aliens_q: Query<
-        &Health,
-        (
-            With<Alien>,
-            Without<WarpCore>,
-            Without<Boss>,
-            Without<BossShieldPylon>,
-        ),
-    >,
-    bosses_q: Query<
-        &Health,
-        (
-            With<Boss>,
-            Without<Alien>,
-            Without<WarpCore>,
-            Without<BossShieldPylon>,
-        ),
-    >,
-    pylons_q: Query<
-        &Health,
-        (
-            With<BossShieldPylon>,
-            Without<Boss>,
-            Without<Alien>,
-            Without<WarpCore>,
-        ),
-    >,
-    mut turrets_q: Query<
-        (&DefenseTurret, &mut Shield),
-        (Without<Player>, Without<FleetUnit>, Without<WarpCore>),
-    >,
-    mut player_q: EvacuatePlayerQuery,
-    mut fleet_q: EvacuateFleetQuery,
-    projectiles_q: Query<(Entity, &LaserProjectile)>,
-    mines_q: Query<(Entity, &ProximityMine)>,
-    arena_entities_q: Query<Entity, With<SectorScoped>>,
+    q: DefenseDirectorQueries,
 ) {
+    let DefenseDirectorQueries {
+        core_q,
+        aliens_q,
+        bosses_q,
+        pylons_q,
+        mut turrets_q,
+        mut player_q,
+        mut fleet_q,
+        projectiles_q,
+        mines_q,
+        arena_entities_q,
+    } = q;
     if res.active_sector.current != SectorId::DefenseGate {
         if res.defense_state.active {
             res.defense_state.reset_run_state();

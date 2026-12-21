@@ -3,3 +3,4 @@ legacy/
 saves/
 .DS_Store
 *.swp
+scripts/__pycache__/

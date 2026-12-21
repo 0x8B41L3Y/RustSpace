@@ -17,7 +17,7 @@ use super::super::theme::{
 };
 use super::super::tooltips::UiTooltip;
 use super::super::{BlocksWorldInput, UiAction, UiState};
-use super::spawn_panels::spawn_marked_hud_btn;
+use super::spawn_panels::{HudButtonSpec, spawn_marked_hud_btn};
 use super::*;
 
 pub(super) fn spawn_fleet_stance_strip(commands: &mut Commands, settings: &DisplaySettings) {
@@ -84,13 +84,15 @@ pub(super) fn spawn_fleet_stance_strip(commands: &mut Commands, settings: &Displ
                         spawn_marked_hud_btn(
                             row,
                             (FleetStanceButton(stance), UiTooltip::new(label, tip)),
-                            UiAction::SetFleetStance(stance),
-                            UiButtonStyle::subtle(),
-                            label,
-                            10.5,
-                            UiRect::axes(Val::Px(7.0), Val::Px(4.0)),
-                            Color::srgb(0.92, 0.96, 1.0),
-                            Display::Flex,
+                            HudButtonSpec {
+                                action: UiAction::SetFleetStance(stance),
+                                style: UiButtonStyle::subtle(),
+                                label,
+                                font_size: 10.5,
+                                padding: UiRect::axes(Val::Px(7.0), Val::Px(4.0)),
+                                text_color: Color::srgb(0.92, 0.96, 1.0),
+                                display: Display::Flex,
+                            },
                         );
                     }
                     spawn_marked_hud_btn(
@@ -102,13 +104,15 @@ pub(super) fn spawn_fleet_stance_strip(commands: &mut Commands, settings: &Displ
                                 "Dispatches selected fleet units to patrol and clear hostiles across the active sector.",
                             ),
                         ),
-                        UiAction::AssignSelectedToSweep,
-                        UiButtonStyle::primary(),
-                        "[Q] CLEAR SECTOR",
-                        10.5,
-                        UiRect::axes(Val::Px(7.0), Val::Px(4.0)),
-                        Color::srgb(0.45, 0.96, 1.0),
-                        Display::None,
+                        HudButtonSpec {
+                            action: UiAction::AssignSelectedToSweep,
+                            style: UiButtonStyle::primary(),
+                            label: "[Q] CLEAR SECTOR",
+                            font_size: 10.5,
+                            padding: UiRect::axes(Val::Px(7.0), Val::Px(4.0)),
+                            text_color: Color::srgb(0.45, 0.96, 1.0),
+                            display: Display::None,
+                        },
                     );
                 });
         });

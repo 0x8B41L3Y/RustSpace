@@ -39,7 +39,7 @@ use super::industry::{
     promote_offscreen_raid_to_live,
 };
 use super::quests::{RetroactiveQuestSnapshot, sync_retroactive_quests};
-use super::sectors::{despawn_sector_scoped, populate_sector_entities};
+use super::sectors::{SectorPopulateCtx, despawn_sector_scoped, populate_sector_entities};
 
 /// Grouped snapshot inputs for [`extract_save_data`].
 pub struct SaveSnapshotInput<'a> {
@@ -293,21 +293,33 @@ type PlayerRestoreQuery<'w, 's> = Query<
 
 type WorldResetEntityFilter = Or<(With<SectorScoped>, With<FleetUnit>)>;
 
+#[derive(SystemParam)]
+pub struct SaveLoadPlayerResources<'w> {
+    player_input: ResMut<'w, PlayerInput>,
+    progression: ResMut<'w, PlayerProgression>,
+    loadout: ResMut<'w, PlayerLoadout>,
+    ammo: ResMut<'w, AmmoStock>,
+    fleet_state: ResMut<'w, FleetCommandState>,
+    defense_state: ResMut<'w, DefenseWaveState>,
+}
+
 /// Handles [`LoadSaveDataMessage`] and [`ResetProgressMessage`] in `Update` (even while paused).
-#[allow(clippy::too_many_arguments)]
 pub fn save_load_system(
     mut commands: Commands,
-    mut player_input: ResMut<PlayerInput>,
-    mut progression: ResMut<PlayerProgression>,
-    mut loadout: ResMut<PlayerLoadout>,
-    mut ammo: ResMut<AmmoStock>,
-    mut fleet_state: ResMut<FleetCommandState>,
-    mut defense_state: ResMut<DefenseWaveState>,
+    player_res: SaveLoadPlayerResources,
     mut sector_res: SectorWorldResources,
     mut msgs: SaveLoadMessages,
     mut player_q: PlayerRestoreQuery,
     old_entities_q: Query<Entity, WorldResetEntityFilter>,
 ) {
+    let SaveLoadPlayerResources {
+        mut player_input,
+        mut progression,
+        mut loadout,
+        mut ammo,
+        mut fleet_state,
+        mut defense_state,
+    } = player_res;
     let pending_load = msgs.load_msgs.read().last().cloned();
     let mut pending_reset = false;
     for _ in msgs.reset_msgs.read() {
@@ -346,17 +358,19 @@ pub fn save_load_system(
 
         populate_sector_entities(
             &mut commands,
-            SectorId::FrontierBay,
-            &mut sector_res.config,
-            &mut sector_res.rng,
-            &mut sector_res.next_alien_id,
-            &mut sector_res.next_squad_id,
-            &sector_res.sector_registry,
-            &mut fleet_state,
-            &mut sector_res.reserve_state,
-            0,
-            false,
-            &sector_res.conquest_state,
+            SectorPopulateCtx {
+                sector_id: SectorId::FrontierBay,
+                config: &mut sector_res.config,
+                rng: &mut sector_res.rng,
+                next_alien_id: &mut sector_res.next_alien_id,
+                next_squad_id: &mut sector_res.next_squad_id,
+                registry: &sector_res.sector_registry,
+                fleet_state: &mut fleet_state,
+                reserve_state: &mut sector_res.reserve_state,
+                live_wing_count: 0,
+                has_mastery: false,
+                conquest: &sector_res.conquest_state,
+            },
         );
 
         let spawn_pos = to_bevy_vec2(PLAYER_SPAWN_POSITION);
@@ -531,17 +545,19 @@ pub fn save_load_system(
     *sector_res.next_squad_id = NextSquadId::default();
     populate_sector_entities(
         &mut commands,
-        data.sector,
-        &mut sector_res.config,
-        &mut sector_res.rng,
-        &mut sector_res.next_alien_id,
-        &mut sector_res.next_squad_id,
-        &sector_res.sector_registry,
-        &mut fleet_state,
-        &mut sector_res.reserve_state,
-        expected_wing_count,
-        defense_state.has_mastery(),
-        &sector_res.conquest_state,
+        SectorPopulateCtx {
+            sector_id: data.sector,
+            config: &mut sector_res.config,
+            rng: &mut sector_res.rng,
+            next_alien_id: &mut sector_res.next_alien_id,
+            next_squad_id: &mut sector_res.next_squad_id,
+            registry: &sector_res.sector_registry,
+            fleet_state: &mut fleet_state,
+            reserve_state: &mut sector_res.reserve_state,
+            live_wing_count: expected_wing_count,
+            has_mastery: defense_state.has_mastery(),
+            conquest: &sector_res.conquest_state,
+        },
     );
 
     // 5. Place player at clamped position with clamped HP/Shield, and promote any persisted

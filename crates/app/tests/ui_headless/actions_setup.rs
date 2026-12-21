@@ -32,9 +32,12 @@ pub const TEST_FACTORY_ID: u64 = 702;
 pub const TEST_WING_UNIT_ID: u64 = 801;
 pub const TEST_GARRISON_UNIT_ID: u64 = 802;
 
-/// Canonical instance list covering every `UiAction` variant once.
-pub fn all_ui_actions() -> Vec<UiAction> {
-    vec![
+/// Canonical instance array covering every `UiAction` variant once.
+///
+/// Array length is pinned to `UiAction::VARIANT_COUNT` at compile time, so adding a new
+/// `UiAction` variant fails to compile until a fixture instance is added here.
+pub fn all_ui_actions() -> [UiAction; UiAction::VARIANT_COUNT] {
+    [
         UiAction::ToggleControlMode,
         UiAction::ToggleControls,
         UiAction::ToggleDevBar,

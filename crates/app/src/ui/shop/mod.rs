@@ -19,7 +19,6 @@ use domain::progression::{
     auto_rocket_cpu_cost, ship_hull_catalog, ship_upgrade_cost, ship_upgrade_effect_text,
     ship_upgrade_name,
 };
-use sim::{AmmoStock, PlayerLoadout, PlayerProgression};
 
 mod cards;
 
@@ -28,9 +27,7 @@ use super::tooltips::UiTooltip;
 use super::widgets::{
     ModalShellConfig, spawn_modal_shell, spawn_small_button, spawn_tab_pill_with_tooltip,
 };
-use super::{
-    FleetRosterEntry, ShopTab, UiAction, UiScrollable, fleet_roster_used_cmd, format_item_stat_line,
-};
+use super::{ShopTab, UiAction, UiScrollable, fleet_roster_used_cmd, format_item_stat_line};
 use cards::{ShopCardAction, spawn_section_header, spawn_shop_card, spawn_wide_shop_card};
 
 fn ammo_pack_tooltip(pack: AmmoPack) -> UiTooltip {
@@ -48,17 +45,18 @@ fn ammo_pack_tooltip(pack: AmmoPack) -> UiTooltip {
     UiTooltip::new(pack.name, body)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn spawn_shop_modal(
-    commands: &mut Commands,
-    active_tab: ShopTab,
-    progression: &PlayerProgression,
-    loadout: &PlayerLoadout,
-    ammo: &AmmoStock,
-    fleet_roster: &[FleetRosterEntry],
-    live_supply: (usize, usize),
-    can_switch_modulator: bool,
-) {
+pub(super) use cards::ShopModalData;
+
+pub(super) fn spawn_shop_modal(commands: &mut Commands, data: &ShopModalData<'_>) {
+    let ShopModalData {
+        active_tab,
+        progression,
+        loadout,
+        ammo,
+        fleet_roster,
+        live_supply,
+        can_switch_modulator,
+    } = *data;
     let title = format!(
         "STATION SHOP   |   Credits: {} C   |   Scrap: {}   |   Reactor: {:.0} / {:.0} MW",
         progression.credits,

@@ -15,27 +15,26 @@ use crate::components::{
 };
 use crate::messages::AlienHitMessage;
 
-#[allow(clippy::type_complexity)]
-type StatusEffectsQuery<'w, 's> = Query<
-    'w,
-    's,
-    (
-        Entity,
-        &'static Position2D,
-        &'static mut Health,
-        &'static mut Shield,
-        &'static mut StatusEffects,
-        Option<&'static mut CombatDamageTimer>,
-        Option<&'static Alien>,
-        Option<&'static Boss>,
-        Option<&'static BossShieldPylon>,
-        (
-            Option<&'static StrongholdCore>,
-            Option<&'static StrongholdShieldPylon>,
-            Option<&'static AlienDefenseTurret>,
-        ),
-    ),
->;
+type StrongholdStatusTags = (
+    Option<&'static StrongholdCore>,
+    Option<&'static StrongholdShieldPylon>,
+    Option<&'static AlienDefenseTurret>,
+);
+
+type StatusEffectsRow = (
+    Entity,
+    &'static Position2D,
+    &'static mut Health,
+    &'static mut Shield,
+    &'static mut StatusEffects,
+    Option<&'static mut CombatDamageTimer>,
+    Option<&'static Alien>,
+    Option<&'static Boss>,
+    Option<&'static BossShieldPylon>,
+    StrongholdStatusTags,
+);
+
+type StatusEffectsQuery<'w, 's> = Query<'w, 's, StatusEffectsRow>;
 
 /// Ticks status effects (`Chill`, `Corrode`) across aliens, bosses, shield pylons, and stronghold
 /// structures, pruning expired effects and applying 1.0s Acid DoT ticks (respecting Boss/Core

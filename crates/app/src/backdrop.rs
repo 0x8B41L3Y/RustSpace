@@ -212,7 +212,6 @@ pub fn spawn_initial_sector_backdrop(
     commands.insert_resource(assets);
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn rebuild_backdrop_on_sector_change(
     mut commands: Commands,
     config: Res<WorldConfig>,

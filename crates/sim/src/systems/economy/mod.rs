@@ -1,10 +1,9 @@
 //! Economy, Station Shop purchases, Ship Hangar loadout/upgrades, and Dev Bar commands.
 
-use std::f32::consts::TAU;
+mod dev_commands;
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use domain::boss::default_boss_for_sector;
 use domain::combat::is_destroyed;
 use domain::config::{
     ammo_pack_for, item_catalog, reactor_core_catalog, shield_modulator_def, weapon_emitter_def,
@@ -17,21 +16,17 @@ use domain::equipment::{
     can_equip_item, can_switch_shield_modulator, next_unlocked_weapon_emitter,
     trim_loadout_for_hull,
 };
-use domain::fleet::{
-    FleetAssignment, FleetUnitKind, MAX_SECTOR_FLEET_UNITS, calculate_escort_slot_position,
-    calculate_garrison_patrol_position, fleet_unit_stats, hull_command_capacity,
-};
-use domain::models::{AlienType, AmmoPackKind, InventoryItem, ItemType, LaserAmmoType, Position};
-use domain::movement::clamp_to_world_bounds;
+use domain::fleet::{FleetAssignment, FleetUnitKind, fleet_unit_stats, hull_command_capacity};
+use domain::models::{AmmoPackKind, InventoryItem, ItemType, LaserAmmoType};
 use domain::progression::{
     MAX_SHIP_UPGRADE_TIER, auto_rocket_cpu_cost, ship_hull_def, ship_upgrade_cost,
 };
 use domain::quests::QuestId;
 
 use crate::components::{
-    AimState, Combatant, FleetOrder, FleetUnit, Health, LastHitTime, MiningHub, Player, Position2D,
-    Shield,
+    AimState, Combatant, FleetUnit, Health, LastHitTime, MiningHub, Player, Position2D, Shield,
 };
+use crate::from_bevy_vec2;
 use crate::messages::{
     CycleWeaponEmitterMessage, DevCommandMessage, PurchaseAmmoPackMessage,
     PurchaseAutoRocketCpuMessage, PurchaseItemMessage, PurchaseReactorMessage,
@@ -44,12 +39,20 @@ use crate::resources::{
     ActiveSector, AmmoStock, EmpireReserveState, FleetCommandState, NextAlienId, PlayerLoadout,
     PlayerProgression, SimRng, WorldConfig,
 };
-use crate::{from_bevy_vec2, to_bevy_vec2};
 
-use super::boss::spawn_boss_entity;
-use super::fleet::{FleetSpawnParams, default_order_for_stance, spawn_fleet_unit};
 use super::quests::QuestTracker;
-use super::spawn_alien_entity;
+use dev_commands::process_dev_commands;
+
+/// Grouped core resources for `process_economy_and_loadout_system`.
+#[derive(SystemParam)]
+pub struct EconomyCoreResources<'w> {
+    pub(super) sim_time: Res<'w, Time<Fixed>>,
+    pub(super) active_sector: Res<'w, ActiveSector>,
+    pub(super) config: Res<'w, WorldConfig>,
+    pub(super) progression: ResMut<'w, PlayerProgression>,
+    pub(super) loadout: ResMut<'w, PlayerLoadout>,
+    pub(super) ammo: ResMut<'w, AmmoStock>,
+}
 
 /// Grouped message readers/writers for `process_economy_and_loadout_system` (keeps parameter count <= 16).
 #[derive(SystemParam)]
@@ -81,55 +84,67 @@ pub struct TechAndModMessages<'w, 's> {
 /// Grouped fleet, reserve, and RNG resources for `process_economy_and_loadout_system`.
 #[derive(SystemParam)]
 pub struct EconomyAuxResources<'w> {
-    rng: ResMut<'w, SimRng>,
-    next_alien_id: ResMut<'w, NextAlienId>,
-    fleet_state: ResMut<'w, FleetCommandState>,
-    reserve_state: ResMut<'w, EmpireReserveState>,
+    pub(super) rng: ResMut<'w, SimRng>,
+    pub(super) next_alien_id: ResMut<'w, NextAlienId>,
+    pub(super) fleet_state: ResMut<'w, FleetCommandState>,
+    pub(super) reserve_state: ResMut<'w, EmpireReserveState>,
+}
+
+type EconomyPlayerRow = (
+    &'static Position2D,
+    &'static AimState,
+    &'static LastHitTime,
+    &'static mut Health,
+    &'static mut Shield,
+    &'static mut Combatant,
+);
+
+type EconomyFleetQuery<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, &'static FleetUnit, &'static Health),
+    (Without<Player>, Without<MiningHub>),
+>;
+type EconomyHubsQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static MiningHub, &'static Position2D, &'static Health),
+    (Without<Player>, Without<FleetUnit>),
+>;
+
+/// Grouped player, fleet, and mining hub queries for `process_economy_and_loadout_system`.
+#[derive(SystemParam)]
+pub struct EconomyQueries<'w, 's> {
+    pub(super) player_q: Query<'w, 's, EconomyPlayerRow, With<Player>>,
+    pub(super) fleet_q: EconomyFleetQuery<'w, 's>,
+    pub(super) hubs_q: EconomyHubsQuery<'w, 's>,
 }
 
 /// Processes Shop purchases, Hangar equip/unequip & upgrades, Weapon Emitters, Shield Modulators,
 /// Auto-Rocket CPU tech, Ship Hull swaps, and Dev Bar commands.
 /// Runs in `Update` even while [`crate::SimPaused`] is `true` so UI modals respond immediately.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn process_economy_and_loadout_system(
     mut commands: Commands,
-    sim_time: Res<Time<Fixed>>,
-    active_sector: Res<ActiveSector>,
-    config: Res<WorldConfig>,
-    mut progression: ResMut<PlayerProgression>,
-    mut loadout: ResMut<PlayerLoadout>,
-    mut ammo: ResMut<AmmoStock>,
+    mut core: EconomyCoreResources,
     mut aux: EconomyAuxResources,
     mut msgs: EconomyMessages,
     mut tech_msgs: TechAndModMessages,
     mut quest: QuestTracker,
-    mut player_q: Query<
-        (
-            &Position2D,
-            &AimState,
-            &LastHitTime,
-            &mut Health,
-            &mut Shield,
-            &mut Combatant,
-        ),
-        With<Player>,
-    >,
-    fleet_q: Query<(Entity, &FleetUnit, &Health), (Without<Player>, Without<MiningHub>)>,
-    hubs_q: Query<(&MiningHub, &Position2D, &Health), (Without<Player>, Without<FleetUnit>)>,
+    mut q: EconomyQueries,
 ) {
     let mut hardware_changed = false;
     let mut modulator_changed = false;
     let mut hull_swapped = false;
-    let old_base_shield = loadout.effective_base_shield();
-    let old_shield_bonus = loadout.stats.total_shield_bonus;
+    let old_base_shield = core.loadout.effective_base_shield();
+    let old_shield_bonus = core.loadout.stats.total_shield_bonus;
 
     let (player_in_safe_zone, player_can_swap_loadout) =
-        player_q
+        q.player_q
             .single()
             .ok()
             .map_or((false, false), |(p_pos, _, last_hit, ..)| {
-                let in_safe_zone = config.is_in_safe_zone(from_bevy_vec2(p_pos.0));
-                let secs_since_damage = (sim_time.elapsed_secs_f64() - last_hit.0) as f32;
+                let in_safe_zone = core.config.is_in_safe_zone(from_bevy_vec2(p_pos.0));
+                let secs_since_damage = (core.sim_time.elapsed_secs_f64() - last_hit.0) as f32;
                 (
                     in_safe_zone,
                     can_switch_shield_modulator(in_safe_zone, secs_since_damage),
@@ -137,194 +152,20 @@ pub fn process_economy_and_loadout_system(
             });
 
     // 1. Developer Debug Commands (processed first so resource grants apply to same-frame purchases)
-    for cmd in msgs.dev_cmd.read() {
-        match *cmd {
-            DevCommandMessage::AddResources { credits, scrap } => {
-                progression.credits = progression.credits.saturating_add(credits);
-                progression.scrap = progression.scrap.saturating_add(scrap);
-            }
-            DevCommandMessage::GrantIndustryResources => {
-                progression.ore = progression.ore.saturating_add(2_000);
-            }
-            DevCommandMessage::RefillAllAmmo => {
-                ammo.refill_all();
-            }
-            DevCommandMessage::FullHeal => {
-                if let Ok((_, _, _, mut hp, mut shield, _)) = player_q.single_mut() {
-                    hp.current = hp.max;
-                    shield.current = shield.max;
-                }
-            }
-            DevCommandMessage::SpawnJuggernautNearPlayer => {
-                if let Ok((p_pos, ..)) = player_q.single() {
-                    let candidate = clamp_to_world_bounds(
-                        Position::new(p_pos.0.x - 320.0, p_pos.0.y + 120.0),
-                        config.world_bounds(),
-                    );
-                    let spawn_pos = if config.is_in_safe_zone(candidate) {
-                        Vec2::new(config.safe_zone_x - 220.0, config.safe_zone_y + 200.0)
-                    } else {
-                        to_bevy_vec2(candidate)
-                    };
-                    spawn_alien_entity(
-                        &mut commands,
-                        AlienType::Juggernaut,
-                        spawn_pos,
-                        &mut aux.next_alien_id,
-                        &mut aux.rng,
-                    );
-                }
-            }
-            DevCommandMessage::SpawnTestFleetWing => {
-                if let Ok((p_pos, aim, ..)) = player_q.single() {
-                    let max_cmd = hull_command_capacity(loadout.active_hull);
-                    let mut used_cmd: u32 = 0;
-                    let mut wing_count: usize = 0;
-                    let mut total_count: usize = 0;
-                    for (_, unit, hp) in &fleet_q {
-                        if !is_destroyed(hp.current) {
-                            total_count += 1;
-                            if unit.assignment == FleetAssignment::FlagshipWing {
-                                used_cmd = used_cmd
-                                    .saturating_add(fleet_unit_stats(unit.kind).command_cost);
-                                wing_count += 1;
-                            }
-                        }
-                    }
+    process_dev_commands(
+        &mut commands,
+        &mut msgs.dev_cmd,
+        &mut core,
+        &mut aux,
+        &mut q,
+    );
 
-                    let wing = [
-                        FleetUnitKind::VanguardInterceptor,
-                        FleetUnitKind::VanguardInterceptor,
-                        FleetUnitKind::AegisSupportDrone,
-                        FleetUnitKind::SiegeFrigate,
-                    ];
-                    let bounds = config.world_bounds();
-                    for kind in wing {
-                        let cost = fleet_unit_stats(kind).command_cost;
-                        if total_count >= MAX_SECTOR_FLEET_UNITS
-                            || used_cmd.saturating_add(cost) > max_cmd
-                        {
-                            continue;
-                        }
-                        let slot = wing_count;
-                        wing_count += 1;
-                        total_count += 1;
-                        used_cmd = used_cmd.saturating_add(cost);
-                        let raw_pos = calculate_escort_slot_position(
-                            from_bevy_vec2(p_pos.0),
-                            aim.angle,
-                            slot,
-                            wing_count,
-                        );
-                        let spawn_pos = to_bevy_vec2(clamp_to_world_bounds(raw_pos, bounds));
-                        let order =
-                            default_order_for_stance(aux.fleet_state.default_stance, spawn_pos);
-                        spawn_fleet_unit(
-                            &mut commands,
-                            &mut aux.fleet_state,
-                            FleetSpawnParams {
-                                kind,
-                                pos: spawn_pos,
-                                heading: aim.angle,
-                                slot_index: slot,
-                                order,
-                                assignment: FleetAssignment::FlagshipWing,
-                                hp_override: None,
-                                shield_override: None,
-                            },
-                        );
-                    }
-                }
-            }
-            DevCommandMessage::SpawnGarrisonArmy => {
-                if let Ok((p_pos, ..)) = player_q.single() {
-                    let mut total_count: usize = fleet_q
-                        .iter()
-                        .filter(|(_, _, hp)| !is_destroyed(hp.current))
-                        .count();
-                    let nearest_hub = hubs_q
-                        .iter()
-                        .filter(|(_, _, hp)| !is_destroyed(hp.current))
-                        .min_by(|(_, a, _), (_, b, _)| {
-                            a.0.distance_squared(p_pos.0)
-                                .total_cmp(&b.0.distance_squared(p_pos.0))
-                        })
-                        .map(|(h, pos, _)| (h.structure_id, pos.0));
-                    let (hub_id, anchor) = nearest_hub.unwrap_or((0, p_pos.0));
-                    let bounds = config.world_bounds();
-                    let composition: [(FleetUnitKind, usize); 3] = [
-                        (FleetUnitKind::VanguardInterceptor, 12),
-                        (FleetUnitKind::AegisSupportDrone, 4),
-                        (FleetUnitKind::SiegeFrigate, 8),
-                    ];
-                    let mut spawned_idx = 0usize;
-                    for (kind, count) in composition {
-                        for _ in 0..count {
-                            if total_count >= MAX_SECTOR_FLEET_UNITS {
-                                break;
-                            }
-                            let angle = (spawned_idx as f32 / 24.0) * TAU;
-                            let radius = 190.0 + ((spawned_idx % 4) as f32) * 28.0;
-                            let raw_pos = calculate_garrison_patrol_position(
-                                from_bevy_vec2(anchor),
-                                angle,
-                                radius,
-                            );
-                            let spawn_pos = to_bevy_vec2(clamp_to_world_bounds(raw_pos, bounds));
-                            spawn_fleet_unit(
-                                &mut commands,
-                                &mut aux.fleet_state,
-                                FleetSpawnParams {
-                                    kind,
-                                    pos: spawn_pos,
-                                    heading: angle,
-                                    slot_index: total_count,
-                                    order: FleetOrder::EscortFlagship,
-                                    assignment: FleetAssignment::Garrison {
-                                        sector: active_sector.current,
-                                        hub_id,
-                                    },
-                                    hp_override: None,
-                                    shield_override: None,
-                                },
-                            );
-                            total_count += 1;
-                            spawned_idx += 1;
-                        }
-                    }
-                }
-            }
-            DevCommandMessage::SpawnBoss(profile_opt) => {
-                if let Ok((p_pos, ..)) = player_q.single() {
-                    let profile = profile_opt
-                        .unwrap_or_else(|| default_boss_for_sector(active_sector.current));
-                    let candidate = clamp_to_world_bounds(
-                        Position::new(p_pos.0.x - 480.0, p_pos.0.y + 220.0),
-                        config.world_bounds(),
-                    );
-                    let spawn_pos =
-                        if config.has_safe_zone && config.safe_zone_rect().contains(candidate) {
-                            Vec2::new(
-                                (config.safe_zone_x - 320.0).max(160.0),
-                                (config.safe_zone_y + 260.0).min(config.height - 160.0),
-                            )
-                        } else {
-                            to_bevy_vec2(candidate)
-                        };
-                    spawn_boss_entity(
-                        &mut commands,
-                        profile,
-                        spawn_pos,
-                        &mut aux.next_alien_id,
-                        &mut aux.rng,
-                    );
-                }
-            }
-            DevCommandMessage::SkipToDefenseWave10 | DevCommandMessage::WarpToStronghold => {
-                // Handled in `process_defense_commands_system` / `process_conquest_commands_system`.
-            }
-        }
-    }
+    let EconomyCoreResources {
+        mut progression,
+        mut loadout,
+        mut ammo,
+        ..
+    } = core;
 
     // 2. Purchase Equipment (auto-equips immediately if slot & Reactor MW allow)
     let catalog = item_catalog();
@@ -375,18 +216,18 @@ pub fn process_economy_and_loadout_system(
     // 3. Purchase Reactor Core Upgrades
     let reactors = reactor_core_catalog();
     for msg in msgs.purchase_reactor.read() {
-        let Some(core) = reactors.iter().find(|r| r.id == msg.reactor_id) else {
+        let Some(core_item) = reactors.iter().find(|r| r.id == msg.reactor_id) else {
             continue;
         };
-        if loadout.purchased_reactors.contains(&core.id)
-            || !can_afford(progression.credits, core.price)
+        if loadout.purchased_reactors.contains(&core_item.id)
+            || !can_afford(progression.credits, core_item.price)
         {
             continue;
         }
-        if let Some(remaining) = process_purchase(progression.credits, core.price) {
+        if let Some(remaining) = process_purchase(progression.credits, core_item.price) {
             progression.credits = remaining;
-            loadout.purchased_reactors.push(core.id.clone());
-            loadout.reactor_bonus_mw += core.bonus_mw;
+            loadout.purchased_reactors.push(core_item.id.clone());
+            loadout.reactor_bonus_mw += core_item.bonus_mw;
             hardware_changed = true;
             quest.mark_sub_step(QuestId::OutfittingAndGrid, 0);
         }
@@ -613,7 +454,8 @@ pub fn process_economy_and_loadout_system(
     // Auto-dock excess FlagshipWing units into EmpireReserveState on hull downsize
     if hull_swapped {
         let new_cap = hull_command_capacity(loadout.active_hull);
-        let mut wing: Vec<(usize, u64, Entity, FleetUnitKind, u32)> = fleet_q
+        let mut wing: Vec<(usize, u64, Entity, FleetUnitKind, u32)> = q
+            .fleet_q
             .iter()
             .filter(|(_, u, hp)| {
                 !is_destroyed(hp.current) && u.assignment == FleetAssignment::FlagshipWing
@@ -668,7 +510,7 @@ pub fn process_economy_and_loadout_system(
         let new_max_shield = loadout.effective_max_shield();
 
         if let Ok((_, _, _, mut player_hp, mut player_shield, mut player_combatant)) =
-            player_q.single_mut()
+            q.player_q.single_mut()
         {
             player_combatant.hit_radius = loadout.hit_radius();
             let hp_delta = if player_in_safe_zone {

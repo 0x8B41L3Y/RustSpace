@@ -1,11 +1,23 @@
 //! Shared Shop section header and card builders with hover tooltips.
 
 use bevy::prelude::*;
+use sim::{AmmoStock, PlayerLoadout, PlayerProgression};
 
-use super::super::UiAction;
 use super::super::theme::{CYAN_BORDER, DIM_BORDER, UiButtonStyle};
 use super::super::tooltips::UiTooltip;
 use super::super::widgets::{spawn_card_with_tooltip, spawn_label, spawn_styled_button_with};
+use super::super::{FleetRosterEntry, ShopTab, UiAction};
+
+/// Borrowed data snapshot rendered by [`super::spawn_shop_modal`].
+pub(in super::super) struct ShopModalData<'a> {
+    pub active_tab: ShopTab,
+    pub progression: &'a PlayerProgression,
+    pub loadout: &'a PlayerLoadout,
+    pub ammo: &'a AmmoStock,
+    pub fleet_roster: &'a [FleetRosterEntry],
+    pub live_supply: (usize, usize),
+    pub can_switch_modulator: bool,
+}
 
 pub(super) fn spawn_section_header(parent: &mut ChildSpawnerCommands, text: &str) {
     parent

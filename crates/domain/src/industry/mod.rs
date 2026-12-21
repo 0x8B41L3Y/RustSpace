@@ -15,9 +15,9 @@ pub use asteroids::{
     step_offscreen_ore_yield_with_bonus,
 };
 pub use factories::{
-    ALL_FORGE_RECIPES, ALL_SHIPYARD_RECIPES, FactoryCycleStep, FactoryStats, ForgeRecipe,
-    MiningHubTierStats, MiningHubUpgradeCost, ShipyardOutputMode, ShipyardRecipe, StructureStats,
-    calculate_structure_repair_cost, factory_has_power, factory_stats, hub_bot_cap,
+    ALL_FORGE_RECIPES, ALL_SHIPYARD_RECIPES, FactoryCycleInput, FactoryCycleStep, FactoryStats,
+    ForgeRecipe, MiningHubTierStats, MiningHubUpgradeCost, ShipyardOutputMode, ShipyardRecipe,
+    StructureStats, calculate_structure_repair_cost, factory_has_power, factory_stats, hub_bot_cap,
     mining_hub_tier_stats, mining_hub_upgrade_cost, step_factory_cycle, structure_max_pools,
     structure_max_pools_with_mastery, structure_sell_refund, structure_sell_refund_full,
     structure_stats,

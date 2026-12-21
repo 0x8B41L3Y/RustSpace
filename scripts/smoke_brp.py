@@ -22,6 +22,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import Iterable
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BRP_HOST = "127.0.0.1"
@@ -34,15 +35,25 @@ SEEDED_SETTINGS = {
     "audio": {"master_enabled": False},
 }
 
+ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
+
 STDERR_FORBIDDEN_PATTERNS = (
     ("Rust panic", re.compile(r"panicked at")),
     ("Bevy query conflict", re.compile(r"\bB0001\b")),
     ("WGSL shader error", re.compile(r"\bWGSL\b")),
-    ("wgpu error", re.compile(r"wgpu::")),
-    ("Shader error", re.compile(r"\bShader\b")),
+    ("Shader error", re.compile(r"Shader.*error", re.IGNORECASE)),
+    ("Failed shader compile", re.compile(r"failed to compile shader", re.IGNORECASE)),
+    ("Naga shader error", re.compile(r"naga", re.IGNORECASE)),
+    ("wgpu error", re.compile(r"wgpu.*error", re.IGNORECASE)),
+    ("Surface error", re.compile(r"SurfaceError")),
     ("Validation error", re.compile(r"validation error", re.IGNORECASE)),
     ("Tracing ERROR", re.compile(r" ERROR ")),
 )
+
+
+def strip_ansi(text: str) -> str:
+    """Removes ANSI CSI/OSC escape sequences so colored tracing logs match cleanly."""
+    return ANSI_ESCAPE_RE.sub("", text)
 
 
 def maybe_reexec_in_distrobox(argv: list[str]) -> None:
@@ -144,18 +155,90 @@ def unwrap_paused(val: object) -> bool:
     raise RuntimeError(f"Unexpected SimPaused BRP payload: {val!r}")
 
 
+def check_stderr_lines(lines: Iterable[str]) -> list[str]:
+    hits: list[str] = []
+    for idx, raw_line in enumerate(lines, 1):
+        clean_line = strip_ansi(raw_line)
+        for label, pattern in STDERR_FORBIDDEN_PATTERNS:
+            if pattern.search(clean_line):
+                hits.append(f"L{idx} [{label}]: {clean_line}")
+                break
+    return hits
+
+
 def check_stderr_hygiene(stderr_path: Path) -> list[str]:
     if not stderr_path.exists():
         return []
-    hits: list[str] = []
-    for idx, line in enumerate(
-        stderr_path.read_text(encoding="utf-8", errors="replace").splitlines(), 1
-    ):
-        for label, pattern in STDERR_FORBIDDEN_PATTERNS:
-            if pattern.search(line):
-                hits.append(f"L{idx} [{label}]: {line}")
-                break
-    return hits
+    return check_stderr_lines(
+        stderr_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    )
+
+
+def run_self_test() -> int:
+    """Verifies ANSI stripping and stderr error filters using stdlib-only assertions."""
+    benign_lines = [
+        '2026-12-21T21:00:00.000Z  INFO bevy_render::renderer: AdapterInfo { name: "AMD Radeon Custom GPU (RADV VANGOGH)", backend: Vulkan, driver: "radv", driver_info: "Mesa 24.1.0" }',
+        "\x1b[2m2026-12-21T21:00:00.001Z\x1b[0m \x1b[32m INFO\x1b[0m bevy_winit::system: Wayland surface configured",
+        "\x1b[33m WARN\x1b[0m wgpu::backend::wgpu_core: Shader cache miss for pipeline, compiling via Mesa RADV",
+        "2026-12-21T21:00:00.002Z  INFO bevy_render::render_resource::pipeline_cache: Loaded Shader asset embedded://app/shaders/nebula_backdrop.wgsl",
+        "MESA-INTEL: warning: Performance support disabled",
+        "libEGL warning: wayland: failed to query modifier",
+    ]
+    benign_hits = check_stderr_lines(benign_lines)
+    if benign_hits:
+        print("SELF-TEST FAILED: Benign INFO/WARN lines triggered false positives:", file=sys.stderr)
+        for hit in benign_hits:
+            print(f"  {hit}", file=sys.stderr)
+        return 1
+
+    forbidden_cases = [
+        (
+            "ANSI-colored tracing ERROR",
+            "\x1b[2m2026-12-21T21:00:00.100Z\x1b[0m \x1b[31mERROR\x1b[0m bevy_ecs::error: system failed",
+        ),
+        (
+            "Rust panic",
+            "thread 'main' panicked at crates/app/src/main.rs:42:5: unexpected state",
+        ),
+        (
+            "Bevy B0001 query conflict",
+            "2026-12-21T21:00:00.200Z  WARN bevy_ecs: error[B0001]: Query conflicts with previous query",
+        ),
+        (
+            "WGSL compile error",
+            "error: failed to compile shader: WGSL syntax error at line 12",
+        ),
+        (
+            "Shader error message",
+            "Shader compilation error in hex_shield.wgsl: unknown identifier",
+        ),
+        (
+            "Naga shader parser error",
+            "naga::front::wgsl::ParseError: expected expression",
+        ),
+        (
+            "wgpu validation error",
+            "wgpu error: Validation Error: Caused by: In Device::create_render_pipeline",
+        ),
+        (
+            "wgpu SurfaceError",
+            "Failed to acquire swapchain texture: SurfaceError::Lost",
+        ),
+    ]
+    for case_name, sample in forbidden_cases:
+        hits = check_stderr_lines([sample])
+        if len(hits) != 1:
+            print(
+                f"SELF-TEST FAILED: Expected `{case_name}` to be caught, got hits={hits!r}",
+                file=sys.stderr,
+            )
+            return 1
+
+    print(
+        f"BRP SMOKE SELF-TEST PASS: {len(benign_lines)} benign lines allowed, "
+        f"{len(forbidden_cases)} error patterns caught"
+    )
+    return 0
 
 
 def run_smoke(no_build: bool, timeout_secs: float) -> int:
@@ -356,7 +439,6 @@ def run_smoke(no_build: bool, timeout_secs: float) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     raw_argv = sys.argv[1:] if argv is None else argv
-    maybe_reexec_in_distrobox(raw_argv)
 
     parser = argparse.ArgumentParser(
         description="On-demand live GPU/BRP smoke test for Spacegame (Bevy 0.20.1)."
@@ -372,7 +454,17 @@ def main(argv: list[str] | None = None) -> int:
         default=30.0,
         help="Seconds to wait for BRP readiness after launch (default: 30).",
     )
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="Run stdlib-only self-tests for ANSI stripping and stderr hygiene filters.",
+    )
     args = parser.parse_args(raw_argv)
+
+    if args.self_test:
+        return run_self_test()
+
+    maybe_reexec_in_distrobox(raw_argv)
 
     try:
         return run_smoke(no_build=args.no_build, timeout_secs=args.timeout)

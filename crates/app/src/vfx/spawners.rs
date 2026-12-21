@@ -56,25 +56,52 @@ pub(super) struct VfxMessageReaders<'w, 's> {
 pub(super) type PylonPosQuery<'w, 's> =
     Query<'w, 's, &'static Position2D, (With<BossShieldPylon>, Without<Alien>, Without<Boss>)>;
 
-#[allow(clippy::too_many_arguments)]
+#[derive(SystemParam)]
+pub(super) struct CombatVfxResources<'w> {
+    settings: Res<'w, AppSettings>,
+    loadout: Res<'w, PlayerLoadout>,
+    vfx_assets: Res<'w, VfxAssets>,
+    vector_assets: Res<'w, VectorAssets>,
+    shake: ResMut<'w, CameraShake>,
+    rng: ResMut<'w, VfxRng>,
+}
+
+#[derive(SystemParam)]
+pub(super) struct CombatVfxQueries<'w, 's> {
+    player_q: Query<'w, 's, (Entity, &'static Position2D), With<Player>>,
+    alien_q: Query<'w, 's, (&'static Alien, &'static Position2D)>,
+    boss_q: Query<'w, 's, (&'static Boss, &'static Position2D), Without<Alien>>,
+    pylon_q: PylonPosQuery<'w, 's>,
+    particles_q: Query<'w, 's, (), With<ParticleVfx>>,
+    debris_q: Query<'w, 's, (), With<DebrisShardVfx>>,
+    texts_q: Query<'w, 's, (), With<FloatingTextVfx>>,
+    pools_q: Query<'w, 's, (), With<LightPoolVfx>>,
+}
+
 pub(super) fn spawn_combat_vfx_from_messages(
     mut commands: Commands,
-    settings: Res<AppSettings>,
-    loadout: Res<PlayerLoadout>,
-    vfx_assets: Res<VfxAssets>,
-    vector_assets: Res<VectorAssets>,
-    mut shake: ResMut<CameraShake>,
-    mut rng: ResMut<VfxRng>,
-    player_q: Query<(Entity, &Position2D), With<Player>>,
-    alien_q: Query<(&Alien, &Position2D)>,
-    boss_q: Query<(&Boss, &Position2D), Without<Alien>>,
-    pylon_q: PylonPosQuery,
-    particles_q: Query<(), With<ParticleVfx>>,
-    debris_q: Query<(), With<DebrisShardVfx>>,
-    texts_q: Query<(), With<FloatingTextVfx>>,
-    pools_q: Query<(), With<LightPoolVfx>>,
+    res: CombatVfxResources,
+    q: CombatVfxQueries,
     mut msgs: VfxMessageReaders,
 ) {
+    let CombatVfxResources {
+        settings,
+        loadout,
+        vfx_assets,
+        vector_assets,
+        mut shake,
+        mut rng,
+    } = res;
+    let CombatVfxQueries {
+        player_q,
+        alien_q,
+        boss_q,
+        pylon_q,
+        particles_q,
+        debris_q,
+        texts_q,
+        pools_q,
+    } = q;
     let player_info = player_q.single().ok().map(|(e, p)| (e, p.0));
     let vfx_density = settings.graphics.vfx_density;
     let particle_cap = vfx_density.scaled_cap(MAX_ACTIVE_PARTICLES);
@@ -585,7 +612,6 @@ pub(super) fn spawn_combat_vfx_from_messages(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_debris_burst(
     commands: &mut Commands,
     assets: &VfxAssets,

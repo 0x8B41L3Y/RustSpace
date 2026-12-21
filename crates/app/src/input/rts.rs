@@ -121,25 +121,39 @@ pub struct RtsWorldQueries<'w, 's> {
     hostiles: RtsHostileQuery<'w, 's>,
 }
 
+#[derive(SystemParam)]
+pub struct RtsInputResources<'w> {
+    time: Res<'w, Time>,
+    keys: Res<'w, ButtonInput<KeyCode>>,
+    mouse_buttons: Res<'w, ButtonInput<MouseButton>>,
+    control_mode: Res<'w, ControlMode>,
+    active_sector: Res<'w, ActiveSector>,
+    ui_state: Res<'w, UiState>,
+    minimap_pan: Res<'w, MinimapPanState>,
+    player_input: Res<'w, PlayerInput>,
+}
+
 /// Age-of-Empires RTS selection, context orders, control groups (`Ctrl+1..4` / `1..4`),
 /// and Pilot Mode quick stance hotkeys (`Z` / `X` / `V`).
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn tactical_rts_input_system(
     mut commands: Commands,
-    time: Res<Time>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mouse_buttons: Res<ButtonInput<MouseButton>>,
-    control_mode: Res<ControlMode>,
-    active_sector: Res<ActiveSector>,
-    ui_state: Res<UiState>,
-    minimap_pan: Res<MinimapPanState>,
-    player_input: Res<PlayerInput>,
+    res: RtsInputResources,
     mut selection: ResMut<FleetSelection>,
     mut live_cam: ResMut<LiveCameraState>,
     mut msgs: RtsInputMessages,
     queries: RtsWorldQueries,
     mut live_ids_scratch: Local<HashSet<u64>>,
 ) {
+    let RtsInputResources {
+        time,
+        keys,
+        mouse_buttons,
+        control_mode,
+        active_sector,
+        ui_state,
+        minimap_pan,
+        player_input,
+    } = res;
     // Always prune destroyed or missing fleet unit IDs from selection & control groups
     for msg in msgs.fleet_destroyed.read() {
         selection.prune_id(msg.unit_id);

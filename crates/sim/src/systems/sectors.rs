@@ -11,8 +11,8 @@ use domain::movement::clamp_to_world_bounds;
 use domain::quests::QuestId;
 use domain::sector::{SectorId, determine_sector_alien_type_with_caps, sector_definition};
 use domain::spawn::{
-    calculate_squad_member_offset, choose_sector_squad, generate_random_position,
-    is_advanced_alien, sector_uses_squads, validate_spawn_position,
+    SectorSquadRequest, calculate_squad_member_offset, choose_sector_squad,
+    generate_random_position, is_advanced_alien, sector_uses_squads, validate_spawn_position,
 };
 
 use crate::components::{
@@ -114,24 +114,38 @@ pub(super) fn reposition_flagship_wing<'a>(
     }
 }
 
+/// World state references passed to [`populate_sector_entities`].
+pub(super) struct SectorPopulateCtx<'a> {
+    pub sector_id: SectorId,
+    pub config: &'a mut WorldConfig,
+    pub rng: &'a mut SimRng,
+    pub next_alien_id: &'a mut NextAlienId,
+    pub next_squad_id: &'a mut NextSquadId,
+    pub registry: &'a SectorRegistry,
+    pub fleet_state: &'a mut FleetCommandState,
+    pub reserve_state: &'a mut EmpireReserveState,
+    pub live_wing_count: usize,
+    pub has_mastery: bool,
+    pub conquest: &'a ConquestState,
+}
+
 /// Updates `WorldConfig` for `sector_id` and spawns its Base Safe Zone (if any),
 /// Jump Gates, deterministic Asteroid Resource Nodes, persisted open-sector structures,
 /// sector-weighted aliens (or coordinated squads in Amber Belt & Crimson Rift), and Bonus Boxes.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn populate_sector_entities(
-    commands: &mut Commands,
-    sector_id: SectorId,
-    config: &mut WorldConfig,
-    rng: &mut SimRng,
-    next_alien_id: &mut NextAlienId,
-    next_squad_id: &mut NextSquadId,
-    registry: &SectorRegistry,
-    fleet_state: &mut FleetCommandState,
-    reserve_state: &mut EmpireReserveState,
-    live_wing_count: usize,
-    has_mastery: bool,
-    conquest: &ConquestState,
-) {
+pub(super) fn populate_sector_entities(commands: &mut Commands, ctx: SectorPopulateCtx<'_>) {
+    let SectorPopulateCtx {
+        sector_id,
+        config,
+        rng,
+        next_alien_id,
+        next_squad_id,
+        registry,
+        fleet_state,
+        reserve_state,
+        live_wing_count,
+        has_mastery,
+        conquest,
+    } = ctx;
     let def = sector_definition(sector_id);
     config.width = def.world_bounds.max_x;
     config.height = def.world_bounds.max_y;
@@ -174,16 +188,16 @@ pub(super) fn populate_sector_entities(
         let mut remaining = def.alien_cap;
         let bounds = config.world_bounds();
         while remaining > 0 {
-            let squad_members = choose_sector_squad(
-                sector_id,
-                remaining,
-                juggernaut_count,
-                def.max_juggernauts,
-                carrier_count,
-                def.max_carriers,
-                rng.next_f32(),
-                rng.next_f32(),
-            );
+            let squad_members = choose_sector_squad(SectorSquadRequest {
+                sector: sector_id,
+                remaining_slots: remaining,
+                juggernauts: juggernaut_count,
+                max_juggernauts: def.max_juggernauts,
+                carriers: carrier_count,
+                max_carriers: def.max_carriers,
+                roll: rng.next_f32(),
+                extra_swarmer_roll: rng.next_f32(),
+            });
             if squad_members.is_empty() {
                 break;
             }
@@ -311,54 +325,103 @@ pub struct JumpGateResources<'w> {
     reserve_state: ResMut<'w, EmpireReserveState>,
 }
 
+type JumpFleetRow = (
+    Entity,
+    &'static mut FleetUnit,
+    &'static mut Position2D,
+    &'static mut Transform,
+    &'static mut Shield,
+    &'static Health,
+);
+type JumpTurretFilter = (
+    Without<Player>,
+    Without<FleetUnit>,
+    Without<JumpGate>,
+    Without<MiningHub>,
+    Without<OutpostFactory>,
+);
+type JumpFactoryFilter = (
+    Without<Player>,
+    Without<FleetUnit>,
+    Without<JumpGate>,
+    Without<MiningHub>,
+    Without<DefenseTurret>,
+);
+
+type JumpGatesQuery<'w, 's> =
+    Query<'w, 's, (&'static Position2D, &'static JumpGate), (Without<Player>, Without<FleetUnit>)>;
+type JumpHubsQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static MiningHub,
+        &'static Position2D,
+        &'static Health,
+        &'static Shield,
+    ),
+    (Without<Player>, Without<FleetUnit>, Without<JumpGate>),
+>;
+
+#[derive(SystemParam)]
+pub struct JumpGateQueries<'w, 's> {
+    player_q: Query<
+        'w,
+        's,
+        (
+            &'static mut Position2D,
+            &'static mut DashState,
+            &'static AimState,
+        ),
+        With<Player>,
+    >,
+    gates_q: JumpGatesQuery<'w, 's>,
+    fleet_q: Query<'w, 's, JumpFleetRow, (Without<Player>, Without<JumpGate>)>,
+    hubs_q: JumpHubsQuery<'w, 's>,
+    turrets_q: Query<
+        'w,
+        's,
+        (
+            &'static DefenseTurret,
+            &'static Position2D,
+            &'static Health,
+            &'static Shield,
+        ),
+        JumpTurretFilter,
+    >,
+    factories_q: Query<
+        'w,
+        's,
+        (
+            &'static OutpostFactory,
+            &'static Position2D,
+            &'static Health,
+            &'static Shield,
+        ),
+        JumpFactoryFilter,
+    >,
+    raiders_q: Query<'w, 's, (&'static Alien, &'static RaiderTarget, &'static Health)>,
+    old_entities_q: Query<'w, 's, Entity, With<SectorScoped>>,
+}
+
 /// Activates a Jump Gate when `PlayerInput.jump_gate_pressed` is set and the player
 /// is within a gate's interaction radius, snapshotting open-sector outposts and transitioning
 /// to the destination sector.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn jump_gate_system(
     mut commands: Commands,
     mut res: JumpGateResources,
     mut sector_msgs: MessageWriter<SectorChangedMessage>,
-    mut player_q: Query<(&mut Position2D, &mut DashState, &AimState), With<Player>>,
-    gates_q: Query<(&Position2D, &JumpGate), (Without<Player>, Without<FleetUnit>)>,
-    mut fleet_q: Query<
-        (
-            Entity,
-            &mut FleetUnit,
-            &mut Position2D,
-            &mut Transform,
-            &mut Shield,
-            &Health,
-        ),
-        (Without<Player>, Without<JumpGate>),
-    >,
-    hubs_q: Query<
-        (&MiningHub, &Position2D, &Health, &Shield),
-        (Without<Player>, Without<FleetUnit>, Without<JumpGate>),
-    >,
-    turrets_q: Query<
-        (&DefenseTurret, &Position2D, &Health, &Shield),
-        (
-            Without<Player>,
-            Without<FleetUnit>,
-            Without<JumpGate>,
-            Without<MiningHub>,
-            Without<OutpostFactory>,
-        ),
-    >,
-    factories_q: Query<
-        (&OutpostFactory, &Position2D, &Health, &Shield),
-        (
-            Without<Player>,
-            Without<FleetUnit>,
-            Without<JumpGate>,
-            Without<MiningHub>,
-            Without<DefenseTurret>,
-        ),
-    >,
-    raiders_q: Query<(&Alien, &RaiderTarget, &Health)>,
-    old_entities_q: Query<Entity, With<SectorScoped>>,
+    q: JumpGateQueries,
 ) {
+    let JumpGateQueries {
+        mut player_q,
+        gates_q,
+        mut fleet_q,
+        hubs_q,
+        turrets_q,
+        factories_q,
+        raiders_q,
+        old_entities_q,
+    } = q;
     if !res.input.jump_gate_pressed {
         return;
     }
@@ -433,17 +496,19 @@ pub fn jump_gate_system(
     let has_mastery = res.defense_state.has_mastery();
     populate_sector_entities(
         &mut commands,
-        destination,
-        &mut res.config,
-        &mut res.rng,
-        &mut res.next_alien_id,
-        &mut res.next_squad_id,
-        &res.sector_registry,
-        &mut res.fleet_state,
-        &mut res.reserve_state,
-        live_wing_count,
-        has_mastery,
-        &res.conquest_state,
+        SectorPopulateCtx {
+            sector_id: destination,
+            config: &mut res.config,
+            rng: &mut res.rng,
+            next_alien_id: &mut res.next_alien_id,
+            next_squad_id: &mut res.next_squad_id,
+            registry: &res.sector_registry,
+            fleet_state: &mut res.fleet_state,
+            reserve_state: &mut res.reserve_state,
+            live_wing_count,
+            has_mastery,
+            conquest: &res.conquest_state,
+        },
     );
 
     // Seamless Live Join: if destination had an active off-screen raid, promote remaining raiders into live Aliens
@@ -474,24 +539,39 @@ pub fn jump_gate_system(
     });
 }
 
+#[derive(SystemParam)]
+pub struct LootTractorResources<'w> {
+    time: Res<'w, Time<Fixed>>,
+    active_sector: Res<'w, ActiveSector>,
+    config: Res<'w, WorldConfig>,
+    loadout: Res<'w, PlayerLoadout>,
+    rng: ResMut<'w, SimRng>,
+    progression: ResMut<'w, PlayerProgression>,
+    ammo: ResMut<'w, AmmoStock>,
+    box_respawns: ResMut<'w, PendingBonusBoxRespawns>,
+    loot_msgs: MessageWriter<'w, LootCollectedMessage>,
+}
+
 /// Pulls nearby `LootPickup` entities toward the player with the tractor beam,
 /// collects them on contact, ticks cargo-drop lifetimes, and respawns collected Bonus Boxes.
-#[allow(clippy::too_many_arguments)]
 pub fn step_loot_and_tractor_system(
     mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    active_sector: Res<ActiveSector>,
-    config: Res<WorldConfig>,
-    loadout: Res<PlayerLoadout>,
-    mut rng: ResMut<SimRng>,
-    mut progression: ResMut<PlayerProgression>,
-    mut ammo: ResMut<AmmoStock>,
-    mut box_respawns: ResMut<PendingBonusBoxRespawns>,
-    mut loot_msgs: MessageWriter<LootCollectedMessage>,
+    res: LootTractorResources,
     mut quest: QuestTracker,
     player_q: Query<&Position2D, With<Player>>,
     mut loot_q: Query<(Entity, &mut Position2D, &mut LootPickup), Without<Player>>,
 ) {
+    let LootTractorResources {
+        time,
+        active_sector,
+        config,
+        loadout,
+        mut rng,
+        mut progression,
+        mut ammo,
+        mut box_respawns,
+        mut loot_msgs,
+    } = res;
     let dt = time.delta_secs();
     let Ok(player_pos_comp) = player_q.single() else {
         return;

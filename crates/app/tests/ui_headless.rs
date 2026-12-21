@@ -8,6 +8,8 @@
 mod actions_exhaustive;
 #[path = "ui_headless/actions_setup.rs"]
 mod actions_setup;
+#[path = "ui_headless/e2e_flows.rs"]
+mod e2e_flows;
 #[path = "ui_headless/harness.rs"]
 mod harness;
 #[path = "ui_headless/invariants_and_save.rs"]

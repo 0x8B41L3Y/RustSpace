@@ -70,13 +70,15 @@ pub(super) fn spawn_build_bars(commands: &mut Commands) {
                                 DefenseTurretButton(kind),
                                 UiTooltip::new(stats.display_name, tooltip_for_turret(kind)),
                             ),
-                            UiAction::ArmTurretPlacement(kind),
-                            UiButtonStyle::primary(),
-                            &label,
-                            11.0,
-                            UiRect::axes(Val::Px(9.0), Val::Px(5.0)),
-                            Color::srgb(0.92, 0.97, 1.0),
-                            Display::Flex,
+                            HudButtonSpec {
+                                action: UiAction::ArmTurretPlacement(kind),
+                                style: UiButtonStyle::primary(),
+                                label: &label,
+                                font_size: 11.0,
+                                padding: UiRect::axes(Val::Px(9.0), Val::Px(5.0)),
+                                text_color: Color::srgb(0.92, 0.97, 1.0),
+                                display: Display::Flex,
+                            },
                         );
                     }
                     spawn_marked_hud_btn(
@@ -88,13 +90,15 @@ pub(super) fn spawn_build_bars(commands: &mut Commands) {
                                 "Skips remaining prep countdown and launches the next Defense Gate wave immediately.",
                             ),
                         ),
-                        UiAction::StartDefenseWaveEarly,
-                        UiButtonStyle::amber(),
-                        "START WAVE NOW",
-                        11.0,
-                        UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
-                        Color::srgb(1.0, 0.92, 0.55),
-                        Display::Flex,
+                        HudButtonSpec {
+                            action: UiAction::StartDefenseWaveEarly,
+                            style: UiButtonStyle::amber(),
+                            label: "START WAVE NOW",
+                            font_size: 11.0,
+                            padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
+                            text_color: Color::srgb(1.0, 0.92, 0.55),
+                            display: Display::Flex,
+                        },
                     );
                 });
         });
@@ -206,13 +210,15 @@ pub(super) fn spawn_build_bars(commands: &mut Commands) {
                                 OutpostStructureButton(kind),
                                 UiTooltip::new(stats.display_name, tip_body),
                             ),
-                            UiAction::ArmOutpostPlacement(kind),
-                            style,
-                            &label,
-                            10.5,
-                            UiRect::axes(Val::Px(7.0), Val::Px(5.0)),
-                            Color::srgb(0.95, 0.96, 1.0),
-                            Display::Flex,
+                            HudButtonSpec {
+                                action: UiAction::ArmOutpostPlacement(kind),
+                                style,
+                                label: &label,
+                                font_size: 10.5,
+                                padding: UiRect::axes(Val::Px(7.0), Val::Px(5.0)),
+                                text_color: Color::srgb(0.95, 0.96, 1.0),
+                                display: Display::Flex,
+                            },
                         );
                     }
                 });
@@ -277,24 +283,28 @@ pub(super) fn spawn_hub_inspector_card(commands: &mut Commands, settings: &Displ
             spawn_marked_hud_btn(
                 card,
                 HubInspectorAssignButton,
-                UiAction::AssignSelectedToHub,
-                UiButtonStyle::primary(),
-                "ASSIGN SELECTED HERE",
-                10.5,
-                UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
-                Color::srgb(0.45, 0.96, 1.0),
-                Display::None,
+                HudButtonSpec {
+                    action: UiAction::AssignSelectedToHub,
+                    style: UiButtonStyle::primary(),
+                    label: "ASSIGN SELECTED HERE",
+                    font_size: 10.5,
+                    padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                    text_color: Color::srgb(0.45, 0.96, 1.0),
+                    display: Display::None,
+                },
             );
             spawn_marked_hud_btn(
                 card,
                 HubInspectorRecallButton,
-                UiAction::RecallHubGarrisonToWing,
-                UiButtonStyle::subtle(),
-                "RECALL TO WING",
-                10.5,
-                UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
-                Color::srgb(0.84, 0.96, 1.0),
-                Display::Flex,
+                HudButtonSpec {
+                    action: UiAction::RecallHubGarrisonToWing,
+                    style: UiButtonStyle::subtle(),
+                    label: "RECALL TO WING",
+                    font_size: 10.5,
+                    padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                    text_color: Color::srgb(0.84, 0.96, 1.0),
+                    display: Display::Flex,
+                },
             );
 
             spawn_label(card, "RESERVES", 10.0, Color::srgb(0.45, 0.96, 1.0));
@@ -364,25 +374,29 @@ pub(super) fn spawn_hub_inspector_card(commands: &mut Commands, settings: &Displ
                 card,
                 HubInspectorRepairButton,
                 HubInspectorRepairText,
-                UiAction::RepairSelectedHub,
-                UiButtonStyle::emerald(),
-                "REPAIR",
-                10.5,
-                UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
-                Color::srgb(0.45, 1.0, 0.72),
-                Display::None,
+                HudButtonSpec {
+                    action: UiAction::RepairSelectedHub,
+                    style: UiButtonStyle::emerald(),
+                    label: "REPAIR",
+                    font_size: 10.5,
+                    padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                    text_color: Color::srgb(0.45, 1.0, 0.72),
+                    display: Display::None,
+                },
             );
             spawn_marked_text_btn(
                 card,
                 HubInspectorUpgradeButton,
                 HubInspectorUpgradeText,
-                UiAction::UpgradeSelectedHub,
-                UiButtonStyle::amber(),
-                "UPGRADE TO TIER 2",
-                10.5,
-                UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
-                Color::srgb(1.0, 0.94, 0.65),
-                Display::Flex,
+                HudButtonSpec {
+                    action: UiAction::UpgradeSelectedHub,
+                    style: UiButtonStyle::amber(),
+                    label: "UPGRADE TO TIER 2",
+                    font_size: 10.5,
+                    padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                    text_color: Color::srgb(1.0, 0.94, 0.65),
+                    display: Display::Flex,
+                },
             );
             spawn_styled_button_with(
                 card,
@@ -484,13 +498,15 @@ pub(super) fn spawn_factory_inspector_card(commands: &mut Commands, settings: &D
                     spawn_marked_hud_btn(
                         row,
                         FactoryForgeRecipeBtn(recipe),
-                        UiAction::SetSelectedForgeRecipe(recipe),
-                        UiButtonStyle::subtle(),
-                        recipe.short_label(),
-                        10.0,
-                        UiRect::axes(Val::Px(6.0), Val::Px(3.0)),
-                        Color::srgb(0.92, 0.96, 1.0),
-                        Display::Flex,
+                        HudButtonSpec {
+                            action: UiAction::SetSelectedForgeRecipe(recipe),
+                            style: UiButtonStyle::subtle(),
+                            label: recipe.short_label(),
+                            font_size: 10.0,
+                            padding: UiRect::axes(Val::Px(6.0), Val::Px(3.0)),
+                            text_color: Color::srgb(0.92, 0.96, 1.0),
+                            display: Display::Flex,
+                        },
                     );
                 }
             });
@@ -511,13 +527,15 @@ pub(super) fn spawn_factory_inspector_card(commands: &mut Commands, settings: &D
                     spawn_marked_hud_btn(
                         row,
                         FactoryShipyardRecipeBtn(recipe),
-                        UiAction::SetSelectedShipyardRecipe(recipe),
-                        UiButtonStyle::subtle(),
-                        recipe.short_label(),
-                        10.0,
-                        UiRect::axes(Val::Px(7.0), Val::Px(3.0)),
-                        Color::srgb(0.92, 0.96, 1.0),
-                        Display::Flex,
+                        HudButtonSpec {
+                            action: UiAction::SetSelectedShipyardRecipe(recipe),
+                            style: UiButtonStyle::subtle(),
+                            label: recipe.short_label(),
+                            font_size: 10.0,
+                            padding: UiRect::axes(Val::Px(7.0), Val::Px(3.0)),
+                            text_color: Color::srgb(0.92, 0.96, 1.0),
+                            display: Display::Flex,
+                        },
                     );
                 }
             });
@@ -538,25 +556,29 @@ pub(super) fn spawn_factory_inspector_card(commands: &mut Commands, settings: &D
                     row,
                     FactoryPauseButton,
                     FactoryPauseButtonText,
-                    UiAction::ToggleSelectedFactoryPaused,
-                    UiButtonStyle::subtle(),
-                    "[PAUSE]",
-                    10.0,
-                    UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
-                    Color::srgb(1.0, 0.90, 0.55),
-                    Display::Flex,
+                    HudButtonSpec {
+                        action: UiAction::ToggleSelectedFactoryPaused,
+                        style: UiButtonStyle::subtle(),
+                        label: "[PAUSE]",
+                        font_size: 10.0,
+                        padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+                        text_color: Color::srgb(1.0, 0.90, 0.55),
+                        display: Display::Flex,
+                    },
                 );
                 spawn_marked_text_btn(
                     row,
                     FactoryOutputModeButton,
                     FactoryOutputModeButtonText,
-                    UiAction::ToggleSelectedShipyardOutputMode,
-                    UiButtonStyle::primary(),
-                    "[OUTPUT: RESERVE]",
-                    10.0,
-                    UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
-                    Color::srgb(0.45, 0.96, 1.0),
-                    Display::Flex,
+                    HudButtonSpec {
+                        action: UiAction::ToggleSelectedShipyardOutputMode,
+                        style: UiButtonStyle::primary(),
+                        label: "[OUTPUT: RESERVE]",
+                        font_size: 10.0,
+                        padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+                        text_color: Color::srgb(0.45, 0.96, 1.0),
+                        display: Display::Flex,
+                    },
                 );
             });
 
@@ -564,13 +586,15 @@ pub(super) fn spawn_factory_inspector_card(commands: &mut Commands, settings: &D
                 card,
                 FactoryInspectorRepairButton,
                 FactoryInspectorRepairText,
-                UiAction::RepairSelectedFactory,
-                UiButtonStyle::emerald(),
-                "REPAIR",
-                10.5,
-                UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
-                Color::srgb(0.45, 1.0, 0.72),
-                Display::None,
+                HudButtonSpec {
+                    action: UiAction::RepairSelectedFactory,
+                    style: UiButtonStyle::emerald(),
+                    label: "REPAIR",
+                    font_size: 10.5,
+                    padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                    text_color: Color::srgb(0.45, 1.0, 0.72),
+                    display: Display::None,
+                },
             );
             spawn_styled_button_with(
                 card,
@@ -584,63 +608,39 @@ pub(super) fn spawn_factory_inspector_card(commands: &mut Commands, settings: &D
         });
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct HudButtonSpec<'a> {
+    pub action: UiAction,
+    pub style: UiButtonStyle,
+    pub label: &'a str,
+    pub font_size: f32,
+    pub padding: UiRect,
+    pub text_color: Color,
+    pub display: Display,
+}
+
 pub(super) fn spawn_marked_hud_btn(
     parent: &mut ChildSpawnerCommands,
     marker: impl Bundle,
-    action: UiAction,
-    style: UiButtonStyle,
-    label: &str,
-    font_size: f32,
-    padding: UiRect,
-    text_color: Color,
-    display: Display,
+    spec: HudButtonSpec<'_>,
 ) {
-    parent
-        .spawn((
-            marker,
-            UiButton,
-            Hovered::default(),
-            action,
-            style,
-            UiTransform::IDENTITY,
-            Node {
-                padding,
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::all(Val::Px(4.0)),
-                justify_content: JustifyContent::Center,
-                display,
-                ..default()
-            },
-            BackgroundColor(style.normal_bg),
-            BorderColor::all(style.normal_border),
-        ))
-        .with_children(|btn| {
-            btn.spawn((
-                Pickable::IGNORE,
-                Text::new(label),
-                TextFont {
-                    font_size: FontSize::Px(font_size),
-                    ..default()
-                },
-                TextColor(text_color),
-            ));
-        });
+    spawn_marked_text_btn(parent, marker, (), spec);
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn spawn_marked_text_btn<M: Component, T: Component>(
+pub(super) fn spawn_marked_text_btn(
     parent: &mut ChildSpawnerCommands,
-    btn_marker: M,
-    text_marker: T,
-    action: UiAction,
-    style: UiButtonStyle,
-    label: &str,
-    font_size: f32,
-    padding: UiRect,
-    text_color: Color,
-    display: Display,
+    btn_marker: impl Bundle,
+    text_marker: impl Bundle,
+    spec: HudButtonSpec<'_>,
 ) {
+    let HudButtonSpec {
+        action,
+        style,
+        label,
+        font_size,
+        padding,
+        text_color,
+        display,
+    } = spec;
     parent
         .spawn((
             btn_marker,

@@ -224,25 +224,37 @@ pub struct FactoryCycleStep {
     pub ore_consumed: u32,
 }
 
+/// Input parameters for [`step_factory_cycle`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FactoryCycleInput {
+    pub kind: FactoryKind,
+    pub shipyard_recipe: ShipyardRecipe,
+    pub current_progress: f32,
+    pub dt_secs: f32,
+    pub has_power: bool,
+    pub paused: bool,
+    pub available_ore: u32,
+    pub has_output_capacity: bool,
+}
+
 /// Pure factory cycle stepper shared between active-sector and off-screen production.
 ///
 /// - Freezes progress unchanged whenever unpowered, paused, capped, or lacking Ore for a cycle
 ///   (never banks progress while starved/paused/capped).
 /// - Preserves fractional overshoot across cycles while Ore remains available for the next cycle;
 ///   resets excess fractional progress to `0.0` if Ore runs out immediately after completing a cycle.
-#[allow(clippy::too_many_arguments)]
 #[must_use]
-pub fn step_factory_cycle(
-    kind: FactoryKind,
-    _forge_recipe: ForgeRecipe,
-    shipyard_recipe: ShipyardRecipe,
-    current_progress: f32,
-    dt_secs: f32,
-    has_power: bool,
-    paused: bool,
-    available_ore: u32,
-    has_output_capacity: bool,
-) -> FactoryCycleStep {
+pub fn step_factory_cycle(input: FactoryCycleInput) -> FactoryCycleStep {
+    let FactoryCycleInput {
+        kind,
+        shipyard_recipe,
+        current_progress,
+        dt_secs,
+        has_power,
+        paused,
+        available_ore,
+        has_output_capacity,
+    } = input;
     let safe_progress = if current_progress.is_finite() {
         current_progress.clamp(0.0, 0.999_999)
     } else {
@@ -651,63 +663,59 @@ mod tests {
     #[test]
     fn step_factory_cycle_freezes_when_blocked_and_preserves_overshoot() {
         // Paused or starved freezes progress without banking 0.99
-        let paused = step_factory_cycle(
-            FactoryKind::ScrapSmelter,
-            ForgeRecipe::default(),
-            ShipyardRecipe::default(),
-            0.40,
-            10.0,
-            true,
-            true,
-            100,
-            true,
-        );
+        let paused = step_factory_cycle(FactoryCycleInput {
+            kind: FactoryKind::ScrapSmelter,
+            shipyard_recipe: ShipyardRecipe::default(),
+            current_progress: 0.40,
+            dt_secs: 10.0,
+            has_power: true,
+            paused: true,
+            available_ore: 100,
+            has_output_capacity: true,
+        });
         assert_eq!(paused.completed_cycles, 0);
         assert_eq!(paused.ore_consumed, 0);
         assert!((paused.next_progress - 0.40).abs() < 1e-6);
 
-        let starved = step_factory_cycle(
-            FactoryKind::ScrapSmelter,
-            ForgeRecipe::default(),
-            ShipyardRecipe::default(),
-            0.25,
-            20.0,
-            true,
-            false,
-            10,
-            true,
-        );
+        let starved = step_factory_cycle(FactoryCycleInput {
+            kind: FactoryKind::ScrapSmelter,
+            shipyard_recipe: ShipyardRecipe::default(),
+            current_progress: 0.25,
+            dt_secs: 20.0,
+            has_power: true,
+            paused: false,
+            available_ore: 10,
+            has_output_capacity: true,
+        });
         assert_eq!(starved.completed_cycles, 0);
         assert!((starved.next_progress - 0.25).abs() < 1e-6);
 
         // Supplied Smelter (8s cycle, 25 Ore) stepped for 20s with 100 Ore -> 2 cycles + 0.5 overshoot
-        let supplied = step_factory_cycle(
-            FactoryKind::ScrapSmelter,
-            ForgeRecipe::default(),
-            ShipyardRecipe::default(),
-            0.0,
-            20.0,
-            true,
-            false,
-            100,
-            true,
-        );
+        let supplied = step_factory_cycle(FactoryCycleInput {
+            kind: FactoryKind::ScrapSmelter,
+            shipyard_recipe: ShipyardRecipe::default(),
+            current_progress: 0.0,
+            dt_secs: 20.0,
+            has_power: true,
+            paused: false,
+            available_ore: 100,
+            has_output_capacity: true,
+        });
         assert_eq!(supplied.completed_cycles, 2);
         assert_eq!(supplied.ore_consumed, 50);
         assert!((supplied.next_progress - 0.5).abs() < 1e-5);
 
         // Supplied for exactly 1 cycle (25 Ore) stepped for 20s -> 1 cycle, no banked progress while starved
-        let exact = step_factory_cycle(
-            FactoryKind::ScrapSmelter,
-            ForgeRecipe::default(),
-            ShipyardRecipe::default(),
-            0.0,
-            20.0,
-            true,
-            false,
-            25,
-            true,
-        );
+        let exact = step_factory_cycle(FactoryCycleInput {
+            kind: FactoryKind::ScrapSmelter,
+            shipyard_recipe: ShipyardRecipe::default(),
+            current_progress: 0.0,
+            dt_secs: 20.0,
+            has_power: true,
+            paused: false,
+            available_ore: 25,
+            has_output_capacity: true,
+        });
         assert_eq!(exact.completed_cycles, 1);
         assert_eq!(exact.ore_consumed, 25);
         assert_eq!(exact.next_progress, 0.0);

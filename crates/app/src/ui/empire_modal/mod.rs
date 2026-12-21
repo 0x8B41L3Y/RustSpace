@@ -19,18 +19,28 @@ use super::widgets::{
 };
 use super::{EmpireTab, UiAction, UiState};
 
-#[allow(clippy::too_many_arguments)]
-pub(in super::super) fn spawn_empire_modal(
-    commands: &mut Commands,
-    ui_state: &UiState,
-    cache: &EmpireOverviewCache,
-    transit: &FleetTransitRegistry,
-    reserve_state: &EmpireReserveState,
-    sector_registry: &SectorRegistry,
-    defense_state: &DefenseWaveState,
-    conquest_state: &ConquestState,
-    live_siege_sector: Option<SectorId>,
-) {
+pub(in super::super) struct EmpireModalData<'a> {
+    pub ui_state: &'a UiState,
+    pub cache: &'a EmpireOverviewCache,
+    pub transit: &'a FleetTransitRegistry,
+    pub reserve_state: &'a EmpireReserveState,
+    pub sector_registry: &'a SectorRegistry,
+    pub defense_state: &'a DefenseWaveState,
+    pub conquest_state: &'a ConquestState,
+    pub live_siege_sector: Option<SectorId>,
+}
+
+pub(in super::super) fn spawn_empire_modal(commands: &mut Commands, data: &EmpireModalData<'_>) {
+    let EmpireModalData {
+        ui_state,
+        cache,
+        transit,
+        reserve_state,
+        sector_registry,
+        defense_state,
+        conquest_state,
+        live_siege_sector,
+    } = *data;
     spawn_modal_shell(
         commands,
         ModalShellConfig::medium("EMPIRE COMMAND DASHBOARD", 90.0, 880.0),

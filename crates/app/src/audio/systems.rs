@@ -76,28 +76,32 @@ pub(super) fn play_raid_alert_audio_system(
         );
     }
 }
-#[allow(clippy::too_many_arguments)]
+#[derive(SystemParam)]
+pub(super) struct BossAudioMessages<'w, 's> {
+    telegraph: MessageReader<'w, 's, TelegraphCueMessage>,
+    phase: MessageReader<'w, 's, BossPhaseChangedMessage>,
+    pylon: MessageReader<'w, 's, BossPylonDestroyedMessage>,
+    lockdown: MessageReader<'w, 's, BossLockdownBrokenMessage>,
+    defeated: MessageReader<'w, 's, BossDefeatedMessage>,
+    victory: MessageReader<'w, 's, DefenseGateVictoryMessage>,
+    sh_pylon: MessageReader<'w, 's, StrongholdPylonDestroyedMessage>,
+    sh_barrier: MessageReader<'w, 's, StrongholdBarrierBrokenMessage>,
+    sh_core: MessageReader<'w, 's, StrongholdCoreDestroyedMessage>,
+    liberated: MessageReader<'w, 's, SectorLiberatedMessage>,
+}
+
 pub(super) fn play_boss_and_telegraph_audio_system(
     mut commands: Commands,
     time: Res<Time<Real>>,
     settings: Res<AppSettings>,
     assets: Res<SynthAudioAssets>,
     mut cooldowns: ResMut<AudioCooldowns>,
-    mut telegraph_msgs: MessageReader<TelegraphCueMessage>,
-    mut phase_msgs: MessageReader<BossPhaseChangedMessage>,
-    mut pylon_msgs: MessageReader<BossPylonDestroyedMessage>,
-    mut lockdown_msgs: MessageReader<BossLockdownBrokenMessage>,
-    mut defeated_msgs: MessageReader<BossDefeatedMessage>,
-    mut victory_msgs: MessageReader<DefenseGateVictoryMessage>,
-    mut sh_pylon_msgs: MessageReader<StrongholdPylonDestroyedMessage>,
-    mut sh_barrier_msgs: MessageReader<StrongholdBarrierBrokenMessage>,
-    mut sh_core_msgs: MessageReader<StrongholdCoreDestroyedMessage>,
-    mut liberated_msgs: MessageReader<SectorLiberatedMessage>,
+    mut msgs: BossAudioMessages,
 ) {
     let now = time.elapsed_secs();
     let audio = &settings.audio;
 
-    if drain_any(&mut telegraph_msgs) {
+    if drain_any(&mut msgs.telegraph) {
         try_play_sound(
             &mut commands,
             audio,
@@ -107,7 +111,7 @@ pub(super) fn play_boss_and_telegraph_audio_system(
             SoundId::TelegraphWarn,
         );
     }
-    if drain_any(&mut phase_msgs) {
+    if drain_any(&mut msgs.phase) {
         try_play_sound(
             &mut commands,
             audio,
@@ -117,10 +121,10 @@ pub(super) fn play_boss_and_telegraph_audio_system(
             SoundId::BossPhaseShift,
         );
     }
-    if drain_any(&mut pylon_msgs)
-        | drain_any(&mut lockdown_msgs)
-        | drain_any(&mut sh_pylon_msgs)
-        | drain_any(&mut sh_barrier_msgs)
+    if drain_any(&mut msgs.pylon)
+        | drain_any(&mut msgs.lockdown)
+        | drain_any(&mut msgs.sh_pylon)
+        | drain_any(&mut msgs.sh_barrier)
     {
         try_play_sound(
             &mut commands,
@@ -131,7 +135,7 @@ pub(super) fn play_boss_and_telegraph_audio_system(
             SoundId::PylonShatter,
         );
     }
-    if drain_any(&mut defeated_msgs) | drain_any(&mut sh_core_msgs) {
+    if drain_any(&mut msgs.defeated) | drain_any(&mut msgs.sh_core) {
         try_play_sound(
             &mut commands,
             audio,
@@ -141,7 +145,7 @@ pub(super) fn play_boss_and_telegraph_audio_system(
             SoundId::BossDefeated,
         );
     }
-    if drain_any(&mut victory_msgs) | drain_any(&mut liberated_msgs) {
+    if drain_any(&mut msgs.victory) | drain_any(&mut msgs.liberated) {
         try_play_sound(
             &mut commands,
             audio,
@@ -179,17 +183,28 @@ pub(super) struct CombatAudioMessages<'w, 's> {
     transit_arrived: MessageReader<'w, 's, TransitSquadArrivedMessage>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(SystemParam)]
+pub(super) struct CombatAudioResources<'w> {
+    time: Res<'w, Time<Real>>,
+    settings: Res<'w, AppSettings>,
+    assets: Res<'w, SynthAudioAssets>,
+    cooldowns: ResMut<'w, AudioCooldowns>,
+    loadout: Res<'w, PlayerLoadout>,
+}
+
 pub(super) fn play_combat_and_world_audio_system(
     mut commands: Commands,
-    time: Res<Time<Real>>,
-    settings: Res<AppSettings>,
-    assets: Res<SynthAudioAssets>,
-    mut cooldowns: ResMut<AudioCooldowns>,
-    loadout: Res<PlayerLoadout>,
+    res: CombatAudioResources,
     added_rockets: Query<Entity, Added<HomingRocket>>,
     mut msgs: CombatAudioMessages,
 ) {
+    let CombatAudioResources {
+        time,
+        settings,
+        assets,
+        mut cooldowns,
+        loadout,
+    } = res;
     let now = time.elapsed_secs();
     let audio = &settings.audio;
 

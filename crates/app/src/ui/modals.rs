@@ -171,10 +171,16 @@ pub(super) fn handle_ui_hotkeys(
     }
 }
 
+type HoverSoundQuery<'w, 's> = Query<
+    'w,
+    's,
+    (Ref<'static, Hovered>, &'static UiButtonStyle),
+    (Changed<Hovered>, With<UiButton>),
+>;
+
 /// Emits a soft UI hover tick only on the newly-hovered rising edge of enabled buttons.
-#[allow(clippy::type_complexity)]
 pub(super) fn play_ui_hover_sound_system(
-    hovered_q: Query<(Ref<Hovered>, &UiButtonStyle), (Changed<Hovered>, With<UiButton>)>,
+    hovered_q: HoverSoundQuery,
     mut ui_sound: MessageWriter<UiSoundEvent>,
 ) {
     if hovered_q
@@ -232,18 +238,29 @@ pub(crate) struct ModalRebuildResources<'w> {
     quest_state: Res<'w, QuestState>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct ModalRebuildQueries<'w, 's> {
+    player_q: Query<'w, 's, (&'static Position2D, &'static LastHitTime), With<Player>>,
+    fleet_q: Query<'w, 's, (&'static FleetUnit, &'static Health, &'static Shield)>,
+    hubs_q: Query<'w, 's, &'static Health, With<sim::MiningHub>>,
+    sh_cores_q: Query<'w, 's, (&'static StrongholdCore, &'static Health)>,
+    existing_modal_q: Query<'w, 's, Entity, With<ModalRoot>>,
+}
+
 pub(crate) fn rebuild_modal_if_dirty(
     mut commands: Commands,
     mut ui_state: ResMut<UiState>,
     res: ModalRebuildResources,
-    player_q: Query<(&Position2D, &LastHitTime), With<Player>>,
-    fleet_q: Query<(&FleetUnit, &Health, &Shield)>,
-    hubs_q: Query<&Health, With<sim::MiningHub>>,
-    sh_cores_q: Query<(&StrongholdCore, &Health)>,
+    q: ModalRebuildQueries,
     mut tracker: Local<ModalRebuildTracker>,
-    existing_modal_q: Query<Entity, With<ModalRoot>>,
 ) {
+    let ModalRebuildQueries {
+        player_q,
+        fleet_q,
+        hubs_q,
+        sh_cores_q,
+        existing_modal_q,
+    } = q;
     let active_modal = ui_state.active_modal;
     match active_modal {
         ActiveModal::None => {}
@@ -349,13 +366,15 @@ pub(crate) fn rebuild_modal_if_dirty(
                 );
                 shop::spawn_shop_modal(
                     &mut commands,
-                    ui_state.shop_tab,
-                    &res.progression,
-                    &res.loadout,
-                    &res.ammo,
-                    &roster,
-                    live_supply,
-                    can_switch_modulator,
+                    &shop::ShopModalData {
+                        active_tab: ui_state.shop_tab,
+                        progression: &res.progression,
+                        loadout: &res.loadout,
+                        ammo: &res.ammo,
+                        fleet_roster: &roster,
+                        live_supply,
+                        can_switch_modulator,
+                    },
                 );
             } else {
                 hangar::spawn_hangar_modal(
@@ -384,14 +403,16 @@ pub(crate) fn rebuild_modal_if_dirty(
                 .map(|(core, _)| core.sector);
             empire_modal::spawn_empire_modal(
                 &mut commands,
-                &ui_state,
-                &res.empire_cache,
-                &res.transit_registry,
-                &res.reserve_state,
-                &res.sector_registry,
-                &res.defense_state,
-                &res.conquest_state,
-                live_siege_sector,
+                &empire_modal::EmpireModalData {
+                    ui_state: &ui_state,
+                    cache: &res.empire_cache,
+                    transit: &res.transit_registry,
+                    reserve_state: &res.reserve_state,
+                    sector_registry: &res.sector_registry,
+                    defense_state: &res.defense_state,
+                    conquest_state: &res.conquest_state,
+                    live_siege_sector,
+                },
             );
         }
         ActiveModal::Quests => {

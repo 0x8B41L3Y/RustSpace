@@ -34,31 +34,72 @@ fn floats_differ<const N: usize>(a: [f32; N], b: [f32; N]) -> bool {
     (0..N).any(|i| (a[i] - b[i]).abs() > 1e-3)
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[derive(bevy::ecs::system::SystemParam)]
+pub(in super::super) struct MinimapUpdateResources<'w> {
+    time: Res<'w, Time>,
+    paused: Res<'w, SimPaused>,
+    config: Res<'w, WorldConfig>,
+    settings: Res<'w, AppSettings>,
+    player_input: Res<'w, PlayerInput>,
+    pool: ResMut<'w, MinimapBlipPool>,
+}
+
+type MinimapContainerQ<'w, 's> = Query<'w, 's, (Entity, &'static mut Node), With<MinimapContainer>>;
+type MinimapSafeZoneQ<'w, 's> = Query<'w, 's, &'static mut Node, With<MinimapSafeZoneBox>>;
+type MinimapViewportQ<'w, 's> = Query<'w, 's, &'static mut Node, With<MinimapViewportBox>>;
+type MinimapPlayerDotQ<'w, 's> = Query<'w, 's, &'static mut Node, With<MinimapPlayerDot>>;
+type MinimapBlipSlotQ<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Node,
+        &'static mut BackgroundColor,
+        &'static mut BorderColor,
+    ),
+    With<MinimapBlipSlot>,
+>;
+type MinimapWaypointMarkerQ<'w, 's> =
+    Query<'w, 's, (&'static mut Node, &'static mut BorderColor), With<MinimapWaypointMarker>>;
+type MinimapWaypointLineQ<'w, 's> =
+    Query<'w, 's, (&'static mut Node, &'static mut UiTransform), With<MinimapWaypointLine>>;
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub(in super::super) struct MinimapAuxQueries<'w, 's> {
+    camera_q: Query<'w, 's, (&'static Transform, &'static Projection), With<Camera2d>>,
+    resize_btn_q: Query<'w, 's, (&'static MinimapResizeButton, &'static mut UiButtonStyle)>,
+    resize_txt_q: Query<'w, 's, (&'static MinimapResizeButtonText, &'static mut TextColor)>,
+}
+
 pub(in super::super) fn update_minimap(
     mut commands: Commands,
-    time: Res<Time>,
-    paused: Res<SimPaused>,
+    res: MinimapUpdateResources,
     mut sim_time: Local<f32>,
-    config: Res<WorldConfig>,
-    settings: Res<AppSettings>,
-    player_input: Res<PlayerInput>,
-    mut pool: ResMut<MinimapBlipPool>,
     mut scratch: Local<MinimapScratch>,
     world_q: MinimapWorldQueries,
-    camera_q: Query<(&Transform, &Projection), With<Camera2d>>,
-    mut resize_btn_q: Query<(&MinimapResizeButton, &mut UiButtonStyle)>,
-    mut resize_txt_q: Query<(&MinimapResizeButtonText, &mut TextColor)>,
+    aux_q: MinimapAuxQueries,
     mut ui_nodes_q: ParamSet<(
-        Query<(Entity, &mut Node), With<MinimapContainer>>,
-        Query<&mut Node, With<MinimapSafeZoneBox>>,
-        Query<&mut Node, With<MinimapViewportBox>>,
-        Query<&mut Node, With<MinimapPlayerDot>>,
-        Query<(&mut Node, &mut BackgroundColor, &mut BorderColor), With<MinimapBlipSlot>>,
-        Query<(&mut Node, &mut BorderColor), With<MinimapWaypointMarker>>,
-        Query<(&mut Node, &mut UiTransform), With<MinimapWaypointLine>>,
+        MinimapContainerQ,
+        MinimapSafeZoneQ,
+        MinimapViewportQ,
+        MinimapPlayerDotQ,
+        MinimapBlipSlotQ,
+        MinimapWaypointMarkerQ,
+        MinimapWaypointLineQ,
     )>,
 ) {
+    let MinimapUpdateResources {
+        time,
+        paused,
+        config,
+        settings,
+        player_input,
+        mut pool,
+    } = res;
+    let MinimapAuxQueries {
+        camera_q,
+        mut resize_btn_q,
+        mut resize_txt_q,
+    } = aux_q;
     if !paused.0 {
         *sim_time += time.delta_secs();
     }

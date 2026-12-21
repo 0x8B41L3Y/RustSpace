@@ -329,25 +329,39 @@ pub(super) fn sync_minimap_safe_zone(
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub(in super::super) struct MinimapPanResources<'w> {
+    mouse_buttons: Res<'w, ButtonInput<MouseButton>>,
+    control_mode: Res<'w, ControlMode>,
+    ui_state: Res<'w, UiState>,
+    settings: Res<'w, AppSettings>,
+    config: Res<'w, WorldConfig>,
+    pan_state: ResMut<'w, MinimapPanState>,
+    live_cam: ResMut<'w, LiveCameraState>,
+    player_input: ResMut<'w, PlayerInput>,
+}
+
 /// Handles minimap pointer interaction in both modes:
 /// - **Tactical Command:** click/drag pans the tactical camera focus.
 /// - **Pilot Mode:** click/drag sets the flagship autopilot waypoint.
 ///
 /// Runs in `AppSet::Input` before `bridge_os_input` so world clicks/weapons/drags are blocked cleanly.
-#[allow(clippy::too_many_arguments)]
 pub(in super::super) fn minimap_click_to_pan_system(
-    mouse_buttons: Res<ButtonInput<MouseButton>>,
-    control_mode: Res<ControlMode>,
-    ui_state: Res<UiState>,
-    settings: Res<AppSettings>,
-    config: Res<WorldConfig>,
-    mut pan_state: ResMut<MinimapPanState>,
-    mut live_cam: ResMut<LiveCameraState>,
-    mut player_input: ResMut<PlayerInput>,
+    res: MinimapPanResources,
     window_q: Query<&Window, With<PrimaryWindow>>,
     map_q: Query<(&ComputedNode, &UiGlobalTransform, &Hovered), With<MinimapContainer>>,
     resize_btn_q: Query<&Hovered, With<MinimapResizeButton>>,
 ) {
+    let MinimapPanResources {
+        mouse_buttons,
+        control_mode,
+        ui_state,
+        settings,
+        config,
+        mut pan_state,
+        mut live_cam,
+        mut player_input,
+    } = res;
     if ui_state.active_modal != ActiveModal::None {
         pan_state.cancel();
         return;

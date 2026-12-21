@@ -79,19 +79,31 @@ pub(super) fn spawn_toast_container(mut commands: Commands) {
     ));
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct ToastSources<'w, 's> {
+    toast_msgs: MessageReader<'w, 's, UiToastMessage>,
+    destroyed_msgs: MessageReader<'w, 's, PlayerDestroyedMessage>,
+    sector_msgs: MessageReader<'w, 's, SectorChangedMessage>,
+    loot_msgs: MessageReader<'w, 's, LootCollectedMessage>,
+    transit_msgs: MessageReader<'w, 's, TransitSquadArrivedMessage>,
+    pending_quest_toasts: ResMut<'w, PendingQuestToasts>,
+}
+
 pub(super) fn handle_toast_messages_system(
     mut commands: Commands,
     mut seq: ResMut<ToastSequence>,
-    mut toast_msgs: MessageReader<UiToastMessage>,
-    mut destroyed_msgs: MessageReader<PlayerDestroyedMessage>,
-    mut sector_msgs: MessageReader<SectorChangedMessage>,
-    mut loot_msgs: MessageReader<LootCollectedMessage>,
-    mut transit_msgs: MessageReader<TransitSquadArrivedMessage>,
-    mut pending_quest_toasts: ResMut<PendingQuestToasts>,
+    sources: ToastSources,
     container_q: Query<Entity, With<ToastContainer>>,
     existing_q: Query<(Entity, &ToastItem)>,
 ) {
+    let ToastSources {
+        mut toast_msgs,
+        mut destroyed_msgs,
+        mut sector_msgs,
+        mut loot_msgs,
+        mut transit_msgs,
+        mut pending_quest_toasts,
+    } = sources;
     let Ok(container) = container_q.single() else {
         return;
     };
@@ -229,18 +241,19 @@ pub(super) fn handle_toast_messages_system(
     });
 }
 
-#[allow(clippy::type_complexity)]
+type ToastAnimRow = (
+    Entity,
+    &'static mut ToastItem,
+    &'static mut BackgroundColor,
+    &'static mut BorderColor,
+    &'static mut UiTransform,
+    &'static Children,
+);
+
 pub(super) fn animate_toasts_system(
     mut commands: Commands,
     time: Res<Time>,
-    mut toasts_q: Query<(
-        Entity,
-        &mut ToastItem,
-        &mut BackgroundColor,
-        &mut BorderColor,
-        &mut UiTransform,
-        &Children,
-    )>,
+    mut toasts_q: Query<ToastAnimRow>,
     mut text_q: Query<&mut TextColor, With<ToastText>>,
 ) {
     let dt = time.delta_secs();

@@ -16,24 +16,46 @@ use crate::gizmos::compute_visible_aabb_with_margin;
 
 const CULL_MARGIN_PX: f32 = 220.0;
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+type BossGizmoRow = (
+    &'static Boss,
+    &'static Position2D,
+    &'static Health,
+    &'static Shield,
+    Option<&'static BossSweepingBeam>,
+);
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct BossGizmoQueries<'w, 's> {
+    camera_q: Query<'w, 's, (&'static Transform, &'static Projection), With<Camera2d>>,
+    lunge_q: Query<'w, 's, (&'static Position2D, &'static SwarmerLunge), With<Alien>>,
+    barrage_q: Query<'w, 's, (&'static Position2D, &'static JuggernautBarrage), With<Alien>>,
+    boss_q: Query<'w, 's, BossGizmoRow>,
+    pylon_q: Query<
+        'w,
+        's,
+        (
+            &'static BossShieldPylon,
+            &'static Position2D,
+            &'static Health,
+            &'static Shield,
+        ),
+    >,
+}
+
 pub fn draw_boss_and_telegraph_gizmos(
     time: Res<Time>,
     paused: Res<SimPaused>,
     mut sim_time: Local<f32>,
     mut gizmos: Gizmos,
-    camera_q: Query<(&Transform, &Projection), With<Camera2d>>,
-    lunge_q: Query<(&Position2D, &SwarmerLunge), With<Alien>>,
-    barrage_q: Query<(&Position2D, &JuggernautBarrage), With<Alien>>,
-    boss_q: Query<(
-        &Boss,
-        &Position2D,
-        &Health,
-        &Shield,
-        Option<&BossSweepingBeam>,
-    )>,
-    pylon_q: Query<(&BossShieldPylon, &Position2D, &Health, &Shield)>,
+    q: BossGizmoQueries,
 ) {
+    let BossGizmoQueries {
+        camera_q,
+        lunge_q,
+        barrage_q,
+        boss_q,
+        pylon_q,
+    } = q;
     if !paused.0 {
         *sim_time += time.delta_secs();
     }

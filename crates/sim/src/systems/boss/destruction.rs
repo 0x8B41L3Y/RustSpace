@@ -38,22 +38,32 @@ type PylonDestructQuery<'w, 's> = Query<
     (Without<Boss>, Without<Player>),
 >;
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct BossDestructResources<'w> {
+    active_sector: Res<'w, ActiveSector>,
+    config: Res<'w, WorldConfig>,
+    rng: ResMut<'w, SimRng>,
+    progression: ResMut<'w, PlayerProgression>,
+    boss_defeated_msgs: MessageWriter<'w, BossDefeatedMessage>,
+    pylon_destroyed_msgs: MessageWriter<'w, BossPylonDestroyedMessage>,
+}
+
 /// Processes destroyed [`BossShieldPylon`]s and [`Boss`]es, awarding rewards, spawning cargo drops,
 /// emitting boss-defeated events, and cleaning up orphaned pylons.
-#[allow(clippy::too_many_arguments)]
 pub fn boss_and_pylon_destruction_system(
     mut commands: Commands,
-    active_sector: Res<ActiveSector>,
-    config: Res<WorldConfig>,
-    mut rng: ResMut<SimRng>,
-    mut progression: ResMut<PlayerProgression>,
-    mut boss_defeated_msgs: MessageWriter<BossDefeatedMessage>,
-    mut pylon_destroyed_msgs: MessageWriter<BossPylonDestroyedMessage>,
+    mut res: BossDestructResources,
     boss_q: Query<(Entity, &Boss, &Position2D, &Health), Without<Player>>,
     pylon_q: PylonDestructQuery,
     mut player_q: Query<(&mut Health, &mut Shield), With<Player>>,
     mut scratch: Local<BossDestructScratch>,
 ) {
+    let active_sector = &res.active_sector;
+    let config = &res.config;
+    let rng = &mut res.rng;
+    let progression = &mut res.progression;
+    let boss_defeated_msgs = &mut res.boss_defeated_msgs;
+    let pylon_destroyed_msgs = &mut res.pylon_destroyed_msgs;
     scratch.live_bosses.clear();
     scratch.live_pylons_per_boss.clear();
 

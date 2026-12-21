@@ -411,6 +411,17 @@ pub fn validate_and_normalize_save_data(
             unit.shield = unit.shield.min(stats.shield);
             valid_sweep.push(unit);
         }
+        let max_sweep_target = MAX_SECTOR_FLEET_UNITS as u32;
+        sector_state.sweep_order.target_vanguards = sector_state
+            .sweep_order
+            .target_vanguards
+            .min(max_sweep_target);
+        sector_state.sweep_order.target_aegis =
+            sector_state.sweep_order.target_aegis.min(max_sweep_target);
+        sector_state.sweep_order.target_frigates = sector_state
+            .sweep_order
+            .target_frigates
+            .min(max_sweep_target);
         sector_state.sweep_order.reinforce_threshold_ratio = sector_state
             .sweep_order
             .reinforce_threshold_ratio

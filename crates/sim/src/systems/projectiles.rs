@@ -15,7 +15,10 @@ use crate::messages::{MortarExplodedMessage, RocketExplodedMessage};
 use crate::resources::{PlayerLoadout, SpatialIndex, WorldConfig};
 use crate::{from_bevy_vec2, to_bevy_vec2};
 
-use super::combat::{CombatHitMessages, CombatHitScratch, CombatantHitQuery, apply_combat_hit};
+use super::combat::{
+    CombatHitContext, CombatHitMessages, CombatHitParams, CombatHitScratch, CombatantHitQuery,
+    apply_combat_hit,
+};
 use super::quests::QuestTracker;
 
 const MORTAR_SPLASH_DAMAGE_MULT: f32 = 0.5;
@@ -37,17 +40,21 @@ pub struct HomingRocketScratch {
     hit: CombatHitScratch,
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct ProjectileStepResources<'w> {
+    time: Res<'w, Time<Fixed>>,
+    config: Res<'w, WorldConfig>,
+    loadout: Res<'w, PlayerLoadout>,
+    spatial_index: Res<'w, SpatialIndex>,
+    mortar_messages: MessageWriter<'w, MortarExplodedMessage>,
+}
+
 /// Steps all laser/mortar projectiles and resolves direct, splash, elemental, and thorns hits
 /// against any hostile [`crate::Combatant`] via [`SpatialIndex`].
-#[allow(clippy::too_many_arguments)]
 pub fn step_projectiles_system(
     mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    config: Res<WorldConfig>,
-    loadout: Res<PlayerLoadout>,
-    spatial_index: Res<SpatialIndex>,
+    mut res: ProjectileStepResources,
     mut hit_msgs: CombatHitMessages,
-    mut mortar_messages: MessageWriter<MortarExplodedMessage>,
     mut quest: QuestTracker,
     mut proj_q: Query<(Entity, &mut Position2D, &mut LaserProjectile)>,
     mut combatants_q: CombatantHitQuery,
@@ -57,11 +64,20 @@ pub fn step_projectiles_system(
         return;
     }
 
+    let time = &res.time;
+    let config = &res.config;
+    let loadout = &res.loadout;
+    let spatial_index = &res.spatial_index;
+    let mortar_messages = &mut res.mortar_messages;
     let dt = time.delta_secs();
-    let now_secs = time.elapsed_secs_f64();
     let bounds = config.world_bounds();
-    let player_shield_ratio = loadout.shield_damage_ratio();
-    let thorns_ratio = loadout.thorns_damage_ratio();
+    let hit_ctx = CombatHitContext {
+        now_secs: time.elapsed_secs_f64(),
+        config,
+        player_shield_damage_ratio: loadout.shield_damage_ratio(),
+        player_thorns_ratio: loadout.thorns_damage_ratio(),
+        spatial_index,
+    };
     let scratch = &mut *scratch;
 
     for (proj_entity, mut proj_pos, mut proj) in &mut proj_q {
@@ -110,17 +126,15 @@ pub fn step_projectiles_system(
         let expired = proj.traveled >= proj.max_range;
         if let Some(target_entity) = hit_target
             && apply_combat_hit(
-                proj.faction,
-                proj.owner_entity,
-                target_entity,
-                Some(proj_pos.0 - dir * 16.0),
-                proj.damage,
-                proj.ammo_type,
-                now_secs,
-                &config,
-                player_shield_ratio,
-                thorns_ratio,
-                &spatial_index,
+                CombatHitParams {
+                    attacker_faction: proj.faction,
+                    owner_entity: proj.owner_entity,
+                    target_entity,
+                    hit_origin: Some(proj_pos.0 - dir * 16.0),
+                    damage: proj.damage,
+                    ammo_type: proj.ammo_type,
+                },
+                &hit_ctx,
                 &mut combatants_q,
                 &mut hit_msgs,
                 &mut scratch.hit,
@@ -171,17 +185,15 @@ pub fn step_projectiles_system(
 
             for &splash_entity in &scratch.splash_targets {
                 if apply_combat_hit(
-                    proj.faction,
-                    proj.owner_entity,
-                    splash_entity,
-                    Some(det_pos),
-                    splash_dmg,
-                    proj.ammo_type,
-                    now_secs,
-                    &config,
-                    player_shield_ratio,
-                    thorns_ratio,
-                    &spatial_index,
+                    CombatHitParams {
+                        attacker_faction: proj.faction,
+                        owner_entity: proj.owner_entity,
+                        target_entity: splash_entity,
+                        hit_origin: Some(det_pos),
+                        damage: splash_dmg,
+                        ammo_type: proj.ammo_type,
+                    },
+                    &hit_ctx,
                     &mut combatants_q,
                     &mut hit_msgs,
                     &mut scratch.hit,
@@ -204,16 +216,20 @@ pub fn step_projectiles_system(
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct HomingRocketResources<'w> {
+    time: Res<'w, Time<Fixed>>,
+    config: Res<'w, WorldConfig>,
+    loadout: Res<'w, PlayerLoadout>,
+    spatial_index: Res<'w, SpatialIndex>,
+    rocket_messages: MessageWriter<'w, RocketExplodedMessage>,
+}
+
 /// Steers active homing rockets toward the best hostile [`crate::Combatant`] in cone via
 /// [`SpatialIndex`] and detonates on impact or expiry.
-#[allow(clippy::too_many_arguments)]
 pub fn step_homing_rockets_system(
     mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    config: Res<WorldConfig>,
-    loadout: Res<PlayerLoadout>,
-    spatial_index: Res<SpatialIndex>,
-    mut rocket_messages: MessageWriter<RocketExplodedMessage>,
+    mut res: HomingRocketResources,
     mut hit_msgs: CombatHitMessages,
     mut rocket_q: Query<(Entity, &mut Position2D, &mut Transform, &mut HomingRocket)>,
     mut combatants_q: CombatantHitQuery,
@@ -223,11 +239,20 @@ pub fn step_homing_rockets_system(
         return;
     }
 
+    let time = &res.time;
+    let config = &res.config;
+    let loadout = &res.loadout;
+    let spatial_index = &res.spatial_index;
+    let rocket_messages = &mut res.rocket_messages;
     let dt = time.delta_secs();
-    let now_secs = time.elapsed_secs_f64();
     let bounds = config.world_bounds();
-    let player_shield_ratio = loadout.shield_damage_ratio();
-    let thorns_ratio = loadout.thorns_damage_ratio();
+    let hit_ctx = CombatHitContext {
+        now_secs: time.elapsed_secs_f64(),
+        config,
+        player_shield_damage_ratio: loadout.shield_damage_ratio(),
+        player_thorns_ratio: loadout.thorns_damage_ratio(),
+        spatial_index,
+    };
     let scratch = &mut *scratch;
 
     for (rocket_entity, mut pos, mut transform, mut rocket) in &mut rocket_q {
@@ -306,17 +331,15 @@ pub fn step_homing_rockets_system(
         if let Some(target_entity) = hit_target {
             let approach = Vec2::new(rocket.angle.cos(), rocket.angle.sin());
             apply_combat_hit(
-                rocket.faction,
-                None,
-                target_entity,
-                Some(pos.0 - approach * 16.0),
-                rocket.damage,
-                LaserAmmoType::Plasma,
-                now_secs,
-                &config,
-                player_shield_ratio,
-                thorns_ratio,
-                &spatial_index,
+                CombatHitParams {
+                    attacker_faction: rocket.faction,
+                    owner_entity: None,
+                    target_entity,
+                    hit_origin: Some(pos.0 - approach * 16.0),
+                    damage: rocket.damage,
+                    ammo_type: LaserAmmoType::Plasma,
+                },
+                &hit_ctx,
                 &mut combatants_q,
                 &mut hit_msgs,
                 &mut scratch.hit,

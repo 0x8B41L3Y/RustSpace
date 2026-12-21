@@ -121,21 +121,32 @@ pub fn rebuild_spatial_index_system(
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct SpawnInitialWorldResources<'w> {
+    active_sector: Res<'w, ActiveSector>,
+    loadout: Res<'w, PlayerLoadout>,
+    config: ResMut<'w, WorldConfig>,
+    rng: ResMut<'w, SimRng>,
+    next_alien_id: ResMut<'w, NextAlienId>,
+    next_squad_id: ResMut<'w, NextSquadId>,
+    sector_registry: Res<'w, SectorRegistry>,
+    fleet_state: ResMut<'w, FleetCommandState>,
+    reserve_state: ResMut<'w, EmpireReserveState>,
+    conquest_state: Res<'w, ConquestState>,
+}
+
 /// Spawns the Player ship and populates the initial sector (`FrontierBay`) at `Startup`.
-#[allow(clippy::too_many_arguments)]
-pub fn spawn_initial_world(
-    mut commands: Commands,
-    active_sector: Res<ActiveSector>,
-    loadout: Res<PlayerLoadout>,
-    mut config: ResMut<WorldConfig>,
-    mut rng: ResMut<SimRng>,
-    mut next_alien_id: ResMut<NextAlienId>,
-    mut next_squad_id: ResMut<NextSquadId>,
-    sector_registry: Res<SectorRegistry>,
-    mut fleet_state: ResMut<FleetCommandState>,
-    mut reserve_state: ResMut<EmpireReserveState>,
-    conquest_state: Res<ConquestState>,
-) {
+pub fn spawn_initial_world(mut commands: Commands, mut res: SpawnInitialWorldResources) {
+    let active_sector = &res.active_sector;
+    let loadout = &res.loadout;
+    let config = &mut res.config;
+    let rng = &mut res.rng;
+    let next_alien_id = &mut res.next_alien_id;
+    let next_squad_id = &mut res.next_squad_id;
+    let sector_registry = &res.sector_registry;
+    let fleet_state = &mut res.fleet_state;
+    let reserve_state = &mut res.reserve_state;
+    let conquest_state = &res.conquest_state;
     let spawn_pos = to_bevy_vec2(PLAYER_SPAWN_POSITION);
     commands.spawn((
         Player,
@@ -167,17 +178,19 @@ pub fn spawn_initial_world(
 
     sectors::populate_sector_entities(
         &mut commands,
-        active_sector.current,
-        &mut config,
-        &mut rng,
-        &mut next_alien_id,
-        &mut next_squad_id,
-        &sector_registry,
-        &mut fleet_state,
-        &mut reserve_state,
-        0,
-        false,
-        &conquest_state,
+        sectors::SectorPopulateCtx {
+            sector_id: active_sector.current,
+            config,
+            rng,
+            next_alien_id,
+            next_squad_id,
+            registry: sector_registry,
+            fleet_state,
+            reserve_state,
+            live_wing_count: 0,
+            has_mastery: false,
+            conquest: conquest_state,
+        },
     );
 }
 
@@ -257,22 +270,21 @@ pub(super) fn spawn_alien_entity(
     entity_cmd.id()
 }
 
+type SyncHeadingTags = (
+    Option<&'static Alien>,
+    Option<&'static Boss>,
+    Option<&'static AmbientShip>,
+    Option<&'static FleetUnit>,
+    Option<&'static DefenseTurret>,
+    Option<&'static AlienDefenseTurret>,
+    Option<&'static MiningBot>,
+);
+
 /// Synchronizes authoritative `Position2D` coordinates (and alien / boss / ambient / fleet / turret / bot heading) to Bevy `Transform`.
-#[allow(clippy::type_complexity)]
 pub fn sync_position_to_transform_system(
-    mut query: Query<(
-        &Position2D,
-        &mut Transform,
-        Option<&Alien>,
-        Option<&Boss>,
-        Option<&AmbientShip>,
-        Option<&FleetUnit>,
-        Option<&DefenseTurret>,
-        Option<&AlienDefenseTurret>,
-        Option<&MiningBot>,
-    )>,
+    mut query: Query<(&Position2D, &mut Transform, SyncHeadingTags)>,
 ) {
-    for (pos, mut transform, alien, boss, ambient, fleet_unit, turret, alien_turret, bot) in
+    for (pos, mut transform, (alien, boss, ambient, fleet_unit, turret, alien_turret, bot)) in
         &mut query
     {
         transform.translation.x = pos.0.x;

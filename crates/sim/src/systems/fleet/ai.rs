@@ -75,29 +75,28 @@ impl FleetAiScratch {
     }
 }
 
-#[allow(clippy::type_complexity)]
-pub(super) type FleetCombatantsQuery<'w, 's> = Query<
-    'w,
-    's,
-    (
-        Entity,
-        &'static Combatant,
-        &'static mut Position2D,
-        &'static Health,
-        &'static mut Shield,
-        Option<&'static AimState>,
-        Option<&'static mut FleetUnit>,
-        Option<&'static mut FireCooldown>,
-        Option<&'static mut AlliedShieldTether>,
-        Option<&'static MiningHub>,
-        Option<&'static Boss>,
-        Option<&'static BossShieldPylon>,
-        (
-            Option<&'static StrongholdCore>,
-            Option<&'static StrongholdShieldPylon>,
-        ),
-    ),
->;
+type FleetStrongholdTags = (
+    Option<&'static StrongholdCore>,
+    Option<&'static StrongholdShieldPylon>,
+);
+
+type FleetCombatantRow = (
+    Entity,
+    &'static Combatant,
+    &'static mut Position2D,
+    &'static Health,
+    &'static mut Shield,
+    Option<&'static AimState>,
+    Option<&'static mut FleetUnit>,
+    Option<&'static mut FireCooldown>,
+    Option<&'static mut AlliedShieldTether>,
+    Option<&'static MiningHub>,
+    Option<&'static Boss>,
+    Option<&'static BossShieldPylon>,
+    FleetStrongholdTags,
+);
+
+pub(super) type FleetCombatantsQuery<'w, 's> = Query<'w, 's, FleetCombatantRow>;
 
 #[inline]
 fn enemy_quadrant_bucket(pos: Vec2, rect: Rect) -> usize {
@@ -158,20 +157,31 @@ pub(super) fn find_nearest_hostile_in_radius(
         .map(|(e, p, d_sq)| (e, p, d_sq.sqrt()))
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct FleetAiResources<'w> {
+    time: Res<'w, Time<Fixed>>,
+    config: Res<'w, WorldConfig>,
+    defense_state: Res<'w, DefenseWaveState>,
+    fleet_state: Res<'w, FleetCommandState>,
+    spatial_index: Res<'w, SpatialIndex>,
+}
+
 /// Boid-flocking, order execution, garrison patrol/intercept, weapon firing, and Aegis shield-tether AI
 /// for all [`FleetUnit`]s. Reuses [`SpatialIndex`] and `Local<FleetAiScratch>` buffers for allocation-free
 /// `O(1)` local neighbor & hostile queries with neighbor checks strictly bounded to [`MAX_BOID_NEIGHBORS`].
-#[allow(clippy::too_many_arguments)]
 pub fn fleet_ai_system(
     mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    config: Res<WorldConfig>,
-    defense_state: Res<DefenseWaveState>,
-    fleet_state: Res<FleetCommandState>,
-    spatial_index: Res<SpatialIndex>,
+    res: FleetAiResources,
     mut combatants_q: FleetCombatantsQuery,
     mut scratch: Local<FleetAiScratch>,
 ) {
+    let FleetAiResources {
+        time,
+        config,
+        defense_state,
+        fleet_state,
+        spatial_index,
+    } = res;
     let dt = time.delta_secs();
     let elapsed = time.elapsed_secs();
     let frame_scale = dt * 60.0;

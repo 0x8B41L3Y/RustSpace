@@ -7,8 +7,8 @@ use domain::combat::is_destroyed;
 use domain::empire::AlertSeverity;
 use domain::fleet::{FleetAssignment, MAX_SECTOR_FLEET_UNITS, SavedGarrisonUnit, fleet_unit_stats};
 use domain::industry::{
-    FactoryKind, ForgeRecipe, MINING_HUB_TETHER_RADIUS, ShipyardOutputMode, ShipyardRecipe,
-    StructureKind, best_asteroid_grade_near, factory_has_power, factory_stats,
+    FactoryCycleInput, FactoryKind, ForgeRecipe, MINING_HUB_TETHER_RADIUS, ShipyardOutputMode,
+    ShipyardRecipe, StructureKind, best_asteroid_grade_near, factory_has_power, factory_stats,
     sector_asteroid_nodes, sector_supports_outposts, step_factory_cycle,
     step_offscreen_ore_yield_with_bonus, structure_max_pools_with_mastery,
 };
@@ -314,17 +314,16 @@ pub fn background_sector_production_system(
                 }
             };
 
-            let step = step_factory_cycle(
-                pf.kind,
-                pf.forge_recipe,
-                pf.shipyard_recipe,
-                progress,
-                chunk,
-                true,
-                false,
-                res.progression.ore,
-                has_capacity,
-            );
+            let step = step_factory_cycle(FactoryCycleInput {
+                kind: pf.kind,
+                shipyard_recipe: pf.shipyard_recipe,
+                current_progress: progress,
+                dt_secs: chunk,
+                has_power: true,
+                paused: false,
+                available_ore: res.progression.ore,
+                has_output_capacity: has_capacity,
+            });
             let progress_advanced = (step.next_progress - progress).abs() > f32::EPSILON;
             progress = step.next_progress;
 
@@ -415,25 +414,49 @@ pub struct OutpostDestructResources<'w> {
     alert_writer: MessageWriter<'w, EmpireAlertMessage>,
 }
 
+type DestructHubsQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static MiningHub,
+        &'static Position2D,
+        &'static Health,
+    ),
+    (Without<OutpostFactory>, Without<FleetUnit>),
+>;
+type DestructFactoriesQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static mut OutpostFactory,
+        &'static Position2D,
+        &'static Health,
+    ),
+    (Without<MiningHub>, Without<FleetUnit>),
+>;
+type DestructFleetQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static mut FleetUnit,
+        &'static Position2D,
+        &'static Health,
+    ),
+    (Without<MiningHub>, Without<OutpostFactory>),
+>;
+
 /// Despawns destroyed [`MiningHub`] and [`OutpostFactory`] entities in `SimSet::Combat`, removes
 /// them from [`SectorRegistry`], re-binds orphaned sibling factories and rebinds/docks orphaned
 /// garrisons when a hub falls, and emits [`OutpostStructureDestroyedMessage`] + [`EmpireAlertMessage`].
-#[allow(clippy::type_complexity)]
 pub fn outpost_destruction_system(
     mut commands: Commands,
     mut res: OutpostDestructResources,
-    hubs_q: Query<
-        (Entity, &MiningHub, &Position2D, &Health),
-        (Without<OutpostFactory>, Without<FleetUnit>),
-    >,
-    mut factories_q: Query<
-        (Entity, &mut OutpostFactory, &Position2D, &Health),
-        (Without<MiningHub>, Without<FleetUnit>),
-    >,
-    mut fleet_q: Query<
-        (Entity, &mut FleetUnit, &Position2D, &Health),
-        (Without<MiningHub>, Without<OutpostFactory>),
-    >,
+    hubs_q: DestructHubsQuery,
+    mut factories_q: DestructFactoriesQuery,
+    mut fleet_q: DestructFleetQuery,
 ) {
     let sector = res.active_sector.current;
     let sec_name = sector_definition(sector).name;
