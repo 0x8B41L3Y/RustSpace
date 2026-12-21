@@ -21,7 +21,7 @@ use sim::{
 };
 
 use crate::audio::{AudioCategory, UiSoundEvent};
-use crate::save_io::{SaveUiCommand, list_save_files};
+use crate::save_io::{SaveUiCommand, list_save_files_in};
 
 use super::super::theme::{FLASH_AMBER, FLASH_CYAN, FLASH_GREEN, FLASH_RED};
 use super::super::toast::ToastKind;
@@ -656,7 +656,7 @@ pub(super) fn handle_settings_and_save(
             res.ui_state.settings_tab = *tab;
             res.save_state.reset_confirm_armed = false;
             if *tab == SettingsTab::SaveData {
-                res.save_state.cached_save_files = list_save_files();
+                res.save_state.cached_save_files = list_save_files_in(res.saves_dir());
             }
             res.ui_state.modal_dirty = true;
             (FLASH_CYAN, Some(UiSoundEvent::Click))

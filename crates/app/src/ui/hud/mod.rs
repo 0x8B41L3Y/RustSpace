@@ -36,7 +36,7 @@ pub(super) use spawn::spawn_main_hud;
 pub(super) use telemetry::{update_hud_telemetry_bars_system, update_jump_gate_prompt_system};
 
 #[derive(Resource)]
-pub(crate) struct HudAnimationState {
+pub struct HudAnimationState {
     pub hp_ratio: f32,
     pub shield_ratio: f32,
     pub reactor_ratio: f32,

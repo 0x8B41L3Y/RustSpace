@@ -109,7 +109,8 @@ if drain_any(&mut pylon_msgs) | drain_any(&mut lockdown_msgs) {
 ## Recipe 5: Interactive UI, Modals & Cached HUD Text
 
 - **Shared builders (`crates/app/src/ui/widgets.rs`, `pub(super)` inside `ui/`):** Import via `use super::widgets::{...};` (`spawn_modal_shell` with `ModalShellConfig::large` / `::medium`, `spawn_card`, `spawn_styled_button`, `spawn_styled_button_with`, `spawn_small_button`, `spawn_tab_pill`, `spawn_label`, `spawn_stat_row`).
-- **Pointer clicks (`crates/app/src/ui/actions/`):** Add variant to `UiAction` (`ui/mod.rs`) and handle it in `handle_ui_button_clicks` (`On<PointerClick>`). Every clickable button carries `(UiButton, Hovered::default(), UiAction::..., UiButtonStyle::...)` and MUST attach **`Pickable::IGNORE`** on non-interactive child `Text` (automatic when using `widgets.rs`).
+- **Pointer clicks (`crates/app/src/ui/actions/`):** Add variant to `UiAction` (`ui/mod.rs`) and handle it in `handle_ui_button_clicks` (`On<PointerClick>`). Every clickable button carries `(UiButton, Hovered::default(), UiAction::..., UiButtonStyle::...)` and MUST attach **`Pickable::IGNORE`** on non-interactive child `Text` (automatic when using `widgets.rs`, and statically enforced by the `UI_BUTTON_PICKABLE_IGNORE` guardrail in `scripts/check_guardrails.py`).
+- **Headless UI regression coverage (`crates/app/tests/ui_headless.rs`):** Every new `ActiveModal`, `UiAction`, modal hotkey, or transient client resource MUST be wired into the exhaustive headless client suite (`modals_and_input.rs`, `actions_setup.rs`, `actions_exhaustive.rs`, `invariants_and_save.rs`). Zero-wildcard `match` blocks fail compilation in `cargo test -p app` if any variant is omitted.
 - **Blocking world input (`crates/app/src/ui/mod.rs`):** Tag non-button opaque HUD panels with `(BlocksWorldInput, Hovered::default())` so `ui_blocks_world_input(&ui_state, &hovered_q)` suppresses firing/RTS drags. Trigger modal rebuilds via `ui_state.modal_dirty = true` (rebuilt by `modals::rebuild_modal_if_dirty`).
 - **Cached HUD text (`crates/app/src/ui/hud/mod.rs` + `telemetry.rs`):** Quantize values in a `Local<...Cache>` and write with `set_text_if_changed` so idle frames allocate zero strings and skip cosmic-text re-shaping:
 ```rust
@@ -121,14 +122,12 @@ if cache.hp_pair != Some(hp_key) && let Ok(mut text) = hp_text_q.single_mut() {
 ```
 
 <a id="recipe-6"></a>
-## Recipe 6: Writing a Headless `sim` Integration Test
+## Recipe 6: Writing Headless `sim` & `app` Integration Tests
 
-Always reuse `crates/sim/tests/common/mod.rs` (`build_headless_sim_app` enables `SingleThreadedExecutor`, `ambiguity_detection: LogLevel::Error`, and `shuffle_seed` on `FixedUpdate`). Send messages via `app.world_mut().write_message(...)` (never `.send_event(...)`):
+- **`crates/sim` headless tests:** Add new suites under `crates/sim/tests/suites/<name>.rs`, register them in `crates/sim/tests/sim_integration.rs`, and import `crate::common::{build_headless_sim_app, step_ticks, warp_to_sector}` (`build_headless_sim_app` enables `SingleThreadedExecutor`, `ambiguity_detection: LogLevel::Error`, and `shuffle_seed` on `FixedUpdate`). Send messages via `app.world_mut().write_message(...)` (never `.send_event(...)`):
 ```rust
-mod common;
-
 use bevy::prelude::*;
-use common::{build_headless_sim_app, step_ticks, warp_to_sector};
+use crate::common::{build_headless_sim_app, step_ticks, warp_to_sector};
 use domain::sector::SectorId;
 use sim::{ActiveSector, DevCommandMessage, PlayerInput, SimTickCounter};
 
@@ -144,6 +143,8 @@ fn feature_acceptance_scenario() {
     assert!(app.world().resource::<SimTickCounter>().ticks >= 30);
 }
 ```
+- **`crates/app` headless UI/input/save tests:** Add tests under the single integration binary `crates/app/tests/ui_headless.rs` using `HeadlessClientHarness` (`MinimalPlugins + SimPlugin + GameUiPlugin + SavePersistencePlugin` with temp `SaveStorageConfig`). Never touch repo-root `saves/` or `spacegame_settings.json`.
+- **Live GPU/BRP smoke test (on-demand):** Run `python3 scripts/smoke_brp.py` to launch `--features dev` in an isolated temp CWD, verify BRP `world.*` liveness + WGSL/stderr cleanliness, and shut down cleanly via `AppExit::Success`.
 
 <a id="recipe-7"></a>
 ## Recipe 7: Splitting a Monolith File (`> 700` Lines)

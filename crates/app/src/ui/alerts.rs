@@ -26,13 +26,22 @@ pub(super) struct HudAlertEntry {
 }
 
 #[derive(Resource, Default)]
-pub(crate) struct HudAlertFeed {
+pub struct HudAlertFeed {
     pub(super) entries: Vec<HudAlertEntry>,
     pub(super) next_id: u64,
     pub(super) dirty: bool,
 }
 
 impl HudAlertFeed {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
     pub fn push(&mut self, msg: &EmpireAlertMessage) {
         self.next_id = self.next_id.saturating_add(1).max(1);
         let lifetime = match msg.severity {
@@ -66,7 +75,7 @@ impl HudAlertFeed {
         }
     }
 
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.entries.clear();
         self.next_id = 0;
         self.dirty = true;

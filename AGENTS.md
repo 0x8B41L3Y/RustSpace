@@ -5,7 +5,7 @@ High-performance **Rust + Bevy 0.20.1** space game (`crates/domain`, `crates/sim
 ## 1. Mandatory Verification Gate (`./scripts/verify.sh`)
 - Run **`./scripts/verify.sh`** before marking ANY task complete. It auto-enters the `rust-dev` Distrobox container on SteamOS (for manual Cargo commands from the host, prefix with `distrobox enter rust-dev -- <cmd>`).
 - What `./scripts/verify.sh` enforces automatically (`[1/6]`..`[6/6]`, fail-fast `< 1s` before Cargo):
-  1. `[1/6]` `scripts/check_guardrails.py` — crate boundaries (`domain` = zero `bevy`; `sim` = headless), Bevy 0.20 APIs only (no `*Bundle`/`EventReader`/`EventWriter`/`.add_event`/`ChildBuilder`/`.despawn_recursive`/`.get_single`), zero production panics/unwraps, no new `#[allow(...)]`, `<= 700` production lines/file (ratcheted), no runtime GPU `meshes.add`/`materials.add`, full audio `MessageReader` drains, and zero legacy save migrations.
+  1. `[1/6]` `scripts/check_guardrails.py` — crate boundaries (`domain` = zero `bevy`; `sim` = headless), Bevy 0.20 APIs only (no `*Bundle`/`EventReader`/`EventWriter`/`.add_event`/`ChildBuilder`/`.despawn_recursive`/`.get_single`), zero production panics/unwraps, no new `#[allow(...)]`, `<= 700` production lines/file (ratcheted), no runtime GPU `meshes.add`/`materials.add`, full audio `MessageReader` drains, zero legacy save migrations, and `UI_BUTTON_PICKABLE_IGNORE` (`Pickable::IGNORE` on every `UiButton` child `Text::new`).
   2. `[2/6]` `cargo fmt --all -- --check` — workspace formatting.
   3. `[3/6]` `cargo clippy --workspace --all-targets -- -D warnings` — zero lint warnings.
   4. `[4/6]` `cargo test -p domain` — pure domain unit suites.
@@ -29,6 +29,7 @@ High-performance **Rust + Bevy 0.20.1** space game (`crates/domain`, `crates/sim
   - Reuse `Local<...>` scratch structs in 60 Hz `FixedUpdate` loops (zero per-tick `Vec`/`HashMap` allocs).
   - Put 60 Hz timers in `SimClockTimers` (never `ResMut<SectorRegistry>` every tick) and gate UI refreshes on `EmpireOverviewCache.revision`.
   - Cull world `Gizmos`/`NpcNameplate`s with `ViewportAabb`, mutate `MeshMaterial2d`/tethers in place, and guard HUD `Text` writes with `set_text_if_changed` + quantized `Local<...>` caches.
+- **UI Test Maintenance Rule:** Whenever adding or modifying an `ActiveModal`, `UiAction`, modal/HUD hotkey, or transient client resource, update `crates/app/tests/ui_headless.rs` (compile-time enforced by zero-wildcard exhaustive matches in `modals_and_input.rs` and `actions_exhaustive.rs`) and keep `Pickable::IGNORE` + `UiScrollable` + `clear_transient_client_state` invariants green.
 - **Living Docs Sync:** Update [`ARCHITECTURE.md`](./ARCHITECTURE.md) in the same task whenever modules, resources, schedule sets, or `SAVE_FORMAT_VERSION` change.
 
 ## 4. Task Router -> `RECIPES.md`

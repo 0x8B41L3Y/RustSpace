@@ -15,7 +15,7 @@ use crate::ui::toast::{ToastKind, UiToastMessage};
 use crate::ui::{MinimapPanState, UiState};
 
 pub use pilot::{bridge_os_input, toggle_control_mode_system};
-pub use rts::tactical_rts_input_system;
+pub use rts::{RtsInputMessages, RtsWorldQueries, tactical_rts_input_system};
 
 const DRAG_SELECT_THRESHOLD_PX: f32 = 8.0;
 const CLICK_PICK_PADDING_PX: f32 = 14.0;

@@ -28,6 +28,42 @@ pub const AUTOSAVE_PATH: &str = "saves/autosave.json";
 pub const AUTOSAVE_CORRUPT_BACKUP_PATH: &str = "saves/autosave.corrupt.json";
 const AUTOSAVE_INTERVAL_SECS: f32 = 60.0;
 
+/// Injectable storage root for local save files (defaults to `./saves/`).
+#[derive(Resource, Debug, Clone, PartialEq, Eq)]
+pub struct SaveStorageConfig {
+    pub saves_dir: PathBuf,
+}
+
+impl Default for SaveStorageConfig {
+    fn default() -> Self {
+        Self {
+            saves_dir: PathBuf::from(SAVES_DIR),
+        }
+    }
+}
+
+impl SaveStorageConfig {
+    /// Creates a save storage configuration rooted at `saves_dir`.
+    #[must_use]
+    pub fn new(saves_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            saves_dir: saves_dir.into(),
+        }
+    }
+
+    /// Returns `<saves_dir>/autosave.json`.
+    #[must_use]
+    pub fn autosave_path(&self) -> PathBuf {
+        self.saves_dir.join("autosave.json")
+    }
+
+    /// Returns `<saves_dir>/autosave.corrupt.json`.
+    #[must_use]
+    pub fn corrupt_backup_path(&self) -> PathBuf {
+        self.saves_dir.join("autosave.corrupt.json")
+    }
+}
+
 /// Metadata for a single importable `.json` file discovered in `./saves/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SaveFileEntry {
@@ -64,7 +100,8 @@ pub struct SavePersistencePlugin;
 
 impl Plugin for SavePersistencePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SaveRuntimeState>()
+        app.init_resource::<SaveStorageConfig>()
+            .init_resource::<SaveRuntimeState>()
             .add_message::<SaveUiCommand>()
             .add_systems(
                 Startup,
@@ -95,14 +132,24 @@ pub fn unix_timestamp_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Ensures the local `./saves/` directory exists.
+/// Ensures the target saves directory exists.
+pub fn ensure_saves_dir_at(saves_dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(saves_dir)
+        .map_err(|e| format!("Failed to create '{}': {e}", saves_dir.display()))
+}
+
+/// Ensures the default local `./saves/` directory exists.
 pub fn ensure_saves_dir() -> Result<(), String> {
-    fs::create_dir_all(SAVES_DIR).map_err(|e| format!("Failed to create '{SAVES_DIR}/': {e}"))
+    ensure_saves_dir_at(Path::new(SAVES_DIR))
 }
 
 /// Atomically writes a validated [`SaveData`] snapshot to `path` via a `.tmp` sibling and rename.
 pub fn write_save_atomic(path: &Path, data: &SaveData) -> Result<(), String> {
-    ensure_saves_dir()?;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        ensure_saves_dir_at(parent)?;
+    }
     let json = encode_save(data, unix_timestamp_now())?;
 
     let mut tmp_name = path
@@ -119,17 +166,28 @@ pub fn write_save_atomic(path: &Path, data: &SaveData) -> Result<(), String> {
     })
 }
 
+/// Writes `<saves_dir>/autosave.json` atomically.
+pub fn write_autosave_in(saves_dir: &Path, data: &SaveData) -> Result<(), String> {
+    write_save_atomic(&saves_dir.join("autosave.json"), data)
+}
+
 /// Writes `saves/autosave.json` atomically.
 pub fn write_autosave(data: &SaveData) -> Result<(), String> {
-    write_save_atomic(Path::new(AUTOSAVE_PATH), data)
+    write_autosave_in(Path::new(SAVES_DIR), data)
+}
+
+/// Writes `<saves_dir>/export_<unix_timestamp>.json` atomically and returns the path string.
+pub fn export_save_snapshot_in(saves_dir: &Path, data: &SaveData) -> Result<String, String> {
+    let ts = unix_timestamp_now();
+    let filename = format!("export_{ts}.json");
+    let full_path = saves_dir.join(&filename);
+    write_save_atomic(&full_path, data)?;
+    Ok(full_path.to_string_lossy().into_owned())
 }
 
 /// Writes `saves/export_<unix_timestamp>.json` atomically and returns the relative path string.
 pub fn export_save_snapshot(data: &SaveData) -> Result<String, String> {
-    let ts = unix_timestamp_now();
-    let rel_path = format!("{SAVES_DIR}/export_{ts}.json");
-    write_save_atomic(Path::new(&rel_path), data)?;
-    Ok(rel_path)
+    export_save_snapshot_in(Path::new(SAVES_DIR), data)
 }
 
 /// Reads and strictly validates a save file from disk without ever panicking.
@@ -138,11 +196,11 @@ pub fn load_and_validate_from_path(path: &Path) -> Result<SaveData, String> {
     decode_and_validate_save(&raw).map_err(|e| e.to_string())
 }
 
-/// Scans `./saves/` for `.json` files (excluding `*.corrupt.json`), sorted with `autosave.json`
+/// Scans `saves_dir` for `.json` files (excluding `*.corrupt.json`), sorted with `autosave.json`
 /// first and remaining exports newest-first.
 #[must_use]
-pub fn list_save_files() -> Vec<SaveFileEntry> {
-    let Ok(entries) = fs::read_dir(SAVES_DIR) else {
+pub fn list_save_files_in(saves_dir: &Path) -> Vec<SaveFileEntry> {
+    let Ok(entries) = fs::read_dir(saves_dir) else {
         return Vec::new();
     };
 
@@ -184,20 +242,27 @@ pub fn list_save_files() -> Vec<SaveFileEntry> {
     files
 }
 
+/// Scans the default `./saves/` directory for `.json` files (excluding `*.corrupt.json`).
+#[must_use]
+pub fn list_save_files() -> Vec<SaveFileEntry> {
+    list_save_files_in(Path::new(SAVES_DIR))
+}
+
 fn startup_autoload_system(
+    storage: Res<SaveStorageConfig>,
     mut save_state: ResMut<SaveRuntimeState>,
     mut load_msgs: MessageWriter<LoadSaveDataMessage>,
     mut toasts: MessageWriter<UiToastMessage>,
 ) {
-    let _ = ensure_saves_dir();
-    save_state.cached_save_files = list_save_files();
+    let _ = ensure_saves_dir_at(&storage.saves_dir);
+    save_state.cached_save_files = list_save_files_in(&storage.saves_dir);
 
-    let autosave = Path::new(AUTOSAVE_PATH);
+    let autosave = storage.autosave_path();
     if !autosave.exists() {
         return;
     }
 
-    match load_and_validate_from_path(autosave) {
+    match load_and_validate_from_path(&autosave) {
         Ok(data) => {
             save_state.suppress_next_autosave = true;
             load_msgs.write(LoadSaveDataMessage { data });
@@ -207,11 +272,13 @@ fn startup_autoload_system(
             });
         }
         Err(reason) => {
+            let backup_path = storage.corrupt_backup_path();
             warn!(
-                "Autosave validation failed ({reason}); backing up to {AUTOSAVE_CORRUPT_BACKUP_PATH}"
+                "Autosave validation failed ({reason}); backing up to {}",
+                backup_path.display()
             );
-            let _ = fs::rename(autosave, AUTOSAVE_CORRUPT_BACKUP_PATH);
-            save_state.cached_save_files = list_save_files();
+            let _ = fs::rename(&autosave, &backup_path);
+            save_state.cached_save_files = list_save_files_in(&storage.saves_dir);
             toasts.write(UiToastMessage {
                 kind: ToastKind::Error,
                 text: format!("Corrupt autosave backed up: {reason}"),
@@ -239,7 +306,7 @@ fn push_ui_sound(world: &mut World, event: UiSoundEvent) {
     world.write_message(event);
 }
 
-fn clear_transient_client_state(world: &mut World) {
+pub fn clear_transient_client_state(world: &mut World) {
     world.resource_mut::<HudAlertFeed>().clear();
     *world.resource_mut::<FleetSelection>() = FleetSelection::default();
     world.resource_mut::<UiState>().clear_transient_state();
@@ -275,17 +342,18 @@ fn handle_save_ui_commands_system(
     }
 
     let snapshot = extract_save_data_from_world(world);
+    let saves_dir = world.resource::<SaveStorageConfig>().saves_dir.clone();
 
     for cmd in cmds {
         match cmd {
             SaveUiCommand::SaveNow => {
                 if let Some(ref data) = snapshot {
-                    match write_autosave(data) {
+                    match write_autosave_in(&saves_dir, data) {
                         Ok(()) => {
                             {
                                 let mut save_state = world.resource_mut::<SaveRuntimeState>();
                                 save_state.autosave_timer = 0.0;
-                                save_state.cached_save_files = list_save_files();
+                                save_state.cached_save_files = list_save_files_in(&saves_dir);
                             }
                             world.resource_mut::<UiState>().modal_dirty = true;
                             push_toast(world, ToastKind::Success, "Game Saved".to_string());
@@ -300,11 +368,11 @@ fn handle_save_ui_commands_system(
             }
             SaveUiCommand::ExportSave => {
                 if let Some(ref data) = snapshot {
-                    match export_save_snapshot(data) {
+                    match export_save_snapshot_in(&saves_dir, data) {
                         Ok(path) => {
                             {
                                 let mut save_state = world.resource_mut::<SaveRuntimeState>();
-                                save_state.cached_save_files = list_save_files();
+                                save_state.cached_save_files = list_save_files_in(&saves_dir);
                             }
                             world.resource_mut::<UiState>().modal_dirty = true;
                             push_toast(world, ToastKind::Success, format!("Exported: {path}"));
@@ -318,7 +386,7 @@ fn handle_save_ui_commands_system(
                 }
             }
             SaveUiCommand::ImportFile(filename) => {
-                let path = Path::new(SAVES_DIR).join(&filename);
+                let path = saves_dir.join(&filename);
                 match load_and_validate_from_path(&path) {
                     Ok(data) => {
                         {
@@ -338,7 +406,8 @@ fn handle_save_ui_commands_system(
                 }
             }
             SaveUiCommand::RefreshList => {
-                world.resource_mut::<SaveRuntimeState>().cached_save_files = list_save_files();
+                world.resource_mut::<SaveRuntimeState>().cached_save_files =
+                    list_save_files_in(&saves_dir);
                 world.resource_mut::<UiState>().modal_dirty = true;
             }
             SaveUiCommand::ConfirmResetProgress => {
@@ -425,10 +494,12 @@ fn autosave_system(world: &mut World, autosave_state: &mut AutosaveState) {
     }
 
     if let Some(data) = extract_save_data_from_world(world) {
-        if let Err(err) = write_autosave(&data) {
+        let saves_dir = world.resource::<SaveStorageConfig>().saves_dir.clone();
+        if let Err(err) = write_autosave_in(&saves_dir, &data) {
             warn!("Auto-save failed: {err}");
         } else {
-            world.resource_mut::<SaveRuntimeState>().cached_save_files = list_save_files();
+            world.resource_mut::<SaveRuntimeState>().cached_save_files =
+                list_save_files_in(&saves_dir);
         }
     }
 }

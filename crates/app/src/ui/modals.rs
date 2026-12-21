@@ -22,7 +22,7 @@ use sim::{
 };
 
 use crate::audio::UiSoundEvent;
-use crate::save_io::{SaveRuntimeState, list_save_files};
+use crate::save_io::{SAVES_DIR, SaveRuntimeState, SaveStorageConfig, list_save_files_in};
 use crate::settings::AppSettings;
 
 use super::theme::UiButtonStyle;
@@ -65,11 +65,17 @@ pub(super) fn handle_defense_victory_system(
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct HotkeySaveState<'w> {
+    save_state: ResMut<'w, SaveRuntimeState>,
+    save_storage: Option<Res<'w, SaveStorageConfig>>,
+}
+
 pub(super) fn handle_ui_hotkeys(
     keys: Res<ButtonInput<KeyCode>>,
     settings: Res<AppSettings>,
     mut ui_state: ResMut<UiState>,
-    mut save_state: ResMut<SaveRuntimeState>,
+    mut save: HotkeySaveState,
     mut controls_q: Query<&mut Node, (With<hud::ControlsPanel>, Without<dev_bar::DevBarPanel>)>,
     mut dev_q: Query<&mut Node, (With<dev_bar::DevBarPanel>, Without<hud::ControlsPanel>)>,
     mut milestone_msgs: MessageWriter<UiMilestoneMessage>,
@@ -78,7 +84,7 @@ pub(super) fn handle_ui_hotkeys(
     if !ui_state.active_modal.is_mandatory_choice() {
         if keys.just_pressed(KeyCode::Escape) && ui_state.active_modal != ActiveModal::None {
             ui_state.active_modal = ActiveModal::None;
-            save_state.reset_confirm_armed = false;
+            save.save_state.reset_confirm_armed = false;
             ui_state.modal_dirty = true;
         }
 
@@ -106,10 +112,16 @@ pub(super) fn handle_ui_hotkeys(
             ui_state.active_modal = if ui_state.active_modal == ActiveModal::Settings {
                 ActiveModal::None
             } else {
-                save_state.cached_save_files = list_save_files();
+                let saves_dir = save
+                    .save_storage
+                    .as_deref()
+                    .map_or(std::path::Path::new(SAVES_DIR), |cfg| {
+                        cfg.saves_dir.as_path()
+                    });
+                save.save_state.cached_save_files = list_save_files_in(saves_dir);
                 ActiveModal::Settings
             };
-            save_state.reset_confirm_armed = false;
+            save.save_state.reset_confirm_armed = false;
             ui_state.modal_dirty = true;
         }
 

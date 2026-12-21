@@ -6,11 +6,12 @@ use bevy::ecs::schedule::{LogLevel, ScheduleBuildSettings, SingleThreadedExecuto
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use domain::sector::SectorId;
-use sim::{ActiveSector, JumpGate, Player, PlayerInput, Position2D, SIM_FIXED_HZ, SimPlugin};
+use sim::{
+    ActiveSector, Alien, JumpGate, Player, PlayerInput, Position2D, SIM_FIXED_HZ, SimPlugin,
+};
 
 /// Builds a deterministic headless simulation `App` with Bevy 0.20 schedule
 /// ambiguity detection (`LogLevel::Error`) and fixed-update shuffling enabled.
-#[allow(dead_code)]
 pub fn build_headless_sim_app(shuffle_seed: u64) -> App {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
@@ -33,15 +34,24 @@ pub fn build_headless_sim_app(shuffle_seed: u64) -> App {
 }
 
 /// Advances the headless simulation by `ticks` fixed frames (each `1/60s`).
-#[allow(dead_code)]
 pub fn step_ticks(app: &mut App, ticks: usize) {
     for _ in 0..ticks {
         app.update();
     }
 }
 
+/// Despawns every live [`Alien`] entity in the active sector.
+pub fn clear_all_aliens(app: &mut App) {
+    let entities: Vec<Entity> = {
+        let mut q = app.world_mut().query_filtered::<Entity, With<Alien>>();
+        q.iter(app.world()).collect()
+    };
+    for e in entities {
+        app.world_mut().despawn(e);
+    }
+}
+
 /// Moves the player onto the jump gate targeting `destination` and triggers a jump.
-#[allow(dead_code)]
 pub fn warp_to_sector(app: &mut App, destination: SectorId) {
     let gate_pos = {
         let mut q = app.world_mut().query::<(&Position2D, &JumpGate)>();

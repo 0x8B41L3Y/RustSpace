@@ -20,7 +20,7 @@ const TOAST_FADE_OUT_SECS: f32 = 0.28;
 const TOAST_TOTAL_SECS: f32 = TOAST_FADE_IN_SECS + TOAST_HOLD_SECS + TOAST_FADE_OUT_SECS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ToastKind {
+pub enum ToastKind {
     Success,
     Info,
     Warning,
@@ -40,7 +40,7 @@ impl ToastKind {
 
 /// Buffered Bevy 0.20.1 message to enqueue a sci-fi toast notification pill.
 #[derive(Message, Debug, Clone)]
-pub(crate) struct UiToastMessage {
+pub struct UiToastMessage {
     pub kind: ToastKind,
     pub text: String,
 }

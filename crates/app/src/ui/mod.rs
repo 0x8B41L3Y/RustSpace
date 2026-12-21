@@ -2,32 +2,32 @@
 //! Bottom Action Bar, Live Minimap, Animated Toasts, and Modals (Shop, Hangar, Settings, Empire).
 
 mod actions;
-pub(crate) mod alerts;
+pub mod alerts;
 mod dev_bar;
 mod empire_modal;
 mod hangar;
 mod hints;
-mod hud;
-mod minimap;
+pub mod hud;
+pub mod minimap;
 pub(crate) mod modals;
 mod quests_modal;
 mod settings_modal;
 mod shop;
 mod theme;
-pub(crate) mod toast;
+pub mod toast;
 mod tooltips;
 mod victory_modal;
 mod widgets;
 
-pub(crate) use alerts::HudAlertFeed;
-pub(crate) use hud::HudAnimationState;
-pub(crate) use minimap::MinimapPanState;
+pub use alerts::HudAlertFeed;
+pub use bevy::ui_widgets::Button as UiButton;
+pub use hud::HudAnimationState;
+pub use minimap::MinimapPanState;
 
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui::{ComputedNode, Pressed, ScrollPosition};
-use bevy::ui_widgets::Button as UiButton;
 use domain::combat::is_destroyed;
 use domain::defense::TurretKind;
 use domain::equipment::can_switch_shield_modulator;
@@ -236,7 +236,7 @@ pub struct UiState {
 
 impl UiState {
     /// Clears transient modal, redeploy, highlight, and build-bar UI state on reset/import.
-    pub(crate) fn clear_transient_state(&mut self) {
+    pub fn clear_transient_state(&mut self) {
         self.active_modal = ActiveModal::None;
         self.quests_tab = QuestsTab::Quests;
         self.quests_page = 0;
@@ -254,7 +254,7 @@ impl UiState {
 }
 
 #[derive(Component)]
-pub(super) enum UiAction {
+pub enum UiAction {
     ToggleControlMode,
     ToggleControls,
     ToggleDevBar,
@@ -412,7 +412,7 @@ pub(super) enum UiAction {
 }
 
 #[derive(Component)]
-pub(crate) struct ModalRoot;
+pub struct ModalRoot;
 
 /// Marker on non-button opaque HUD panels (inspectors, telemetry, stance strip, minimap frame, etc.)
 /// so hovering or clicking inside their padding blocks world weapon fire and RTS selection.
@@ -421,7 +421,7 @@ pub struct BlocksWorldInput;
 
 /// Marker on vertically scrollable modal list containers driven by [`scroll_ui_containers_system`].
 #[derive(Component)]
-pub(super) struct UiScrollable;
+pub struct UiScrollable;
 
 type ScrollableQuery<'w, 's> = Query<
     'w,

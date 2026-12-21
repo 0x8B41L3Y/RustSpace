@@ -38,7 +38,9 @@ use sim::{
 use crate::audio::UiSoundEvent;
 use crate::camera::LiveCameraState;
 use crate::input::{ControlMode, FleetSelection, toggle_control_mode};
-use crate::save_io::{SaveRuntimeState, SaveUiCommand, list_save_files};
+use crate::save_io::{
+    SAVES_DIR, SaveRuntimeState, SaveStorageConfig, SaveUiCommand, list_save_files_in,
+};
 use crate::settings::AppSettings;
 
 use super::alerts::HudAlertFeed;
@@ -121,6 +123,7 @@ pub(super) struct UiActionResources<'w> {
     minimap_pan: ResMut<'w, MinimapPanState>,
     settings: ResMut<'w, AppSettings>,
     save_state: ResMut<'w, SaveRuntimeState>,
+    save_storage: Option<Res<'w, SaveStorageConfig>>,
     player_input: ResMut<'w, PlayerInput>,
     sim_time: Res<'w, Time<Fixed>>,
     config: Res<'w, WorldConfig>,
@@ -130,6 +133,16 @@ pub(super) struct UiActionResources<'w> {
     loadout: Res<'w, PlayerLoadout>,
     ammo: Res<'w, AmmoStock>,
     quest_state: Res<'w, QuestState>,
+}
+
+impl UiActionResources<'_> {
+    pub(super) fn saves_dir(&self) -> &std::path::Path {
+        self.save_storage
+            .as_deref()
+            .map_or(std::path::Path::new(SAVES_DIR), |cfg| {
+                cfg.saves_dir.as_path()
+            })
+    }
 }
 
 type HubClickQuery<'w, 's> = Query<
@@ -398,7 +411,7 @@ fn handle_navigation_and_misc(
             res.ui_state.active_modal = if res.ui_state.active_modal == ActiveModal::Settings {
                 ActiveModal::None
             } else {
-                res.save_state.cached_save_files = list_save_files();
+                res.save_state.cached_save_files = list_save_files_in(res.saves_dir());
                 ActiveModal::Settings
             };
             res.save_state.reset_confirm_armed = false;

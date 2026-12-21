@@ -813,6 +813,306 @@ def check_no_legacy_save_migrations(
     return violations
 
 
+SPAWN_CALL_RE = re.compile(r"\.\s*spawn\s*\(")
+CHILDREN_MACRO_RE = re.compile(r"\bchildren!\s*\[")
+UI_BUTTON_RE = re.compile(r"\bUiButton\b")
+TEXT_NEW_RE = re.compile(r"\bText\s*::\s*new\s*\(")
+PICKABLE_IGNORE_RE = re.compile(r"\bPickable\s*::\s*IGNORE\b")
+CHAIN_METHOD_RE = re.compile(r"\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:::<[^>]*>\s*)?\(")
+LET_BIND_BEFORE_SPAWN_RE = re.compile(
+    r"\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*[^;{}]*$"
+)
+
+
+def _find_balanced_end(text: str, open_idx: int, open_ch: str, close_ch: str) -> int | None:
+    """Returns the exclusive end index matching `text[open_idx] == open_ch`."""
+    n = len(text)
+    if open_idx >= n or text[open_idx] != open_ch:
+        return None
+    depth = 1
+    j = open_idx + 1
+    while j < n and depth > 0:
+        c = text[j]
+        if c == open_ch:
+            depth += 1
+        elif c == close_ch:
+            depth -= 1
+        j += 1
+    return j if depth == 0 else None
+
+
+def _find_children_macro_spans(text: str, start: int, end: int) -> list[tuple[int, int, int]]:
+    """Returns `(macro_start, bracket_body_start, macro_end)` for top-level `children![...]` in `text[start:end]`."""
+    spans: list[tuple[int, int, int]] = []
+    pos = start
+    while pos < end:
+        m = CHILDREN_MACRO_RE.search(text, pos, end)
+        if not m:
+            break
+        open_bracket = m.end() - 1
+        macro_end = _find_balanced_end(text, open_bracket, "[", "]")
+        if macro_end is None or macro_end > end:
+            break
+        spans.append((m.start(), open_bracket + 1, macro_end))
+        pos = macro_end
+    return spans
+
+
+def _mask_spans(chunk: str, base_offset: int, spans: list[tuple[int, int]]) -> str:
+    """Replaces `[s - base_offset : e - base_offset]` spans with spaces, preserving newlines."""
+    if not spans:
+        return chunk
+    chars = list(chunk)
+    for s, e in spans:
+        rel_s = max(0, s - base_offset)
+        rel_e = min(len(chars), e - base_offset)
+        for k in range(rel_s, rel_e):
+            if chars[k] != "\n":
+                chars[k] = " "
+    return "".join(chars)
+
+
+def _split_top_level_commas(chunk: str) -> list[tuple[int, int]]:
+    """Splits a slice on top-level commas (outside `()`, `[]`, `{}`), returning `(s, e)` ranges."""
+    parts: list[tuple[int, int]] = []
+    paren = 0
+    bracket = 0
+    brace = 0
+    seg_start = 0
+    for idx, c in enumerate(chunk):
+        if c == "(":
+            paren += 1
+        elif c == ")":
+            paren = max(0, paren - 1)
+        elif c == "[":
+            bracket += 1
+        elif c == "]":
+            bracket = max(0, bracket - 1)
+        elif c == "{":
+            brace += 1
+        elif c == "}":
+            brace = max(0, brace - 1)
+        elif c == "," and paren == 0 and bracket == 0 and brace == 0:
+            parts.append((seg_start, idx))
+            seg_start = idx + 1
+    if seg_start < len(chunk):
+        parts.append((seg_start, len(chunk)))
+    return parts
+
+
+def _check_children_macro_items(
+    rel_path: str,
+    prod_code: str,
+    body_start: int,
+    body_end: int,
+    seen_offsets: set[int],
+    violations: list[Violation],
+) -> None:
+    chunk = prod_code[body_start:body_end]
+    for rel_s, rel_e in _split_top_level_commas(chunk):
+        item_s = body_start + rel_s
+        item_e = body_start + rel_e
+        if not prod_code[item_s:item_e].strip():
+            continue
+        nested = _find_children_macro_spans(prod_code, item_s, item_e)
+        for _, n_body_s, n_end in nested:
+            _check_children_macro_items(
+                rel_path, prod_code, n_body_s, n_end - 1, seen_offsets, violations
+            )
+        masked = _mask_spans(
+            prod_code[item_s:item_e], item_s, [(s, e) for s, _, e in nested]
+        )
+        tm = TEXT_NEW_RE.search(masked)
+        if tm and not PICKABLE_IGNORE_RE.search(masked):
+            abs_off = item_s + tm.start()
+            if abs_off not in seen_offsets:
+                seen_offsets.add(abs_off)
+                violations.append(
+                    Violation(
+                        rule="UI_BUTTON_PICKABLE_IGNORE",
+                        file=rel_path,
+                        line=line_of(prod_code, abs_off),
+                        what="descendant `Text::new(...)` inside a `UiButton` is missing `Pickable::IGNORE`",
+                        fix="add `Pickable::IGNORE` to the child `Text::new(...)` bundle (or use `crates/app/src/ui/widgets.rs` button builders)",
+                        anchor="recipe-5",
+                    )
+                )
+
+
+def _check_button_children_block(
+    rel_path: str,
+    prod_code: str,
+    block_start: int,
+    block_end: int,
+    seen_offsets: set[int],
+    violations: list[Violation],
+) -> None:
+    """Checks all descendant `.spawn(...)` and `children![...]` bundles inside a `UiButton` subtree."""
+    for sm in SPAWN_CALL_RE.finditer(prod_code, block_start, block_end):
+        open_paren = sm.end() - 1
+        call_end = _find_balanced_end(prod_code, open_paren, "(", ")")
+        if call_end is None or call_end > block_end:
+            continue
+        arg_s = open_paren + 1
+        arg_e = call_end - 1
+
+        # Recurse into any `children![...]` inside this descendant spawn.
+        nested_macros = _find_children_macro_spans(prod_code, arg_s, arg_e)
+        for _, m_body_s, m_end in nested_macros:
+            _check_children_macro_items(
+                rel_path, prod_code, m_body_s, m_end - 1, seen_offsets, violations
+            )
+
+        # Also inspect chained `.insert(...)` calls attached to this descendant spawn.
+        chain_inserts: list[str] = []
+        scan = call_end
+        while scan < block_end:
+            cm = CHAIN_METHOD_RE.match(prod_code, scan, block_end)
+            if not cm:
+                break
+            m_open = cm.end() - 1
+            m_end = _find_balanced_end(prod_code, m_open, "(", ")")
+            if m_end is None or m_end > block_end:
+                break
+            if cm.group(1) in ("insert", "insert_if_new"):
+                chain_inserts.append(prod_code[m_open + 1 : m_end - 1])
+            scan = m_end
+
+        masked_arg = _mask_spans(
+            prod_code[arg_s:arg_e], arg_s, [(s, e) for s, _, e in nested_macros]
+        )
+        tm = TEXT_NEW_RE.search(masked_arg)
+        if tm:
+            has_ignore = bool(PICKABLE_IGNORE_RE.search(masked_arg)) or any(
+                PICKABLE_IGNORE_RE.search(ins) for ins in chain_inserts
+            )
+            if not has_ignore:
+                abs_off = arg_s + tm.start()
+                if abs_off not in seen_offsets:
+                    seen_offsets.add(abs_off)
+                    violations.append(
+                        Violation(
+                            rule="UI_BUTTON_PICKABLE_IGNORE",
+                            file=rel_path,
+                            line=line_of(prod_code, abs_off),
+                            what="descendant `Text::new(...)` inside a `UiButton` is missing `Pickable::IGNORE`",
+                            fix="add `Pickable::IGNORE` to the child `Text::new(...)` bundle (or use `crates/app/src/ui/widgets.rs` button builders)",
+                            anchor="recipe-5",
+                        )
+                    )
+
+
+def _find_var_with_children_in_block(
+    prod_code: str, var_name: str, search_start: int
+) -> list[tuple[int, int]]:
+    """Finds `<var_name>.with_children(...)` spans within the enclosing `{ ... }` block."""
+    results: list[tuple[int, int]] = []
+    n = len(prod_code)
+    var_call_re = re.compile(
+        rf"\b{re.escape(var_name)}\s*\.\s*with_children\s*\("
+    )
+    shadow_re = re.compile(rf"\blet\s+(?:mut\s+)?{re.escape(var_name)}\b")
+    brace_depth = 0
+    pos = search_start
+    while pos < n:
+        c = prod_code[pos]
+        if c == "{":
+            brace_depth += 1
+            pos += 1
+            continue
+        if c == "}":
+            if brace_depth == 0:
+                break
+            brace_depth -= 1
+            pos += 1
+            continue
+        if brace_depth == 0:
+            if shadow_re.match(prod_code, pos):
+                break
+            vm = var_call_re.match(prod_code, pos)
+            if vm:
+                open_p = vm.end() - 1
+                end_p = _find_balanced_end(prod_code, open_p, "(", ")")
+                if end_p is None:
+                    break
+                results.append((open_p + 1, end_p - 1))
+                pos = end_p
+                continue
+        pos += 1
+    return results
+
+
+def check_ui_button_pickable_ignore(rel_path: str, prod_code: str) -> list[Violation]:
+    """Ensures every descendant `Text::new(...)` inside a `UiButton` carries `Pickable::IGNORE`."""
+    if not rel_path.startswith("crates/app/src/ui/"):
+        return []
+    if not UI_BUTTON_RE.search(prod_code):
+        return []
+
+    violations: list[Violation] = []
+    seen_offsets: set[int] = set()
+    n = len(prod_code)
+
+    for sm in SPAWN_CALL_RE.finditer(prod_code):
+        open_paren = sm.end() - 1
+        call_end = _find_balanced_end(prod_code, open_paren, "(", ")")
+        if call_end is None:
+            continue
+        arg_s = open_paren + 1
+        arg_e = call_end - 1
+
+        # Mask inline `children![...]` before checking whether THIS spawn is a `UiButton`.
+        inline_macros = _find_children_macro_spans(prod_code, arg_s, arg_e)
+        own_bundle = _mask_spans(
+            prod_code[arg_s:arg_e], arg_s, [(s, e) for s, _, e in inline_macros]
+        )
+        if not UI_BUTTON_RE.search(own_bundle):
+            continue
+
+        # 1. Check inline `children![...]` attached to this `UiButton`.
+        for _, m_body_s, m_end in inline_macros:
+            _check_children_macro_items(
+                rel_path, prod_code, m_body_s, m_end - 1, seen_offsets, violations
+            )
+
+        # 2. Check chained `.with_children(...)` directly following `.spawn(...)`.
+        scan = call_end
+        while scan < n:
+            cm = CHAIN_METHOD_RE.match(prod_code, scan)
+            if not cm:
+                break
+            m_open = cm.end() - 1
+            m_end = _find_balanced_end(prod_code, m_open, "(", ")")
+            if m_end is None:
+                break
+            if cm.group(1) == "with_children":
+                _check_button_children_block(
+                    rel_path, prod_code, m_open + 1, m_end - 1, seen_offsets, violations
+                )
+            scan = m_end
+
+        # 3. Check `let mut cmd = parent.spawn((UiButton, ...)); ... cmd.with_children(...)`.
+        stmt_start = max(
+            prod_code.rfind(";", 0, sm.start()),
+            prod_code.rfind("{", 0, sm.start()),
+            prod_code.rfind("}", 0, sm.start()),
+        )
+        prefix = prod_code[stmt_start + 1 : sm.start()]
+        lm = LET_BIND_BEFORE_SPAWN_RE.search(prefix)
+        if lm:
+            var_name = lm.group(1)
+            semi_pos = prod_code.find(";", scan)
+            if semi_pos != -1:
+                for child_s, child_e in _find_var_with_children_in_block(
+                    prod_code, var_name, semi_pos + 1
+                ):
+                    _check_button_children_block(
+                        rel_path, prod_code, child_s, child_e, seen_offsets, violations
+                    )
+
+    return violations
+
+
 def load_baselines(path: Path) -> dict:
     if not path.exists():
         raise FileNotFoundError(
@@ -986,6 +1286,9 @@ def run_repo_checks(
 
         # 8. No legacy save migrations
         violations.extend(check_no_legacy_save_migrations(rel, full_sanitized, prod_code))
+
+        # 9. UiButton child Text nodes must carry Pickable::IGNORE
+        violations.extend(check_ui_button_pickable_ignore(rel, prod_code))
 
     # Validate any split monoliths' aggregate `no_new_allows` against their former `<module>.rs` baseline
     handled_deleted_allows: set[str] = set()
@@ -1423,6 +1726,61 @@ mod tests {
                 f"missing split allow hint: {hints}"
             )
 
+    def test_ui_button_pickable_ignore() -> None:
+        good = """
+fn spawn_good(parent: &mut ChildSpawnerCommands) {
+    // Non-button panel spawning Text::new without Pickable::IGNORE must NOT trigger.
+    parent.spawn((Node::default(),)).with_children(|panel| {
+        panel.spawn((Text::new("HEADER"), TextFont::default()));
+    });
+
+    // Direct chained UiButton with Pickable::IGNORE on child Text passes cleanly.
+    parent.spawn((UiButton, Hovered::default())).with_children(|btn| {
+        btn.spawn((Text::new("BUY"), Pickable::IGNORE));
+    });
+
+    // Variable-bound EntityCommands UiButton with Pickable::IGNORE passes cleanly.
+    let mut cmd = parent.spawn((UiButton, Hovered::default()));
+    cmd.insert(Node::default());
+    cmd.with_children(|btn| {
+        btn.spawn((Pickable::IGNORE, Text::new("EQUIP"), TextFont::default()));
+    });
+
+    // Inline children![...] macro with Pickable::IGNORE passes cleanly.
+    parent.spawn((
+        UiButton,
+        children![(Pickable::IGNORE, Text::new("OK"))],
+    ));
+}
+"""
+        prod_good, _ = strip_cfg_test(sanitize_rust(good))
+        assert check_ui_button_pickable_ignore("crates/app/src/ui/shop/mod.rs", prod_good) == []
+
+        bad = """
+fn spawn_bad(parent: &mut ChildSpawnerCommands) {
+    parent.spawn((UiButton, Hovered::default())).with_children(|btn| {
+        btn.spawn((Text::new("BUY"), TextFont::default()));
+    });
+
+    let mut cmd = parent.spawn((UiButton, Hovered::default()));
+    cmd.with_children(|btn| {
+        btn.spawn((Text::new("SELL"), TextColor(Color::WHITE)));
+    });
+
+    parent.spawn((
+        UiButton,
+        children![(Text::new("MACRO_BTN"), TextFont::default())],
+    ));
+}
+"""
+        prod_bad, _ = strip_cfg_test(sanitize_rust(bad))
+        v = check_ui_button_pickable_ignore("crates/app/src/ui/shop/mod.rs", prod_bad)
+        assert len(v) == 3, f"expected 3 UI_BUTTON_PICKABLE_IGNORE violations, got {len(v)}: {v}"
+        assert all(x.rule == "UI_BUTTON_PICKABLE_IGNORE" and x.anchor == "recipe-5" for x in v)
+
+        # Outside crates/app/src/ui/, rule does not apply.
+        assert check_ui_button_pickable_ignore("crates/app/src/settings.rs", prod_bad) == []
+
     print("Running guardrail self-tests...")
     run_case("sanitizer_and_cfg_test", test_sanitizer_and_cfg_test)
     run_case("CRATE_BOUNDARY", test_crate_boundary)
@@ -1433,6 +1791,7 @@ mod tests {
     run_case("NO_RUNTIME_GPU_ALLOC", test_no_runtime_gpu_alloc)
     run_case("AUDIO_FULL_DRAIN", test_audio_full_drain)
     run_case("NO_LEGACY_SAVE_MIGRATIONS", test_no_legacy_save_migrations)
+    run_case("UI_BUTTON_PICKABLE_IGNORE", test_ui_button_pickable_ignore)
     run_case("ratchet_behavior", test_ratchet_behavior)
     print(f"All {passed} guardrail self-test suites passed.")
     return 0
@@ -1481,7 +1840,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    print("Guardrail checks passed (8 rules, 0 violations).")
+    print("Guardrail checks passed (9 rules, 0 violations).")
     return 0
 
 

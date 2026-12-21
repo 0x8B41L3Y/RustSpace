@@ -15,6 +15,9 @@ cargo run -p app --release
 
 # Mandatory 6-step verification gate (guardrails, fmt, clippy -D warnings, domain/sim/app tests)
 ./scripts/verify.sh
+
+# On-demand live GPU/window + Bevy Remote Protocol (BRP) smoke test
+python3 scripts/smoke_brp.py
 ```
 
 ## Documentation
