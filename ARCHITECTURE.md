@@ -23,7 +23,7 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
 - `boss.rs`: Reusable 3-phase Boss Engine profiles (`AmberOverseer`, `CrimsonLeviathan`, `GalaxyGateWarden`), phase transition & Phase 1/Phase 2 burst-clamp rules (`clamp_boss_phase_hp`), orbiting Shield Pylon positioning, sweeping beam geometry, and radial barrage math.
 - `sector.rs` / `defense.rs`: Multi-sector jump-gate topology (`SectorId`) and Galaxy Gate turret/wave formulas, Wave 10 Warden Boss flag, Gate Clear payout constants, and Galaxy Gate Mastery multipliers (`+15%` turret DMG/Shield & fleet DMG).
 - `stronghold.rs`: Fortified Alien Stronghold profiles (`AmberBelt`, `CrimsonRift`), hostile `AlienTurretKind` stats, garrison compositions, liberation & Replay Siege payouts, `+25%` liberated mining bonus, `+15%` Conqueror's Overclock damage buff, raid suppression, and outpost exclusion rules.
-- `fleet.rs`: Fleet unit stats, hull command caps, `MAX_SECTOR_FLEET_UNITS`, `MAX_BOID_NEIGHBORS`, boids, formations, sweeps, supply caps.
+- `fleet/` (`mod.rs`, `pools.rs`, `kinematics.rs`): Canonical `FleetUnitKind` / `ALL_FLEET_UNIT_KINDS` data-driven `FleetUnitStats` table (`fleet_unit_stats`), hull command caps, `MAX_SECTOR_FLEET_UNITS`, supply caps (`mod.rs`); kind-indexed `EmpireReservePool`, `SectorSweepOrder`, sweep reinforcement & `TransitSquad` helpers (`pools.rs`); `MAX_BOID_NEIGHBORS`, boids, formations, and transit durations (`kinematics.rs`).
 - `guide.rs`: Programmatic guide sections, quest tips, contextual hints, and tooltips reading live `domain` constants.
 - `industry/` (`mod.rs`, `asteroids.rs`, `factories.rs`, `placement.rs`, `raids.rs`): Shared outpost enums/constants & re-exports (`mod.rs`), deterministic per-sector asteroid layouts & fractional off-screen ore carryover (`asteroids.rs`, `step_offscreen_ore_yield_with_bonus`), Mining Hub tiers, factory/forge/shipyard recipes & repair/refund rules (`factories.rs`), placement validation (`placement.rs`, `can_place_outpost_structure_with_stronghold`), and contested-sector raid threat/plans & persistent sector snapshots (`raids.rs`).
 - `empire.rs`: Empire telemetry, unified defender counting (`count_outpost_defenders`), outpost defense ratings (liberation-aware), and off-screen raid resolution math.
@@ -72,8 +72,8 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
 - `systems/quests.rs`: `process_quest_commands_system` (consuming live and `OffscreenOreDepositedMessage` ore events), `award_quest_reward`, `notify_quest_completed`, and `sync_retroactive_quests`.
 - `systems/save_load.rs`: `SaveSnapshotInput`, `extract_save_data`, `extract_save_data_from_world`, and `save_load_system`.
 - `systems/fleet/`:
-  - `mod.rs`: Shared `FleetSpawnParams`, `spawn_fleet_unit`, `default_order_for_stance`.
-  - `commands.rs`: Recruitment, dismissal, stances + `IssueStanceOrderMessage` full-wing stances, RTS orders, garrison assignment/recall, destruction.
+  - `mod.rs`: Shared `FleetSpawnParams`, `spawn_fleet_unit`, `default_order_for_stance`, and `fleet_destruction_system`.
+  - `commands.rs`: Recruitment, dismissal, stances + `IssueStanceOrderMessage` full-wing stances, RTS orders, garrison assignment/recall, cross-sector transit dispatch.
   - `ai.rs` + `ai_goals.rs`: 200+ unit boids (`FleetAiScratch`), sweep/garrison/RTS goals, weapon fire, in-place `AlliedShieldTether` updates.
   - `sweep.rs`: Sector Sweep commands and periodic auto-reinforcement director.
   - `transit.rs`: Cross-sector squad travel timer, arrival deployment, and reserve overflow routing.
@@ -123,7 +123,7 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
 - `ui/hud/`:
   - `mod.rs`: `HudAnimationState`, `set_text_if_changed`.
   - `spawn.rs` / `spawn_panels.rs`: Main HUD layout, Defense/Outpost build bars, tactical Hub/Factory inspector shells.
-  - `spawn_bars.rs`: Top-of-screen control-mode pill, defense wave & raid alert banners, Boss HUD bar shell, and reusable telemetry bar track builder.
+  - `spawn_bars.rs`: Top-of-screen control-mode pill, defense wave & raid alert banners, Boss HUD bar shell, reusable telemetry bar track builder, and marked HUD button helpers (`HudButtonSpec`, `spawn_marked_hud_btn`, `spawn_marked_text_btn`).
   - `telemetry.rs` / `action_bar.rs`: Quantized `HudTelemetryCache` bars & jump-gate prompt (`telemetry.rs`); bottom action bar cooldown sweeps, Auto-Rocket CPU toggle, and ammo 1–5 slots (`action_bar.rs`).
   - `bars.rs` / `build_bars.rs` / `boss_bar.rs` / `inspectors.rs` / `quests_hud.rs`: Mode pill, visibility sync & fleet stance strip (`bars.rs`); Defense Gate wave banner & turret/outpost build bars (`build_bars.rs`); top-of-screen Boss HUD Bar (phase, shield lockdown pylon counter, HP/shield bars); Hub/Factory inspectors & raid banner; `QUESTS [L]` badge button & collapsible pinned quest tracker.
 - `ui/actions/`: `mod.rs` (pointer-click observer + nav/fleet/defense), `fleet_defense.rs` (`IssueStanceOrderMessage` stance orders + tactical-view milestones), `quests.rs` (quest paging derived from `QUEST_COUNT`/`QUESTS_PER_PAGE`, claim guards, hint dismissal), `shop_hangar.rs`, `outpost.rs`, `empire.rs`.
@@ -172,7 +172,7 @@ Living baseline for AI agents and planners. Keep this file updated whenever modu
 
 ## 5. Testing & Verification Gate
 
-- Run `./scripts/verify.sh` (auto-wraps in `rust-dev` Distrobox) to enforce all 6 checks: `python3 scripts/check_guardrails.py` (9 rules including `UI_BUTTON_PICKABLE_IGNORE`, pinned to `scripts/guardrail_baselines.json`, `file_size_budget: {}`), `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p domain` (151 unit tests), `cargo test -p sim` (118 tests: 1 unit + 117 integration in 1 `tests/sim_integration.rs` binary), `cargo test -p app` (43 tests: 33 unit + 10 headless integration tests in `crates/app/tests/ui_headless.rs`).
+- Run `./scripts/verify.sh` (auto-wraps in `rust-dev` Distrobox) to enforce all 6 checks: `python3 scripts/check_guardrails.py` (9 rules including `UI_BUTTON_PICKABLE_IGNORE`, pinned to `scripts/guardrail_baselines.json` with `file_size_budget: {}`, `no_new_allows: {}`, `no_prod_panics: {}`), `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p domain` (153 unit tests), `cargo test -p sim` (118 tests: 1 unit + 117 integration in 1 `tests/sim_integration.rs` binary), `cargo test -p app` (43 tests: 33 unit + 10 headless integration tests in `crates/app/tests/ui_headless.rs`).
 - New `sim` integration tests belong in `crates/sim/tests/suites/<name>.rs` registered in `crates/sim/tests/sim_integration.rs`, importing `crate::common::{build_headless_sim_app, step_ticks, clear_all_aliens, warp_to_sector}`, which enables `SingleThreadedExecutor`, `ambiguity_detection: LogLevel::Error`, and randomized `shuffle_seed` on `FixedUpdate`.
 - New `app` UI/input/save changes must keep `crates/app/tests/ui_headless.rs` exhaustive over all `ActiveModal` and `UiAction` variants and pass `Pickable::IGNORE` + `UiScrollable` invariants.
 - For an on-demand live GPU/window + WGSL shader + 60 Hz BRP smoke test (outside headless `verify.sh`), run `python3 scripts/smoke_brp.py`.

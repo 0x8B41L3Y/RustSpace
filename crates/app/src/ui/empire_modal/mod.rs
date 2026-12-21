@@ -90,12 +90,7 @@ pub(in super::super) fn spawn_empire_modal(commands: &mut Commands, data: &Empir
 
                 spawn_label(
                     strip,
-                    &format!(
-                        "DOCKED RESERVES: {}V / {}A / {}F",
-                        reserve_state.pool.vanguards,
-                        reserve_state.pool.aegis_drones,
-                        reserve_state.pool.frigates
-                    ),
+                    &format!("DOCKED RESERVES: {}", reserve_state.pool.format_breakdown()),
                     12.0,
                     Color::srgb(0.45, 0.96, 1.0),
                 );

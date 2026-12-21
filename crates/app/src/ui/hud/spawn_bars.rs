@@ -191,3 +191,69 @@ pub(super) fn spawn_telemetry_bar<F: Component, T: Component>(
             });
         });
 }
+
+pub(super) struct HudButtonSpec<'a> {
+    pub action: UiAction,
+    pub style: UiButtonStyle,
+    pub label: &'a str,
+    pub font_size: f32,
+    pub padding: UiRect,
+    pub text_color: Color,
+    pub display: Display,
+}
+
+pub(super) fn spawn_marked_hud_btn(
+    parent: &mut ChildSpawnerCommands,
+    marker: impl Bundle,
+    spec: HudButtonSpec<'_>,
+) {
+    spawn_marked_text_btn(parent, marker, (), spec);
+}
+
+pub(super) fn spawn_marked_text_btn(
+    parent: &mut ChildSpawnerCommands,
+    btn_marker: impl Bundle,
+    text_marker: impl Bundle,
+    spec: HudButtonSpec<'_>,
+) {
+    let HudButtonSpec {
+        action,
+        style,
+        label,
+        font_size,
+        padding,
+        text_color,
+        display,
+    } = spec;
+    parent
+        .spawn((
+            btn_marker,
+            UiButton,
+            Hovered::default(),
+            action,
+            style,
+            UiTransform::IDENTITY,
+            Node {
+                padding,
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(4.0)),
+                justify_content: JustifyContent::Center,
+                display,
+                ..default()
+            },
+            BackgroundColor(style.normal_bg),
+            BorderColor::all(style.normal_border),
+        ))
+        .with_children(|btn| {
+            btn.spawn((
+                text_marker,
+                Pickable::IGNORE,
+                Text::new(label),
+                TextFont {
+                    font_size: FontSize::Px(font_size),
+                    ..default()
+                },
+                TextColor(text_color),
+            ));
+        });
+}

@@ -5,9 +5,9 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use domain::combat::is_destroyed;
 use domain::fleet::{
-    FleetAssignment, FleetUnitKind, MAX_SECTOR_FLEET_UNITS, SavedGarrisonUnit, TransitSquad,
-    calculate_escort_slot_position, calculate_grid_formation_offsets, calculate_transit_duration,
-    dismiss_credit_refund, fleet_unit_stats, hull_command_capacity,
+    EmpireReservePool, FleetAssignment, FleetUnitKind, MAX_SECTOR_FLEET_UNITS, SavedGarrisonUnit,
+    TransitSquad, calculate_escort_slot_position, calculate_grid_formation_offsets,
+    calculate_transit_duration, dismiss_credit_refund, fleet_unit_stats, hull_command_capacity,
 };
 use domain::industry::{StructureKind, sector_supports_outposts};
 use domain::models::Position;
@@ -20,9 +20,8 @@ use crate::components::{
 };
 use crate::messages::{
     AssignFleetToGarrisonMessage, DismissFleetUnitMessage, DispatchCrossSectorTransitMessage,
-    FleetOrderCommand, FleetOrderIssuedMessage, FleetUnitDestroyedMessage, IssueFleetOrderMessage,
-    IssueStanceOrderMessage, RecallGarrisonToWingMessage, RecruitFleetUnitMessage,
-    SetFleetStanceMessage,
+    FleetOrderCommand, FleetOrderIssuedMessage, IssueFleetOrderMessage, IssueStanceOrderMessage,
+    RecallGarrisonToWingMessage, RecruitFleetUnitMessage, SetFleetStanceMessage,
 };
 use crate::resources::{
     ActiveSector, ConquestState, EmpireReserveState, FleetCommandState, FleetTransitRegistry,
@@ -396,10 +395,9 @@ fn process_dispatch_transit(
         if !dest_hub_alive {
             continue;
         }
-        let mut need_v = msg.vanguards;
-        let mut need_a = msg.aegis_drones;
-        let mut need_f = msg.frigates;
-        if need_v == 0 && need_a == 0 && need_f == 0 {
+        let mut needed =
+            EmpireReservePool::from_counts(msg.vanguards, msg.aegis_drones, msg.frigates);
+        if needed.is_empty() {
             continue;
         }
 
@@ -435,13 +433,7 @@ fn process_dispatch_transit(
             candidates.sort_by_key(|(_, id, _, _, _, is_gar)| (!*is_gar, *id));
 
             for (entity, unit_id, kind, hp, sh, _) in candidates {
-                let slot = match kind {
-                    FleetUnitKind::VanguardInterceptor => &mut need_v,
-                    FleetUnitKind::AegisSupportDrone => &mut need_a,
-                    FleetUnitKind::SiegeFrigate => &mut need_f,
-                };
-                if *slot > 0 {
-                    *slot -= 1;
+                if needed.take(kind, 1) > 0 {
                     pulled.push(SavedFleetUnit {
                         kind,
                         hp,
@@ -456,13 +448,7 @@ fn process_dispatch_transit(
                 Vec::with_capacity(sector_data.garrison_units.len());
             for unit in sector_data.garrison_units.drain(..) {
                 let hub_matches = msg.from_hub_id.is_none_or(|hid| unit.hub_id == hid);
-                let slot = match unit.kind {
-                    FleetUnitKind::VanguardInterceptor => &mut need_v,
-                    FleetUnitKind::AegisSupportDrone => &mut need_a,
-                    FleetUnitKind::SiegeFrigate => &mut need_f,
-                };
-                if hub_matches && *slot > 0 {
-                    *slot -= 1;
+                if hub_matches && needed.take(unit.kind, 1) > 0 {
                     pulled.push(SavedFleetUnit {
                         kind: unit.kind,
                         hp: unit.hp,
@@ -647,23 +633,5 @@ fn process_stance_orders(
             order_issued,
             fleet_q,
         );
-    }
-}
-
-/// Emits [`FleetUnitDestroyedMessage`] and despawns destroyed [`FleetUnit`] entities.
-pub fn fleet_destruction_system(
-    mut commands: Commands,
-    mut destroyed_msgs: MessageWriter<FleetUnitDestroyedMessage>,
-    fleet_q: Query<(Entity, &FleetUnit, &Position2D, &Health)>,
-) {
-    for (entity, unit, pos, health) in &fleet_q {
-        if is_destroyed(health.current) {
-            destroyed_msgs.write(FleetUnitDestroyedMessage {
-                unit_id: unit.id,
-                kind: unit.kind,
-                position: pos.0,
-            });
-            commands.entity(entity).despawn();
-        }
     }
 }

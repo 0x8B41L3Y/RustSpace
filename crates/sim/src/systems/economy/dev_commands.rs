@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use domain::boss::default_boss_for_sector;
 use domain::combat::is_destroyed;
 use domain::fleet::{
-    FleetAssignment, FleetUnitKind, MAX_SECTOR_FLEET_UNITS, calculate_escort_slot_position,
+    EmpireReservePool, FleetAssignment, MAX_SECTOR_FLEET_UNITS, calculate_escort_slot_position,
     calculate_garrison_patrol_position, fleet_unit_stats, hull_command_capacity,
 };
 use domain::models::{AlienType, Position};
@@ -86,47 +86,44 @@ pub(super) fn process_dev_commands(
                         }
                     }
 
-                    let wing = [
-                        FleetUnitKind::VanguardInterceptor,
-                        FleetUnitKind::VanguardInterceptor,
-                        FleetUnitKind::AegisSupportDrone,
-                        FleetUnitKind::SiegeFrigate,
-                    ];
+                    let wing = EmpireReservePool::from_counts(2, 1, 1);
                     let bounds = core.config.world_bounds();
-                    for kind in wing {
+                    for (kind, count) in wing.iter_counts() {
                         let cost = fleet_unit_stats(kind).command_cost;
-                        if total_count >= MAX_SECTOR_FLEET_UNITS
-                            || used_cmd.saturating_add(cost) > max_cmd
-                        {
-                            continue;
+                        for _ in 0..count {
+                            if total_count >= MAX_SECTOR_FLEET_UNITS
+                                || used_cmd.saturating_add(cost) > max_cmd
+                            {
+                                continue;
+                            }
+                            let slot = wing_count;
+                            wing_count += 1;
+                            total_count += 1;
+                            used_cmd = used_cmd.saturating_add(cost);
+                            let raw_pos = calculate_escort_slot_position(
+                                from_bevy_vec2(p_pos.0),
+                                aim.angle,
+                                slot,
+                                wing_count,
+                            );
+                            let spawn_pos = to_bevy_vec2(clamp_to_world_bounds(raw_pos, bounds));
+                            let order =
+                                default_order_for_stance(aux.fleet_state.default_stance, spawn_pos);
+                            spawn_fleet_unit(
+                                commands,
+                                &mut aux.fleet_state,
+                                FleetSpawnParams {
+                                    kind,
+                                    pos: spawn_pos,
+                                    heading: aim.angle,
+                                    slot_index: slot,
+                                    order,
+                                    assignment: FleetAssignment::FlagshipWing,
+                                    hp_override: None,
+                                    shield_override: None,
+                                },
+                            );
                         }
-                        let slot = wing_count;
-                        wing_count += 1;
-                        total_count += 1;
-                        used_cmd = used_cmd.saturating_add(cost);
-                        let raw_pos = calculate_escort_slot_position(
-                            from_bevy_vec2(p_pos.0),
-                            aim.angle,
-                            slot,
-                            wing_count,
-                        );
-                        let spawn_pos = to_bevy_vec2(clamp_to_world_bounds(raw_pos, bounds));
-                        let order =
-                            default_order_for_stance(aux.fleet_state.default_stance, spawn_pos);
-                        spawn_fleet_unit(
-                            commands,
-                            &mut aux.fleet_state,
-                            FleetSpawnParams {
-                                kind,
-                                pos: spawn_pos,
-                                heading: aim.angle,
-                                slot_index: slot,
-                                order,
-                                assignment: FleetAssignment::FlagshipWing,
-                                hp_override: None,
-                                shield_override: None,
-                            },
-                        );
                     }
                 }
             }
@@ -148,13 +145,9 @@ pub(super) fn process_dev_commands(
                         .map(|(h, pos, _)| (h.structure_id, pos.0));
                     let (hub_id, anchor) = nearest_hub.unwrap_or((0, p_pos.0));
                     let bounds = core.config.world_bounds();
-                    let composition: [(FleetUnitKind, usize); 3] = [
-                        (FleetUnitKind::VanguardInterceptor, 12),
-                        (FleetUnitKind::AegisSupportDrone, 4),
-                        (FleetUnitKind::SiegeFrigate, 8),
-                    ];
+                    let composition = EmpireReservePool::from_counts(12, 4, 8);
                     let mut spawned_idx = 0usize;
-                    for (kind, count) in composition {
+                    for (kind, count) in composition.iter_counts() {
                         for _ in 0..count {
                             if total_count >= MAX_SECTOR_FLEET_UNITS {
                                 break;

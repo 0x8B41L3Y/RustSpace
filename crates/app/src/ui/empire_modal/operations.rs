@@ -181,13 +181,9 @@ pub(super) fn spawn_operations_tab(
                     spawn_label(
                         card,
                         &format!(
-                            "{sweep_badge}  •  Task Force: {}V / {}A / {}F   •   Target: {}V / {}A / {}F",
-                            snap.live_vanguards,
-                            snap.live_aegis,
-                            snap.live_frigates,
-                            snap.order.target_vanguards,
-                            snap.order.target_aegis,
-                            snap.order.target_frigates,
+                            "{sweep_badge}  •  Task Force: {}   •   Target: {}",
+                            snap.live_pool().format_breakdown(),
+                            snap.order.target_pool().format_breakdown(),
                         ),
                         11.0,
                         Color::srgb(0.78, 0.88, 0.95),

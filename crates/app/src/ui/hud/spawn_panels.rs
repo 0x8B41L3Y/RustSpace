@@ -5,10 +5,11 @@ use bevy::picking::Pickable;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::FontSize;
-use bevy::ui_widgets::Button as UiButton;
 use domain::defense::{ALL_TURRET_KINDS, TurretKind, turret_stats};
 use domain::economy::format_credits_short;
-use domain::fleet::SUPPLY_CAP_PER_MINING_HUB;
+use domain::fleet::{
+    ALL_FLEET_UNIT_KINDS, EmpireReservePool, SUPPLY_CAP_PER_MINING_HUB, fleet_unit_stats,
+};
 use domain::guide::{tooltip_for_factory, tooltip_for_turret};
 use domain::industry::{
     ALL_FORGE_RECIPES, ALL_SHIPYARD_RECIPES, FactoryKind, MINING_HUB_TETHER_RADIUS, StructureKind,
@@ -20,6 +21,7 @@ use super::super::theme::{EMERALD_BORDER, PANEL_BG, UiButtonStyle, panel_shadow}
 use super::super::tooltips::UiTooltip;
 use super::super::widgets::{spawn_label, spawn_styled_button_with};
 use super::super::{BlocksWorldInput, UiAction, UiScrollable};
+use super::spawn_bars::{HudButtonSpec, spawn_marked_hud_btn, spawn_marked_text_btn};
 use super::*;
 
 pub(super) fn spawn_build_bars(commands: &mut Commands) {
@@ -316,34 +318,27 @@ pub(super) fn spawn_hub_inspector_card(commands: &mut Commands, settings: &Displ
                 ..default()
             })
             .with_children(|row| {
+                let pad = UiRect::axes(Val::Px(6.0), Val::Px(3.0));
+                let tint = Some(Color::srgb(0.88, 0.96, 1.0));
+                for kind in ALL_FLEET_UNIT_KINDS {
+                    let stats = fleet_unit_stats(kind);
+                    let batch = EmpireReservePool::single(kind, stats.quick_deploy_batch);
+                    spawn_styled_button_with(
+                        row,
+                        &format!("DEPLOY +{}{}", stats.quick_deploy_batch, stats.short_code),
+                        UiButtonStyle::subtle(),
+                        9.5,
+                        pad,
+                        tint,
+                        UiAction::DeployReserveToSelectedHub {
+                            vanguards: batch.vanguards,
+                            aegis_drones: batch.aegis_drones,
+                            frigates: batch.frigates,
+                            deploy_all: false,
+                        },
+                    );
+                }
                 for (label, action) in [
-                    (
-                        "DEPLOY +5V",
-                        UiAction::DeployReserveToSelectedHub {
-                            vanguards: 5,
-                            aegis_drones: 0,
-                            frigates: 0,
-                            deploy_all: false,
-                        },
-                    ),
-                    (
-                        "DEPLOY +2A",
-                        UiAction::DeployReserveToSelectedHub {
-                            vanguards: 0,
-                            aegis_drones: 2,
-                            frigates: 0,
-                            deploy_all: false,
-                        },
-                    ),
-                    (
-                        "DEPLOY +2F",
-                        UiAction::DeployReserveToSelectedHub {
-                            vanguards: 0,
-                            aegis_drones: 0,
-                            frigates: 2,
-                            deploy_all: false,
-                        },
-                    ),
                     (
                         "DEPLOY ALL",
                         UiAction::DeployReserveToSelectedHub {
@@ -363,8 +358,8 @@ pub(super) fn spawn_hub_inspector_card(commands: &mut Commands, settings: &Displ
                         label,
                         UiButtonStyle::subtle(),
                         9.5,
-                        UiRect::axes(Val::Px(6.0), Val::Px(3.0)),
-                        Some(Color::srgb(0.88, 0.96, 1.0)),
+                        pad,
+                        tint,
                         action,
                     );
                 }
@@ -605,71 +600,5 @@ pub(super) fn spawn_factory_inspector_card(commands: &mut Commands, settings: &D
                 Some(Color::srgb(1.0, 0.55, 0.55)),
                 UiAction::SellSelectedFactory,
             );
-        });
-}
-
-pub(super) struct HudButtonSpec<'a> {
-    pub action: UiAction,
-    pub style: UiButtonStyle,
-    pub label: &'a str,
-    pub font_size: f32,
-    pub padding: UiRect,
-    pub text_color: Color,
-    pub display: Display,
-}
-
-pub(super) fn spawn_marked_hud_btn(
-    parent: &mut ChildSpawnerCommands,
-    marker: impl Bundle,
-    spec: HudButtonSpec<'_>,
-) {
-    spawn_marked_text_btn(parent, marker, (), spec);
-}
-
-pub(super) fn spawn_marked_text_btn(
-    parent: &mut ChildSpawnerCommands,
-    btn_marker: impl Bundle,
-    text_marker: impl Bundle,
-    spec: HudButtonSpec<'_>,
-) {
-    let HudButtonSpec {
-        action,
-        style,
-        label,
-        font_size,
-        padding,
-        text_color,
-        display,
-    } = spec;
-    parent
-        .spawn((
-            btn_marker,
-            UiButton,
-            Hovered::default(),
-            action,
-            style,
-            UiTransform::IDENTITY,
-            Node {
-                padding,
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::all(Val::Px(4.0)),
-                justify_content: JustifyContent::Center,
-                display,
-                ..default()
-            },
-            BackgroundColor(style.normal_bg),
-            BorderColor::all(style.normal_border),
-        ))
-        .with_children(|btn| {
-            btn.spawn((
-                text_marker,
-                Pickable::IGNORE,
-                Text::new(label),
-                TextFont {
-                    font_size: FontSize::Px(font_size),
-                    ..default()
-                },
-                TextColor(text_color),
-            ));
         });
 }

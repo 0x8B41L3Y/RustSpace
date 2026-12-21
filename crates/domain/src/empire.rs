@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fleet::{
     BASE_EMPIRE_SUPPLY_CAP, EmpireReservePool, FleetUnitKind, SectorSweepOrder,
-    calculate_global_supply_cap,
+    calculate_global_supply_cap, fleet_unit_stats,
 };
 use crate::industry::{
     ALL_FORGE_RECIPES, AsteroidGrade, FactoryKind, ForgeRecipe, MINING_HUB_TURRET_PERIMETER_RADIUS,
@@ -71,6 +71,14 @@ pub struct OutpostSnapshot {
     pub repair_scrap: u32,
 }
 
+impl OutpostSnapshot {
+    /// Returns the outpost's stationed garrison counts as a kind-indexed [`EmpireReservePool`].
+    #[must_use]
+    pub const fn garrison_pool(&self) -> EmpireReservePool {
+        EmpireReservePool::from_counts(self.vanguards, self.aegis_drones, self.frigates)
+    }
+}
+
 /// Live strategic snapshot of an autonomous Sector Sweep operation in an open sector.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SectorSweepSnapshot {
@@ -82,6 +90,12 @@ pub struct SectorSweepSnapshot {
 }
 
 impl SectorSweepSnapshot {
+    /// Returns the live sweep task-force counts as a kind-indexed [`EmpireReservePool`].
+    #[must_use]
+    pub const fn live_pool(&self) -> EmpireReservePool {
+        EmpireReservePool::from_counts(self.live_vanguards, self.live_aegis, self.live_frigates)
+    }
+
     /// Total live ships currently participating in this sector's sweep operation.
     #[must_use]
     pub const fn live_total(&self) -> u32 {
@@ -209,25 +223,17 @@ pub fn count_outpost_defenders(
     garrison_units: impl IntoIterator<Item = (u64, FleetUnitKind)>,
     sweep_units: impl IntoIterator<Item = FleetUnitKind>,
 ) -> (u32, u32, u32) {
-    let (mut vanguards, mut aegis, mut frigates) = (0u32, 0u32, 0u32);
+    let mut counts = EmpireReservePool::default();
     let include_unbound = live_hub_count == 1;
     for (hub_id, kind) in garrison_units {
         if (target_hub_id > 0 && hub_id == target_hub_id) || (include_unbound && hub_id == 0) {
-            match kind {
-                FleetUnitKind::VanguardInterceptor => vanguards = vanguards.saturating_add(1),
-                FleetUnitKind::AegisSupportDrone => aegis = aegis.saturating_add(1),
-                FleetUnitKind::SiegeFrigate => frigates = frigates.saturating_add(1),
-            }
+            counts.add(kind, 1);
         }
     }
     for kind in sweep_units {
-        match kind {
-            FleetUnitKind::VanguardInterceptor => vanguards = vanguards.saturating_add(1),
-            FleetUnitKind::AegisSupportDrone => aegis = aegis.saturating_add(1),
-            FleetUnitKind::SiegeFrigate => frigates = frigates.saturating_add(1),
-        }
+        counts.add(kind, 1);
     }
-    (vanguards, aegis, frigates)
+    counts.to_tuple()
 }
 
 /// Computes aggregate combat defense power for an outpost's stationed garrison and perimeter turrets,
@@ -242,9 +248,13 @@ pub fn calculate_defender_power(
 ) -> f32 {
     let fleet_mult = crate::defense::fleet_damage_mult(has_mastery);
     let turret_mult = crate::defense::turret_damage_mult(has_mastery);
-    let fleet_power =
-        ((vanguards as f32) * 10.0 + (aegis_drones as f32) * 12.0 + (frigates as f32) * 26.0)
-            * fleet_mult;
+    let pool = EmpireReservePool::from_counts(vanguards, aegis_drones, frigates);
+    let base_fleet_power: f32 = pool
+        .iter_counts()
+        .into_iter()
+        .map(|(kind, count)| (count as f32) * fleet_unit_stats(kind).defender_power)
+        .sum();
+    let fleet_power = base_fleet_power * fleet_mult;
     let turret_power = ((turret_count as f32) * 18.0) * turret_mult;
     fleet_power + turret_power
 }

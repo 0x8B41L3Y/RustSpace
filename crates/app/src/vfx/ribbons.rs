@@ -290,17 +290,13 @@ pub(super) fn attach_ribbon_trails_system(
         } else if rocket.is_some() {
             Some(RibbonTrail::new([3.4, 1.35, 0.25], 3.6, 6.0, 2))
         } else if let Some(unit) = fleet {
-            match unit.kind {
-                FleetUnitKind::VanguardInterceptor => {
-                    Some(RibbonTrail::new([0.45, 2.2, 3.2], 3.2, 11.0, 1))
-                }
-                FleetUnitKind::AegisSupportDrone => {
-                    Some(RibbonTrail::new([0.25, 2.4, 2.0], 3.0, 8.0, 1))
-                }
-                FleetUnitKind::SiegeFrigate => {
-                    Some(RibbonTrail::new([0.35, 1.8, 3.0], 4.6, 18.0, 1))
-                }
-            }
+            const FLEET_RIBBON_SPECS: [([f32; 3], f32, f32); FleetUnitKind::COUNT] = [
+                ([0.45, 2.2, 3.2], 3.2, 11.0),
+                ([0.25, 2.4, 2.0], 3.0, 8.0),
+                ([0.35, 1.8, 3.0], 4.6, 18.0),
+            ];
+            let (color, width, rear_offset) = FLEET_RIBBON_SPECS[unit.kind.index()];
+            Some(RibbonTrail::new(color, width, rear_offset, 1))
         } else if let Some(a) = alien {
             match a.alien_type {
                 AlienType::Swarmer => Some(RibbonTrail::new([3.0, 0.95, 0.25], 2.9, 10.0, 0)),

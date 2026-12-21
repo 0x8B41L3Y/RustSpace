@@ -11,7 +11,7 @@ use domain::empire::{
     calculate_outpost_defense_rating, count_outpost_defenders, factory_belongs_to_hub,
     turret_belongs_to_hub,
 };
-use domain::fleet::{FleetAssignment, FleetUnitKind};
+use domain::fleet::{EmpireReservePool, FleetAssignment, FleetUnitKind};
 use domain::industry::{
     FactoryKind, ForgeRecipe, MINING_HUB_TETHER_RADIUS, ShipyardRecipe, StructureKind,
     best_asteroid_grade_near, factory_has_power, factory_stats, mining_hub_tier_stats,
@@ -576,36 +576,28 @@ fn build_sweep_snapshots(
             .sectors
             .get(&sec)
             .map_or_else(Default::default, |d| d.sweep_order);
-        let (mut live_v, mut live_a, mut live_f) = (0u32, 0u32, 0u32);
+        let mut live = EmpireReservePool::default();
         if sec == active {
             for (unit, hp) in fleet_q {
                 if !is_destroyed(hp.current)
                     && matches!(unit.assignment, FleetAssignment::SectorSweep { .. })
                 {
-                    match unit.kind {
-                        FleetUnitKind::VanguardInterceptor => live_v += 1,
-                        FleetUnitKind::AegisSupportDrone => live_a += 1,
-                        FleetUnitKind::SiegeFrigate => live_f += 1,
-                    }
+                    live.add(unit.kind, 1);
                 }
             }
         } else if let Some(data) = registry.sectors.get(&sec) {
             for u in &data.sweep_units {
                 if u.hp > 0.0 {
-                    match u.kind {
-                        FleetUnitKind::VanguardInterceptor => live_v += 1,
-                        FleetUnitKind::AegisSupportDrone => live_a += 1,
-                        FleetUnitKind::SiegeFrigate => live_f += 1,
-                    }
+                    live.add(u.kind, 1);
                 }
             }
         }
         sweep_snapshots.push(SectorSweepSnapshot {
             sector: sec,
             order,
-            live_vanguards: live_v,
-            live_aegis: live_a,
-            live_frigates: live_f,
+            live_vanguards: live.vanguards,
+            live_aegis: live.aegis_drones,
+            live_frigates: live.frigates,
         });
     }
     sweep_snapshots

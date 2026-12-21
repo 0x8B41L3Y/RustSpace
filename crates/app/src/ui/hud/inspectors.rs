@@ -4,7 +4,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use domain::combat::is_destroyed;
 use domain::economy::format_credits_short;
-use domain::fleet::{FleetAssignment, FleetUnitKind};
+use domain::fleet::{EmpireReservePool, FleetAssignment};
 use domain::industry::{
     FactoryKind, ForgeRecipe, MAX_MINING_HUB_TIER, MINING_HUB_CREDIT_COST, MINING_HUB_SCRAP_COST,
     ShipyardOutputMode, ShipyardRecipe, calculate_structure_repair_cost, factory_stats,
@@ -476,7 +476,7 @@ pub(in super::super) fn update_hub_inspector_system(
         .filter(|(b, bhp)| b.hub_structure_id == hub.structure_id && !is_destroyed(bhp.current))
         .count();
 
-    let (mut gar_v, mut gar_a, mut gar_f) = (0u32, 0u32, 0u32);
+    let mut gar = EmpireReservePool::default();
     for (unit, uhp) in &world.fleet_q {
         if is_destroyed(uhp.current) {
             continue;
@@ -485,14 +485,10 @@ pub(in super::super) fn update_hub_inspector_system(
             unit.assignment,
             FleetAssignment::Garrison { hub_id, .. } if hub_id == hub.structure_id
         ) {
-            match unit.kind {
-                FleetUnitKind::VanguardInterceptor => gar_v += 1,
-                FleetUnitKind::AegisSupportDrone => gar_a += 1,
-                FleetUnitKind::SiegeFrigate => gar_f += 1,
-            }
+            gar.add(unit.kind, 1);
         }
     }
-    let gar_total = gar_v + gar_a + gar_f;
+    let gar_total = gar.total_units();
 
     if cache.title_tier != Some(hub.tier)
         && let Ok(mut title) = text_q.p0().single_mut()
@@ -519,13 +515,13 @@ pub(in super::super) fn update_hub_inspector_system(
         );
         set_text_if_changed(&mut stats, &next);
     }
-    let gar_key = (gar_v, gar_a, gar_f);
+    let gar_key = gar.to_tuple();
     if cache.garrison_key != Some(gar_key)
         && let Ok(mut gtext) = text_q.p2().single_mut()
     {
         cache.garrison_key = Some(gar_key);
         let noun = if gar_total == 1 { "ship" } else { "ships" };
-        let next = format!("Garrison: {gar_total} {noun} ({gar_v}V / {gar_a}A / {gar_f}F)");
+        let next = format!("Garrison: {gar_total} {noun} ({})", gar.format_breakdown());
         set_text_if_changed(&mut gtext, &next);
     }
 

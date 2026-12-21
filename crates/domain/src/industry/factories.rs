@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::defense::{turret_shield_mult, turret_stats};
-use crate::fleet::FleetUnitKind;
+use crate::fleet::{ALL_FLEET_UNIT_KINDS, FleetUnitKind, fleet_unit_stats};
 use crate::models::AmmoPackKind;
 
 use super::{
@@ -111,20 +111,26 @@ pub const ALL_SHIPYARD_RECIPES: [ShipyardRecipe; 3] = [
 impl ShipyardRecipe {
     #[must_use]
     pub const fn short_label(self) -> &'static str {
+        fleet_unit_stats(self.unit_kind()).short_label
+    }
+
+    #[must_use]
+    pub const fn unit_kind(self) -> FleetUnitKind {
         match self {
-            Self::VanguardInterceptor => "VANGUARD",
-            Self::AegisSupportDrone => "AEGIS",
-            Self::SiegeFrigate => "FRIGATE",
+            Self::VanguardInterceptor => ALL_FLEET_UNIT_KINDS[0],
+            Self::AegisSupportDrone => ALL_FLEET_UNIT_KINDS[1],
+            Self::SiegeFrigate => ALL_FLEET_UNIT_KINDS[2],
         }
     }
 
     #[must_use]
     pub const fn fleet_unit_kind(self) -> FleetUnitKind {
-        match self {
-            Self::VanguardInterceptor => FleetUnitKind::VanguardInterceptor,
-            Self::AegisSupportDrone => FleetUnitKind::AegisSupportDrone,
-            Self::SiegeFrigate => FleetUnitKind::SiegeFrigate,
-        }
+        self.unit_kind()
+    }
+
+    #[must_use]
+    pub const fn from_unit_kind(kind: FleetUnitKind) -> Self {
+        ALL_SHIPYARD_RECIPES[kind.index()]
     }
 
     #[must_use]
@@ -627,6 +633,12 @@ mod tests {
         assert_eq!(ShipyardRecipe::VanguardInterceptor.ore_cost(), 80);
         assert_eq!(ShipyardRecipe::AegisSupportDrone.ore_cost(), 140);
         assert_eq!(ShipyardRecipe::SiegeFrigate.ore_cost(), 240);
+        for kind in ALL_FLEET_UNIT_KINDS {
+            let recipe = ShipyardRecipe::from_unit_kind(kind);
+            assert_eq!(recipe.unit_kind(), kind);
+            assert_eq!(recipe.fleet_unit_kind(), kind);
+            assert_eq!(recipe.short_label(), fleet_unit_stats(kind).short_label);
+        }
     }
 
     #[test]

@@ -13,7 +13,7 @@ use domain::fleet::{
     FleetAssignment, FleetUnitKind, MAX_BOID_NEIGHBORS, calculate_boid_separation,
     calculate_escort_slot_position, calculate_fleet_move_velocity, fleet_unit_stats,
 };
-use domain::models::{Faction, LaserAmmoType, Position, Rect};
+use domain::models::{Faction, Position, Rect};
 use domain::movement::clamp_to_world_bounds;
 
 use crate::components::{
@@ -226,7 +226,7 @@ pub fn fleet_ai_system(
         if let Some(u) = unit {
             if scratch.fallback_sweep_combat_pos.is_none()
                 && matches!(u.assignment, FleetAssignment::SectorSweep { .. })
-                && fleet_unit_stats(u.kind).shield_heal_rate == 0.0
+                && !fleet_unit_stats(u.kind).is_support()
             {
                 scratch.fallback_sweep_combat_pos = Some(pos.0);
             }
@@ -282,7 +282,7 @@ pub fn fleet_ai_system(
 
     for snap in &scratch.snapshots {
         let stats = fleet_unit_stats(snap.kind);
-        let is_support = stats.shield_heal_rate > 0.0;
+        let is_support = stats.is_support();
         let mut next_order = snap.order;
         let mut next_patrol_index = snap.sweep_patrol_index;
         let mut next_cd = (snap.fire_cd - dt).max(0.0);
@@ -405,11 +405,8 @@ pub fn fleet_ai_system(
         {
             let delta = t_pos - next_pos;
             let fire_angle = delta.y.atan2(delta.x);
-            let (ammo_type, proj_speed) = match snap.kind {
-                FleetUnitKind::VanguardInterceptor => (LaserAmmoType::Cryo, config.laser_speed),
-                FleetUnitKind::SiegeFrigate => (LaserAmmoType::Plasma, config.laser_speed * 1.25),
-                FleetUnitKind::AegisSupportDrone => (LaserAmmoType::Cryo, config.laser_speed),
-            };
+            let ammo_type = stats.projectile_ammo;
+            let proj_speed = config.laser_speed * stats.projectile_speed_mult;
             let muzzle =
                 next_pos + Vec2::new(fire_angle.cos(), fire_angle.sin()) * stats.hit_radius;
             scratch.projectiles_to_spawn.push((

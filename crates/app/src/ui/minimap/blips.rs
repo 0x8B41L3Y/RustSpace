@@ -454,13 +454,14 @@ pub(in super::super) fn update_minimap(
         );
     }
 
-    // Personal Fleet emerald-cyan blips
+    // Personal Fleet emerald-cyan blips (indexed by canonical FleetUnitKind order)
+    const FLEET_MINIMAP_BLIPS: [(Color, f32); FleetUnitKind::COUNT] = [
+        (Color::srgb(0.35, 0.95, 1.0), 3.5),
+        (Color::srgb(0.25, 1.0, 0.72), 3.5),
+        (Color::srgb(0.40, 0.82, 1.0), 4.5),
+    ];
     for (unit, pos) in &world_q.fleet_q {
-        let (color, base_size) = match unit.kind {
-            FleetUnitKind::VanguardInterceptor => (Color::srgb(0.35, 0.95, 1.0), 3.5),
-            FleetUnitKind::AegisSupportDrone => (Color::srgb(0.25, 1.0, 0.72), 3.5),
-            FleetUnitKind::SiegeFrigate => (Color::srgb(0.40, 0.82, 1.0), 4.5),
-        };
+        let (color, base_size) = FLEET_MINIMAP_BLIPS[unit.kind.index()];
         push_blip(specs, pos.0, base_size, color, 0.0, Color::NONE, false);
     }
 

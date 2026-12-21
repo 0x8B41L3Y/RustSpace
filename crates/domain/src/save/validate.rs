@@ -338,12 +338,7 @@ pub fn validate_and_normalize_save_data(
     }
     data.fleet_units = normalized_fleet;
 
-    data.reserve_pool.vanguards = data.reserve_pool.vanguards.min(MAX_RESERVE_UNITS_PER_CLASS);
-    data.reserve_pool.aegis_drones = data
-        .reserve_pool
-        .aegis_drones
-        .min(MAX_RESERVE_UNITS_PER_CLASS);
-    data.reserve_pool.frigates = data.reserve_pool.frigates.min(MAX_RESERVE_UNITS_PER_CLASS);
+    data.reserve_pool.clamp_each(MAX_RESERVE_UNITS_PER_CLASS);
 
     // 9. Normalize persistent sector outposts: reject duplicate sectors, keep only open sectors,
     // deduplicate IDs, cap structures & combined garrison+sweep units, clamp coords/HP/shield/progress
@@ -412,16 +407,7 @@ pub fn validate_and_normalize_save_data(
             valid_sweep.push(unit);
         }
         let max_sweep_target = MAX_SECTOR_FLEET_UNITS as u32;
-        sector_state.sweep_order.target_vanguards = sector_state
-            .sweep_order
-            .target_vanguards
-            .min(max_sweep_target);
-        sector_state.sweep_order.target_aegis =
-            sector_state.sweep_order.target_aegis.min(max_sweep_target);
-        sector_state.sweep_order.target_frigates = sector_state
-            .sweep_order
-            .target_frigates
-            .min(max_sweep_target);
+        sector_state.sweep_order.clamp_targets(max_sweep_target);
         sector_state.sweep_order.reinforce_threshold_ratio = sector_state
             .sweep_order
             .reinforce_threshold_ratio

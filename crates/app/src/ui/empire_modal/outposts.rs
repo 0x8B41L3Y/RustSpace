@@ -4,6 +4,7 @@ use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use domain::economy::format_credits_short;
 use domain::empire::DefenseRating;
+use domain::fleet::{ALL_FLEET_UNIT_KINDS, EmpireReservePool, fleet_unit_stats};
 use domain::sector::sector_definition;
 use sim::{EmpireOverviewCache, FleetTransitRegistry};
 
@@ -83,7 +84,8 @@ pub(super) fn spawn_outposts_tab(
                 let hp_pct = ((outpost.hp / outpost.max_hp.max(1.0)) * 100.0).round() as u32;
                 let shd_pct = ((outpost.shield / outpost.max_shield.max(1.0)) * 100.0).round() as u32;
                 let low_pct = (outpost.lowest_structure_hp_ratio * 100.0).round() as u32;
-                let total_gar = outpost.vanguards + outpost.aegis_drones + outpost.frigates;
+                let gar_pool = outpost.garrison_pool();
+                let total_gar = gar_pool.total_units();
                 let is_redeploy_src =
                     ui_state.empire_redeploy_source == Some((outpost.sector, outpost.hub_id));
 
@@ -137,13 +139,11 @@ pub(super) fn spawn_outposts_tab(
                     spawn_label(
                         card,
                         &format!(
-                            "Hub HP: {hp_pct}%  •  Shield: {shd_pct}%  •  Lowest Bldg: {low_pct}%  •  Turrets: {}  •  Factories: {}  •  Garrison: {} ({}V / {}A / {}F)",
+                            "Hub HP: {hp_pct}%  •  Shield: {shd_pct}%  •  Lowest Bldg: {low_pct}%  •  Turrets: {}  •  Factories: {}  •  Garrison: {} ({})",
                             outpost.turret_count,
                             outpost.factory_count,
                             total_gar,
-                            outpost.vanguards,
-                            outpost.aegis_drones,
-                            outpost.frigates
+                            gar_pool.format_breakdown()
                         ),
                         11.0,
                         Color::srgb(0.78, 0.88, 0.95),
@@ -171,39 +171,21 @@ pub(super) fn spawn_outposts_tab(
                                 hub_id: outpost.hub_id,
                             },
                         );
-                        spawn_small_button(
-                            row,
-                            "DEPLOY +5V",
-                            UiAction::DeployReserveToOutpost {
-                                sector: outpost.sector,
-                                hub_id: outpost.hub_id,
-                                vanguards: 5,
-                                aegis_drones: 0,
-                                frigates: 0,
-                            },
-                        );
-                        spawn_small_button(
-                            row,
-                            "DEPLOY +2A",
-                            UiAction::DeployReserveToOutpost {
-                                sector: outpost.sector,
-                                hub_id: outpost.hub_id,
-                                vanguards: 0,
-                                aegis_drones: 2,
-                                frigates: 0,
-                            },
-                        );
-                        spawn_small_button(
-                            row,
-                            "DEPLOY +2F",
-                            UiAction::DeployReserveToOutpost {
-                                sector: outpost.sector,
-                                hub_id: outpost.hub_id,
-                                vanguards: 0,
-                                aegis_drones: 0,
-                                frigates: 2,
-                            },
-                        );
+                        for kind in ALL_FLEET_UNIT_KINDS {
+                            let stats = fleet_unit_stats(kind);
+                            let batch = EmpireReservePool::single(kind, stats.quick_deploy_batch);
+                            spawn_small_button(
+                                row,
+                                &format!("DEPLOY +{}{}", stats.quick_deploy_batch, stats.short_code),
+                                UiAction::DeployReserveToOutpost {
+                                    sector: outpost.sector,
+                                    hub_id: outpost.hub_id,
+                                    vanguards: batch.vanguards,
+                                    aegis_drones: batch.aegis_drones,
+                                    frigates: batch.frigates,
+                                },
+                            );
+                        }
                         spawn_small_button(
                             row,
                             "RECALL TO RESERVE",
@@ -299,45 +281,27 @@ pub(super) fn spawn_outposts_tab(
                                 ..default()
                             })
                             .with_children(|dispatch_row| {
-                                spawn_small_button(
-                                    dispatch_row,
-                                    "SEND 5 VANGUARDS",
-                                    UiAction::DispatchTroops {
-                                        from_sector: outpost.sector,
-                                        from_hub_id: outpost.hub_id,
-                                        to_sector,
-                                        to_hub_id,
-                                        vanguards: 5,
-                                        aegis_drones: 0,
-                                        frigates: 0,
-                                    },
-                                );
-                                spawn_small_button(
-                                    dispatch_row,
-                                    "SEND 2 AEGIS",
-                                    UiAction::DispatchTroops {
-                                        from_sector: outpost.sector,
-                                        from_hub_id: outpost.hub_id,
-                                        to_sector,
-                                        to_hub_id,
-                                        vanguards: 0,
-                                        aegis_drones: 2,
-                                        frigates: 0,
-                                    },
-                                );
-                                spawn_small_button(
-                                    dispatch_row,
-                                    "SEND 2 FRIGATES",
-                                    UiAction::DispatchTroops {
-                                        from_sector: outpost.sector,
-                                        from_hub_id: outpost.hub_id,
-                                        to_sector,
-                                        to_hub_id,
-                                        vanguards: 0,
-                                        aegis_drones: 0,
-                                        frigates: 2,
-                                    },
-                                );
+                                for kind in ALL_FLEET_UNIT_KINDS {
+                                    let stats = fleet_unit_stats(kind);
+                                    let batch =
+                                        EmpireReservePool::single(kind, stats.quick_deploy_batch);
+                                    spawn_small_button(
+                                        dispatch_row,
+                                        &format!(
+                                            "SEND {} {}",
+                                            stats.quick_deploy_batch, stats.dispatch_label
+                                        ),
+                                        UiAction::DispatchTroops {
+                                            from_sector: outpost.sector,
+                                            from_hub_id: outpost.hub_id,
+                                            to_sector,
+                                            to_hub_id,
+                                            vanguards: batch.vanguards,
+                                            aegis_drones: batch.aegis_drones,
+                                            frigates: batch.frigates,
+                                        },
+                                    );
+                                }
                                 spawn_small_button(
                                     dispatch_row,
                                     "SEND HALF",

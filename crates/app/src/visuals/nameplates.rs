@@ -2,7 +2,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use domain::config::{alien_display_name, is_sector_boss_or_elite};
-use domain::fleet::{FleetUnitKind, fleet_unit_stats};
+use domain::fleet::fleet_unit_stats;
 use domain::industry::{AsteroidGrade, FactoryKind, factory_stats};
 use domain::models::AlienType;
 use domain::status_effects::StatusEffectKind;
@@ -87,11 +87,9 @@ pub fn spawn_npc_nameplates(mut commands: Commands, q: SpawnNameplateQueries) {
 
     for (entity, unit, pos) in &q.fleet_q {
         commands.entity(entity).insert(HasNameplate);
-        let y_offset = match unit.kind {
-            FleetUnitKind::SiegeFrigate => 36.0,
-            _ => 28.0,
-        };
-        let label = fleet_unit_stats(unit.kind).display_name;
+        let stats = fleet_unit_stats(unit.kind);
+        let y_offset = if stats.is_capital() { 36.0 } else { 28.0 };
+        let label = stats.display_name;
         commands.spawn((
             NpcNameplate {
                 target: entity,

@@ -9,6 +9,7 @@ mod sweep;
 mod transit;
 
 use bevy::prelude::*;
+use domain::combat::is_destroyed;
 use domain::fleet::{FleetAssignment, FleetUnitKind, fleet_unit_stats};
 use domain::models::Faction;
 
@@ -16,10 +17,11 @@ use crate::components::{
     CombatDamageTimer, Combatant, FireCooldown, FleetOrder, FleetStance, FleetUnit, Health,
     Position2D, Shield,
 };
+use crate::messages::FleetUnitDestroyedMessage;
 use crate::resources::FleetCommandState;
 
 pub use ai::fleet_ai_system;
-pub use commands::{FleetCommandMessages, fleet_destruction_system, process_fleet_commands_system};
+pub use commands::{FleetCommandMessages, process_fleet_commands_system};
 pub use sweep::{
     SectorSweepCommandMessages, process_sector_sweep_commands_system, sector_sweep_reinforce_system,
 };
@@ -100,5 +102,23 @@ pub const fn default_order_for_stance(stance: FleetStance, pos: Vec2) -> FleetOr
     match stance {
         FleetStance::Escort | FleetStance::Engage => FleetOrder::EscortFlagship,
         FleetStance::Hold => FleetOrder::HoldPosition(pos),
+    }
+}
+
+/// Emits [`FleetUnitDestroyedMessage`] and despawns destroyed [`FleetUnit`] entities.
+pub fn fleet_destruction_system(
+    mut commands: Commands,
+    mut destroyed_msgs: MessageWriter<FleetUnitDestroyedMessage>,
+    fleet_q: Query<(Entity, &FleetUnit, &Position2D, &Health)>,
+) {
+    for (entity, unit, pos, health) in &fleet_q {
+        if is_destroyed(health.current) {
+            destroyed_msgs.write(FleetUnitDestroyedMessage {
+                unit_id: unit.id,
+                kind: unit.kind,
+                position: pos.0,
+            });
+            commands.entity(entity).despawn();
+        }
     }
 }

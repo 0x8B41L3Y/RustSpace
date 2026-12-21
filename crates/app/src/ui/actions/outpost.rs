@@ -195,11 +195,7 @@ pub(super) fn handle_outpost_inspectors(
         } => {
             if let Some(hub_id) = res.fleet_selection.selected_hub_id {
                 let (v, a, f) = if *deploy_all {
-                    (
-                        res.reserve_state.pool.vanguards,
-                        res.reserve_state.pool.aegis_drones,
-                        res.reserve_state.pool.frigates,
-                    )
+                    res.reserve_state.pool.to_tuple()
                 } else {
                     (*vanguards, *aegis_drones, *frigates)
                 };

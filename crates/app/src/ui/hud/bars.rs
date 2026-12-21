@@ -17,7 +17,7 @@ use super::super::theme::{
 };
 use super::super::tooltips::UiTooltip;
 use super::super::{BlocksWorldInput, UiAction, UiState};
-use super::spawn_panels::{HudButtonSpec, spawn_marked_hud_btn};
+use super::spawn_bars::{HudButtonSpec, spawn_marked_hud_btn};
 use super::*;
 
 pub(super) fn spawn_fleet_stance_strip(commands: &mut Commands, settings: &DisplaySettings) {

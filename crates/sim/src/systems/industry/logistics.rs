@@ -9,7 +9,7 @@ use domain::empire::{
     AlertSeverity, factory_belongs_to_hub, structure_belongs_to_outpost, turret_belongs_to_hub,
 };
 use domain::fleet::{
-    FleetAssignment, FleetUnitKind, MAX_SECTOR_FLEET_UNITS, SavedGarrisonUnit,
+    EmpireReservePool, FleetAssignment, MAX_SECTOR_FLEET_UNITS, SavedGarrisonUnit,
     calculate_garrison_patrol_position, fleet_unit_stats,
 };
 use domain::industry::{
@@ -51,9 +51,11 @@ pub(super) fn handle_deploy_from_reserve(
         .filter(|(_, _, _, hp)| !is_destroyed(hp.current))
         .count();
     for msg in deploy_msgs.read() {
+        let requested =
+            EmpireReservePool::from_counts(msg.vanguards, msg.aegis_drones, msg.frigates);
         if !sector_supports_outposts(msg.sector)
             || sector_under_active_raid(msg.sector, &res.raid_state)
-            || (msg.vanguards == 0 && msg.aegis_drones == 0 && msg.frigates == 0)
+            || requested.is_empty()
         {
             continue;
         }
@@ -70,23 +72,14 @@ pub(super) fn handle_deploy_from_reserve(
             if headroom == 0 {
                 continue;
             }
-            let (v, a, f) = res.reserve_state.pool.take_mixed(
-                msg.vanguards,
-                msg.aegis_drones,
-                msg.frigates,
-                headroom,
-            );
-            let total_deploy = (v as usize) + (a as usize) + (f as usize);
+            let deployed = res.reserve_state.pool.take_pool(requested, headroom);
+            let total_deploy = deployed.total_units();
             if total_deploy == 0 {
                 continue;
             }
             let bounds = sector_definition(sector).world_bounds;
             let mut spawn_idx = 0usize;
-            for (kind, count) in [
-                (FleetUnitKind::VanguardInterceptor, v),
-                (FleetUnitKind::AegisSupportDrone, a),
-                (FleetUnitKind::SiegeFrigate, f),
-            ] {
+            for (kind, count) in deployed.iter_counts() {
                 for _ in 0..count {
                     let angle = (spawn_idx as f32 / total_deploy.max(1) as f32) * TAU;
                     let radius = 185.0 + ((spawn_idx % 4) as f32) * 24.0;
@@ -126,17 +119,8 @@ pub(super) fn handle_deploy_from_reserve(
             if headroom == 0 {
                 continue;
             }
-            let (v, a, f) = res.reserve_state.pool.take_mixed(
-                msg.vanguards,
-                msg.aegis_drones,
-                msg.frigates,
-                headroom,
-            );
-            for (kind, count) in [
-                (FleetUnitKind::VanguardInterceptor, v),
-                (FleetUnitKind::AegisSupportDrone, a),
-                (FleetUnitKind::SiegeFrigate, f),
-            ] {
+            let deployed = res.reserve_state.pool.take_pool(requested, headroom);
+            for (kind, count) in deployed.iter_counts() {
                 let ustats = fleet_unit_stats(kind);
                 for _ in 0..count {
                     entry.garrison_units.push(SavedGarrisonUnit {

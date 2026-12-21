@@ -3,7 +3,7 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use domain::defense::{TurretKind, turret_stats};
-use domain::fleet::{FleetUnitKind, rect_from_drag_points};
+use domain::fleet::{fleet_unit_stats, rect_from_drag_points};
 use domain::industry::factory_stats;
 use domain::models::AlienType;
 use sim::{
@@ -294,9 +294,10 @@ pub fn draw_world_gizmos(
         let is_selected = fleet_selection.is_selected(unit.id);
 
         if in_view {
-            let bar_offset = match unit.kind {
-                FleetUnitKind::SiegeFrigate => 38.0,
-                _ => 28.0,
+            let bar_offset = if fleet_unit_stats(unit.kind).is_capital() {
+                38.0
+            } else {
+                28.0
             };
             draw_status_bars(&mut gizmos, pos.0, bar_offset, health, shield);
 

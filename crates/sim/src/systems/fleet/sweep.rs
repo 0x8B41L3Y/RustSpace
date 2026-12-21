@@ -7,7 +7,7 @@ use bevy::prelude::*;
 use domain::combat::is_destroyed;
 use domain::empire::AlertSeverity;
 use domain::fleet::{
-    FleetAssignment, FleetUnitKind, MAX_SECTOR_FLEET_UNITS, ReinforcementDecision,
+    EmpireReservePool, FleetAssignment, MAX_SECTOR_FLEET_UNITS, ReinforcementDecision,
     SavedGarrisonUnit, SectorSweepOrder, calculate_garrison_patrol_position,
     evaluate_sweep_reinforcement, fleet_unit_stats,
 };
@@ -81,19 +81,14 @@ fn spawn_active_sweep_wave(
     fleet_state: &mut FleetCommandState,
     active: SectorId,
     active_hub_pos: Option<Vec2>,
-    counts: (u32, u32, u32),
+    counts: EmpireReservePool,
     active_sector_fleet_count: &mut usize,
 ) {
-    let (v, a, f) = counts;
-    let deployed = (v as usize) + (a as usize) + (f as usize);
+    let deployed = counts.total_units();
     let anchor = sector_sweep_staging_anchor(active, active_hub_pos);
     let bounds = sector_definition(active).world_bounds;
     let mut spawn_idx = 0usize;
-    for (kind, count) in [
-        (FleetUnitKind::VanguardInterceptor, v),
-        (FleetUnitKind::AegisSupportDrone, a),
-        (FleetUnitKind::SiegeFrigate, f),
-    ] {
+    for (kind, count) in counts.iter_counts() {
         for _ in 0..count {
             let angle = (spawn_idx as f32 / deployed.max(1) as f32) * TAU;
             let radius = 150.0 + ((spawn_idx % 5) as f32) * 26.0;
@@ -142,9 +137,11 @@ pub fn process_sector_sweep_commands_system(
     // 1. Launch Sector Sweep from Empire Reserves (deduplicated per sector within the same frame)
     let mut launched_sectors: Vec<SectorId> = Vec::new();
     for msg in msgs.launch.read() {
+        let requested =
+            EmpireReservePool::from_counts(msg.vanguards, msg.aegis_drones, msg.frigates);
         if !sector_supports_outposts(msg.sector)
             || launched_sectors.contains(&msg.sector)
-            || (msg.vanguards == 0 && msg.aegis_drones == 0 && msg.frigates == 0)
+            || requested.is_empty()
         {
             continue;
         }
@@ -154,13 +151,8 @@ pub fn process_sector_sweep_commands_system(
             if headroom == 0 {
                 continue;
             }
-            let (v, a, f) = res.reserve_state.pool.take_mixed(
-                msg.vanguards,
-                msg.aegis_drones,
-                msg.frigates,
-                headroom,
-            );
-            if v == 0 && a == 0 && f == 0 {
+            let deployed = res.reserve_state.pool.take_pool(requested, headroom);
+            if deployed.is_empty() {
                 continue;
             }
             spawn_active_sweep_wave(
@@ -168,31 +160,27 @@ pub fn process_sector_sweep_commands_system(
                 &mut res.fleet_state,
                 active,
                 active_hub_pos,
-                (v, a, f),
+                deployed,
                 &mut active_sector_fleet_count,
             );
 
-            let (mut live_v, mut live_a, mut live_f) = (v, a, f);
+            let mut live = deployed;
             for (_, unit, _, hp) in &fleet_q {
                 if !is_destroyed(hp.current)
                     && matches!(unit.assignment, FleetAssignment::SectorSweep { .. })
                 {
-                    match unit.kind {
-                        FleetUnitKind::VanguardInterceptor => live_v += 1,
-                        FleetUnitKind::AegisSupportDrone => live_a += 1,
-                        FleetUnitKind::SiegeFrigate => live_f += 1,
-                    }
+                    live.add(unit.kind, 1);
                 }
             }
             let entry = res.sector_registry.sectors.entry(active).or_default();
-            entry.sweep_order = SectorSweepOrder {
+            let mut order = SectorSweepOrder {
                 enabled: true,
-                target_vanguards: live_v,
-                target_aegis: live_a,
-                target_frigates: live_f,
                 auto_reinforce: msg.auto_reinforce,
                 reinforce_threshold_ratio: 0.5,
+                ..Default::default()
             };
+            order.set_targets_from_pool(live);
+            entry.sweep_order = order;
         } else {
             let entry = res.sector_registry.sectors.entry(msg.sector).or_default();
             let used = entry.garrison_units.len() + entry.sweep_units.len();
@@ -200,20 +188,11 @@ pub fn process_sector_sweep_commands_system(
             if headroom == 0 {
                 continue;
             }
-            let (v, a, f) = res.reserve_state.pool.take_mixed(
-                msg.vanguards,
-                msg.aegis_drones,
-                msg.frigates,
-                headroom,
-            );
-            if v == 0 && a == 0 && f == 0 {
+            let deployed = res.reserve_state.pool.take_pool(requested, headroom);
+            if deployed.is_empty() {
                 continue;
             }
-            for (kind, count) in [
-                (FleetUnitKind::VanguardInterceptor, v),
-                (FleetUnitKind::AegisSupportDrone, a),
-                (FleetUnitKind::SiegeFrigate, f),
-            ] {
+            for (kind, count) in deployed.iter_counts() {
                 let ustats = fleet_unit_stats(kind);
                 for _ in 0..count {
                     entry.sweep_units.push(SavedFleetUnit {
@@ -223,24 +202,21 @@ pub fn process_sector_sweep_commands_system(
                     });
                 }
             }
-            let (mut total_v, mut total_a, mut total_f) = (0u32, 0u32, 0u32);
-            for u in &entry.sweep_units {
-                if u.hp > 0.0 {
-                    match u.kind {
-                        FleetUnitKind::VanguardInterceptor => total_v += 1,
-                        FleetUnitKind::AegisSupportDrone => total_a += 1,
-                        FleetUnitKind::SiegeFrigate => total_f += 1,
-                    }
-                }
-            }
-            entry.sweep_order = SectorSweepOrder {
+            let total = EmpireReservePool::from_kinds(
+                entry
+                    .sweep_units
+                    .iter()
+                    .filter(|u| u.hp > 0.0)
+                    .map(|u| u.kind),
+            );
+            let mut order = SectorSweepOrder {
                 enabled: true,
-                target_vanguards: total_v,
-                target_aegis: total_a,
-                target_frigates: total_f,
                 auto_reinforce: msg.auto_reinforce,
                 reinforce_threshold_ratio: 0.5,
+                ..Default::default()
             };
+            order.set_targets_from_pool(total);
+            entry.sweep_order = order;
         }
     }
 
@@ -258,27 +234,23 @@ pub fn process_sector_sweep_commands_system(
             }
         }
         if assigned_any {
-            let (mut live_v, mut live_a, mut live_f) = (0u32, 0u32, 0u32);
+            let mut live = EmpireReservePool::default();
             for (_, unit, _, hp) in &fleet_q {
                 if !is_destroyed(hp.current)
                     && matches!(unit.assignment, FleetAssignment::SectorSweep { .. })
                 {
-                    match unit.kind {
-                        FleetUnitKind::VanguardInterceptor => live_v += 1,
-                        FleetUnitKind::AegisSupportDrone => live_a += 1,
-                        FleetUnitKind::SiegeFrigate => live_f += 1,
-                    }
+                    live.add(unit.kind, 1);
                 }
             }
             let entry = res.sector_registry.sectors.entry(active).or_default();
-            entry.sweep_order = SectorSweepOrder {
+            let mut order = SectorSweepOrder {
                 enabled: true,
-                target_vanguards: live_v,
-                target_aegis: live_a,
-                target_frigates: live_f,
                 auto_reinforce: msg.auto_reinforce,
                 reinforce_threshold_ratio: 0.5,
+                ..Default::default()
             };
+            order.set_targets_from_pool(live);
+            entry.sweep_order = order;
         }
     }
 
@@ -305,9 +277,7 @@ pub fn process_sector_sweep_commands_system(
         if let Some(entry) = res.sector_registry.sectors.get_mut(&msg.sector) {
             entry.sweep_order.enabled = false;
             entry.sweep_order.auto_reinforce = false;
-            entry.sweep_order.target_vanguards = 0;
-            entry.sweep_order.target_aegis = 0;
-            entry.sweep_order.target_frigates = 0;
+            entry.sweep_order.clear_targets();
             if msg.sector != active {
                 if msg.recall_to_reserve {
                     for u in entry.sweep_units.drain(..) {
@@ -415,18 +385,14 @@ pub fn sector_sweep_reinforce_system(
         .map(|(_, p, _)| p.0);
 
     let mut active_total_fleet = 0usize;
-    let (mut active_sweep_v, mut active_sweep_a, mut active_sweep_f) = (0u32, 0u32, 0u32);
+    let mut active_sweep = EmpireReservePool::default();
     for (unit, hp) in &fleet_q {
         if is_destroyed(hp.current) {
             continue;
         }
         active_total_fleet += 1;
         if matches!(unit.assignment, FleetAssignment::SectorSweep { .. }) {
-            match unit.kind {
-                FleetUnitKind::VanguardInterceptor => active_sweep_v += 1,
-                FleetUnitKind::AegisSupportDrone => active_sweep_a += 1,
-                FleetUnitKind::SiegeFrigate => active_sweep_f += 1,
-            }
+            active_sweep.add(unit.kind, 1);
         }
     }
 
@@ -443,34 +409,25 @@ pub fn sector_sweep_reinforce_system(
             continue;
         }
 
-        let (live_v, live_a, live_f, available_slots) = if sec == active {
+        let (live, available_slots) = if sec == active {
             (
-                active_sweep_v,
-                active_sweep_a,
-                active_sweep_f,
+                active_sweep,
                 MAX_SECTOR_FLEET_UNITS.saturating_sub(active_total_fleet),
             )
         } else {
-            let (mut sv, mut sa, mut sf) = (0u32, 0u32, 0u32);
-            for u in &data.sweep_units {
-                if u.hp > 0.0 {
-                    match u.kind {
-                        FleetUnitKind::VanguardInterceptor => sv += 1,
-                        FleetUnitKind::AegisSupportDrone => sa += 1,
-                        FleetUnitKind::SiegeFrigate => sf += 1,
-                    }
-                }
-            }
+            let live_off = EmpireReservePool::from_kinds(
+                data.sweep_units
+                    .iter()
+                    .filter(|u| u.hp > 0.0)
+                    .map(|u| u.kind),
+            );
             let used = data.garrison_units.len() + data.sweep_units.len();
-            (sv, sa, sf, MAX_SECTOR_FLEET_UNITS.saturating_sub(used))
+            (live_off, MAX_SECTOR_FLEET_UNITS.saturating_sub(used))
         };
 
-        let live_sweep_count = live_v + live_a + live_f;
-        if live_sweep_count == 0 && !order.auto_reinforce {
+        if live.is_empty() && !order.auto_reinforce {
             data.sweep_order.enabled = false;
-            data.sweep_order.target_vanguards = 0;
-            data.sweep_order.target_aegis = 0;
-            data.sweep_order.target_frigates = 0;
+            data.sweep_order.clear_targets();
             if sec != active {
                 data.sweep_units.clear();
             }
@@ -483,9 +440,9 @@ pub fn sector_sweep_reinforce_system(
         let sec_name = sector_definition(sec).name;
         match evaluate_sweep_reinforcement(
             &order,
-            live_v,
-            live_a,
-            live_f,
+            live.vanguards,
+            live.aegis_drones,
+            live.frigates,
             &res.reserve_state.pool,
             available_slots,
         ) {
@@ -495,14 +452,12 @@ pub fn sector_sweep_reinforce_system(
                 aegis_drones,
                 frigates,
             } => {
-                let (v, a, f) = res.reserve_state.pool.take_mixed(
-                    vanguards,
-                    aegis_drones,
-                    frigates,
+                let deployed = res.reserve_state.pool.take_pool(
+                    EmpireReservePool::from_counts(vanguards, aegis_drones, frigates),
                     available_slots,
                 );
-                let deployed = (v as usize) + (a as usize) + (f as usize);
-                if deployed == 0 {
+                let deployed_count = deployed.total_units();
+                if deployed_count == 0 {
                     continue;
                 }
                 if sec == active {
@@ -511,15 +466,11 @@ pub fn sector_sweep_reinforce_system(
                         &mut res.fleet_state,
                         active,
                         active_hub_pos,
-                        (v, a, f),
+                        deployed,
                         &mut active_total_fleet,
                     );
                 } else {
-                    for (kind, count) in [
-                        (FleetUnitKind::VanguardInterceptor, v),
-                        (FleetUnitKind::AegisSupportDrone, a),
-                        (FleetUnitKind::SiegeFrigate, f),
-                    ] {
+                    for (kind, count) in deployed.iter_counts() {
                         let ustats = fleet_unit_stats(kind);
                         for _ in 0..count {
                             data.sweep_units.push(SavedFleetUnit {
@@ -536,7 +487,7 @@ pub fn sector_sweep_reinforce_system(
                     sector: sec,
                     hub_id: None,
                     title: "SWEEP AUTO-REINFORCED".to_string(),
-                    detail: format!("Deployed +{deployed} ships to {sec_name} from Reserves"),
+                    detail: format!("Deployed +{deployed_count} ships to {sec_name} from Reserves"),
                 });
             }
             ReinforcementDecision::ReserveDepleted => {
