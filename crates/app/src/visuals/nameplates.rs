@@ -1,3 +1,4 @@
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use domain::config::{alien_display_name, is_sector_boss_or_elite};
@@ -14,17 +15,26 @@ use crate::input::FleetSelection;
 
 use super::{HasNameplate, NameplateCache, NpcNameplate};
 
-#[allow(clippy::type_complexity)]
-pub fn spawn_npc_nameplates(
-    mut commands: Commands,
-    alien_q: Query<(Entity, &Alien, &Position2D), Without<HasNameplate>>,
-    ambient_q: Query<(Entity, &AmbientShip, &Position2D), Without<HasNameplate>>,
-    fleet_q: Query<(Entity, &FleetUnit, &Position2D), Without<HasNameplate>>,
-    hub_q: Query<(Entity, &MiningHub, &Position2D), Without<HasNameplate>>,
-    factory_q: Query<(Entity, &OutpostFactory, &Position2D), Without<HasNameplate>>,
-    asteroid_q: Query<(Entity, &AsteroidNode, &Position2D), Without<HasNameplate>>,
-) {
-    for (entity, alien, pos) in &alien_q {
+#[derive(SystemParam)]
+pub struct SpawnNameplateQueries<'w, 's> {
+    alien_q: Query<'w, 's, (Entity, &'static Alien, &'static Position2D), Without<HasNameplate>>,
+    ambient_q:
+        Query<'w, 's, (Entity, &'static AmbientShip, &'static Position2D), Without<HasNameplate>>,
+    fleet_q:
+        Query<'w, 's, (Entity, &'static FleetUnit, &'static Position2D), Without<HasNameplate>>,
+    hub_q: Query<'w, 's, (Entity, &'static MiningHub, &'static Position2D), Without<HasNameplate>>,
+    factory_q: Query<
+        'w,
+        's,
+        (Entity, &'static OutpostFactory, &'static Position2D),
+        Without<HasNameplate>,
+    >,
+    asteroid_q:
+        Query<'w, 's, (Entity, &'static AsteroidNode, &'static Position2D), Without<HasNameplate>>,
+}
+
+pub fn spawn_npc_nameplates(mut commands: Commands, q: SpawnNameplateQueries) {
+    for (entity, alien, pos) in &q.alien_q {
         commands.entity(entity).insert(HasNameplate);
         let label = alien_display_name(alien.alien_type);
         let color = if is_sector_boss_or_elite(alien.alien_type) {
@@ -53,7 +63,7 @@ pub fn spawn_npc_nameplates(
         ));
     }
 
-    for (entity, ship, pos) in &ambient_q {
+    for (entity, ship, pos) in &q.ambient_q {
         commands.entity(entity).insert(HasNameplate);
         let (label, y_offset) = match ship.kind {
             AmbientShipKind::CargoFreighter => ("CARGO FREIGHTER", 28.0),
@@ -75,7 +85,7 @@ pub fn spawn_npc_nameplates(
         ));
     }
 
-    for (entity, unit, pos) in &fleet_q {
+    for (entity, unit, pos) in &q.fleet_q {
         commands.entity(entity).insert(HasNameplate);
         let y_offset = match unit.kind {
             FleetUnitKind::SiegeFrigate => 36.0,
@@ -98,7 +108,7 @@ pub fn spawn_npc_nameplates(
         ));
     }
 
-    for (entity, _, pos) in &hub_q {
+    for (entity, _, pos) in &q.hub_q {
         commands.entity(entity).insert(HasNameplate);
         commands.spawn((
             NpcNameplate {
@@ -116,7 +126,7 @@ pub fn spawn_npc_nameplates(
         ));
     }
 
-    for (entity, factory, pos) in &factory_q {
+    for (entity, factory, pos) in &q.factory_q {
         commands.entity(entity).insert(HasNameplate);
         let stats = factory_stats(factory.kind);
         let y_offset = stats.hit_radius + 14.0;
@@ -141,7 +151,7 @@ pub fn spawn_npc_nameplates(
         ));
     }
 
-    for (entity, node, pos) in &asteroid_q {
+    for (entity, node, pos) in &q.asteroid_q {
         commands.entity(entity).insert(HasNameplate);
         let y_offset = node.radius + 14.0;
         let color = match node.grade {
@@ -182,28 +192,43 @@ fn sync_plate_transform(transform: &mut Mut<Transform>, pos: Vec2, y_offset: f32
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+type AlienNameplateQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static Alien, &'static Position2D, &'static StatusEffects),
+    Without<NpcNameplate>,
+>;
+
+#[derive(SystemParam)]
+pub struct SyncNameplateTargets<'w, 's> {
+    alien_q: AlienNameplateQuery<'w, 's>,
+    ambient_q: Query<'w, 's, &'static Position2D, (With<AmbientShip>, Without<NpcNameplate>)>,
+    fleet_q: Query<'w, 's, (&'static FleetUnit, &'static Position2D), Without<NpcNameplate>>,
+    hub_q: Query<'w, 's, &'static Position2D, (With<MiningHub>, Without<NpcNameplate>)>,
+    factory_q: Query<'w, 's, &'static Position2D, (With<OutpostFactory>, Without<NpcNameplate>)>,
+    asteroid_q: Query<'w, 's, &'static Position2D, (With<AsteroidNode>, Without<NpcNameplate>)>,
+}
+
+type NameplatePlateQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static NpcNameplate,
+        &'static mut NameplateCache,
+        &'static mut Transform,
+        &'static mut Text2d,
+        &'static mut Visibility,
+    ),
+    Without<Camera2d>,
+>;
+
 pub fn sync_npc_nameplates(
     mut commands: Commands,
     fleet_selection: Res<FleetSelection>,
     camera_q: Query<(&Transform, &Projection), With<Camera2d>>,
-    alien_q: Query<(&Alien, &Position2D, &StatusEffects), Without<NpcNameplate>>,
-    ambient_q: Query<&Position2D, (With<AmbientShip>, Without<NpcNameplate>)>,
-    fleet_q: Query<(&FleetUnit, &Position2D), Without<NpcNameplate>>,
-    hub_q: Query<&Position2D, (With<MiningHub>, Without<NpcNameplate>)>,
-    factory_q: Query<&Position2D, (With<OutpostFactory>, Without<NpcNameplate>)>,
-    asteroid_q: Query<&Position2D, (With<AsteroidNode>, Without<NpcNameplate>)>,
-    mut plates_q: Query<
-        (
-            Entity,
-            &NpcNameplate,
-            &mut NameplateCache,
-            &mut Transform,
-            &mut Text2d,
-            &mut Visibility,
-        ),
-        Without<Camera2d>,
-    >,
+    targets: SyncNameplateTargets,
+    mut plates_q: NameplatePlateQuery,
 ) {
     let (cam_scale, viewport) = camera_q.single().ok().map_or((1.0, None), |(tf, proj)| {
         let scale = match proj {
@@ -218,11 +243,11 @@ pub fn sync_npc_nameplates(
         )
     });
     let in_view = |p: Vec2| viewport.is_none_or(|v| v.contains(p));
-    let total_fleet = fleet_q.iter().count();
+    let total_fleet = targets.fleet_q.iter().count();
     let hide_mass_fleet_plates = total_fleet > 24 || cam_scale > 1.8;
 
     for (plate_entity, plate, mut cache, mut transform, mut text, mut vis) in &mut plates_q {
-        if let Ok((alien, pos, status)) = alien_q.get(plate.target) {
+        if let Ok((alien, pos, status)) = targets.alien_q.get(plate.target) {
             let desired_vis = if in_view(pos.0) {
                 Visibility::Inherited
             } else {
@@ -256,7 +281,7 @@ pub fn sync_npc_nameplates(
                     (false, false) => base.to_string(),
                 };
             }
-        } else if let Ok(pos) = ambient_q.get(plate.target) {
+        } else if let Ok(pos) = targets.ambient_q.get(plate.target) {
             let desired_vis = if in_view(pos.0) {
                 Visibility::Inherited
             } else {
@@ -268,7 +293,7 @@ pub fn sync_npc_nameplates(
             if desired_vis != Visibility::Hidden {
                 sync_plate_transform(&mut transform, pos.0, plate.y_offset);
             }
-        } else if let Ok((unit, pos)) = fleet_q.get(plate.target) {
+        } else if let Ok((unit, pos)) = targets.fleet_q.get(plate.target) {
             let is_selected = fleet_selection.is_selected(unit.id);
             let desired_vis = if !in_view(pos.0) || (hide_mass_fleet_plates && !is_selected) {
                 Visibility::Hidden
@@ -281,7 +306,7 @@ pub fn sync_npc_nameplates(
             if desired_vis != Visibility::Hidden {
                 sync_plate_transform(&mut transform, pos.0, plate.y_offset);
             }
-        } else if let Ok(pos) = hub_q.get(plate.target) {
+        } else if let Ok(pos) = targets.hub_q.get(plate.target) {
             let desired_vis = if in_view(pos.0) {
                 Visibility::Inherited
             } else {
@@ -293,7 +318,7 @@ pub fn sync_npc_nameplates(
             if desired_vis != Visibility::Hidden {
                 sync_plate_transform(&mut transform, pos.0, plate.y_offset);
             }
-        } else if let Ok(pos) = factory_q.get(plate.target) {
+        } else if let Ok(pos) = targets.factory_q.get(plate.target) {
             let desired_vis = if in_view(pos.0) {
                 Visibility::Inherited
             } else {
@@ -305,7 +330,7 @@ pub fn sync_npc_nameplates(
             if desired_vis != Visibility::Hidden {
                 sync_plate_transform(&mut transform, pos.0, plate.y_offset);
             }
-        } else if let Ok(pos) = asteroid_q.get(plate.target) {
+        } else if let Ok(pos) = targets.asteroid_q.get(plate.target) {
             let desired_vis = if in_view(pos.0) {
                 Visibility::Inherited
             } else {

@@ -1,30 +1,28 @@
 //! HUD telemetry bars, cached status text (zero re-shaping on idle frames),
-//! bottom action bar cooldowns/ammo slots, and jump gate proximity prompt.
+//! and jump gate proximity prompt.
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use domain::combat::is_destroyed;
-use domain::config::{laser_ammo_stats, shield_modulator_def, weapon_emitter_def};
+use domain::config::{shield_modulator_def, weapon_emitter_def};
 use domain::industry::sector_is_contested_for_raids;
-use domain::models::{LaserAmmoType, ShieldModulatorId, WeaponEmitterId};
+use domain::models::{ShieldModulatorId, WeaponEmitterId};
 use domain::progression::ShipHullId;
 use domain::sector::{SectorId, sector_definition};
 use domain::stronghold::sector_is_conquerable;
 use sim::{
-    AbilityCooldowns, ActiveSector, AmmoStock, ConquestState, DashState, EmpireOverviewCache,
-    EmpireReserveState, FleetUnit, Health, JumpGate, MiningHub, Player, PlayerInput, PlayerLoadout,
-    PlayerProgression, Position2D, SectorRaidState, Shield, SimPaused, WorldConfig, from_bevy_vec2,
+    ActiveSector, ConquestState, EmpireOverviewCache, EmpireReserveState, FleetUnit, Health,
+    JumpGate, MiningHub, Player, PlayerLoadout, PlayerProgression, Position2D, SectorRaidState,
+    Shield, SimPaused, WorldConfig, from_bevy_vec2,
 };
 
-use super::super::theme::{
-    CARD_BG, DIM_BORDER, EMERALD_BORDER, FLASH_AMBER, FLASH_CYAN, UiButtonStyle, UiClickFlash,
-    active_glow_shadow, lerp_color,
-};
-use super::super::{flagship_wing_used_cmd, hex_to_ui_color};
+use super::super::flagship_wing_used_cmd;
+use super::super::theme::{EMERALD_BORDER, UiButtonStyle, lerp_color};
 use super::*;
 
 #[derive(SystemParam)]
 pub(in super::super) struct HudTelemetryRes<'w> {
+    real_time: Res<'w, Time>,
     active_sector: Res<'w, ActiveSector>,
     conquest_state: Res<'w, ConquestState>,
     config: Res<'w, WorldConfig>,
@@ -34,7 +32,60 @@ pub(in super::super) struct HudTelemetryRes<'w> {
     raid_state: Res<'w, SectorRaidState>,
     empire_cache: Res<'w, EmpireOverviewCache>,
     reserve_state: Res<'w, EmpireReserveState>,
+    anim: ResMut<'w, HudAnimationState>,
 }
+
+type TelemetryHubsQuery<'w, 's> =
+    Query<'w, 's, &'static Health, (With<MiningHub>, Without<Player>, Without<FleetUnit>)>;
+type ShopNavBtnQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut UiButtonStyle, &'static mut BoxShadow),
+    (With<ShopNavButton>, Without<AmmoSlotButton>),
+>;
+
+#[derive(SystemParam)]
+pub(in super::super) struct HudTelemetryWorld<'w, 's> {
+    player_q: Query<'w, 's, (&'static Position2D, &'static Health, &'static Shield), With<Player>>,
+    fleet_q: Query<'w, 's, (&'static FleetUnit, &'static Health), Without<Player>>,
+    hubs_q: TelemetryHubsQuery<'w, 's>,
+    shop_btn_q: ShopNavBtnQuery<'w, 's>,
+}
+
+type HudTelemetryTexts<'w, 's> = ParamSet<
+    'w,
+    's,
+    (
+        Query<'static, 'static, &'static mut Text, With<HudStatusText>>,
+        Query<'static, 'static, &'static mut Text, With<HudHpBarText>>,
+        Query<'static, 'static, &'static mut Text, With<HudShieldBarText>>,
+        Query<'static, 'static, &'static mut Text, With<HudReactorBarText>>,
+        Query<'static, 'static, &'static mut Text, With<ShopNavLabel>>,
+        Query<'static, 'static, (&'static mut Text, &'static mut TextColor), With<HudSectorText>>,
+        Query<'static, 'static, &'static mut Text, With<HudEmitterText>>,
+        Query<'static, 'static, &'static mut Text, With<HudModulatorText>>,
+    ),
+>;
+
+type HudTelemetryBars<'w, 's> = ParamSet<
+    'w,
+    's,
+    (
+        Query<
+            'static,
+            'static,
+            (&'static mut Node, &'static mut BackgroundColor),
+            With<HudHpBarFill>,
+        >,
+        Query<'static, 'static, &'static mut Node, With<HudShieldBarFill>>,
+        Query<
+            'static,
+            'static,
+            (&'static mut Node, &'static mut BackgroundColor),
+            With<HudReactorBarFill>,
+        >,
+    ),
+>;
 
 #[derive(PartialEq, Eq)]
 struct HudStatusKey {
@@ -67,43 +118,21 @@ pub(in super::super) struct HudTelemetryCache {
     pulse_time: f32,
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(in super::super) fn update_hud_telemetry_bars_system(
-    real_time: Res<Time>,
-    res: HudTelemetryRes,
-    mut anim: ResMut<HudAnimationState>,
+    mut res: HudTelemetryRes,
     mut cache: Local<HudTelemetryCache>,
-    player_q: Query<(&Position2D, &Health, &Shield), With<Player>>,
-    fleet_q: Query<(&FleetUnit, &Health), Without<Player>>,
-    hubs_q: Query<&Health, (With<MiningHub>, Without<Player>, Without<FleetUnit>)>,
-    mut text_q: ParamSet<(
-        Query<&mut Text, With<HudStatusText>>,
-        Query<&mut Text, With<HudHpBarText>>,
-        Query<&mut Text, With<HudShieldBarText>>,
-        Query<&mut Text, With<HudReactorBarText>>,
-        Query<&mut Text, With<ShopNavLabel>>,
-        Query<(&mut Text, &mut TextColor), With<HudSectorText>>,
-        Query<&mut Text, With<HudEmitterText>>,
-        Query<&mut Text, With<HudModulatorText>>,
-    )>,
-    mut bar_q: ParamSet<(
-        Query<(&mut Node, &mut BackgroundColor), With<HudHpBarFill>>,
-        Query<&mut Node, With<HudShieldBarFill>>,
-        Query<(&mut Node, &mut BackgroundColor), With<HudReactorBarFill>>,
-    )>,
-    mut shop_btn_q: Query<
-        (&mut UiButtonStyle, &mut BoxShadow),
-        (With<ShopNavButton>, Without<AmmoSlotButton>),
-    >,
+    mut world: HudTelemetryWorld,
+    mut text_q: HudTelemetryTexts,
+    mut bar_q: HudTelemetryBars,
 ) {
-    let dt = real_time.delta_secs();
+    let dt = res.real_time.delta_secs();
     if !res.paused.0 {
         cache.pulse_time += dt;
     }
     let elapsed = cache.pulse_time;
     let bar_smooth = 1.0 - (-12.0 * dt).exp();
 
-    let Ok((pos, hp, shield)) = player_q.single() else {
+    let Ok((pos, hp, shield)) = world.player_q.single() else {
         return;
     };
 
@@ -124,13 +153,13 @@ pub(in super::super) fn update_hud_telemetry_bars_system(
         0.0
     };
 
-    anim.hp_ratio += (target_hp - anim.hp_ratio) * bar_smooth;
-    anim.shield_ratio += (target_sh - anim.shield_ratio) * bar_smooth;
-    anim.reactor_ratio += (target_mw - anim.reactor_ratio) * bar_smooth;
+    res.anim.hp_ratio += (target_hp - res.anim.hp_ratio) * bar_smooth;
+    res.anim.shield_ratio += (target_sh - res.anim.shield_ratio) * bar_smooth;
+    res.anim.reactor_ratio += (target_mw - res.anim.reactor_ratio) * bar_smooth;
 
     // Hull HP bar (flashes red below 25%)
     if let Ok((mut node, mut bg)) = bar_q.p0().single_mut() {
-        let next_w = Val::Percent((anim.hp_ratio * 1000.0).round() * 0.1);
+        let next_w = Val::Percent((res.anim.hp_ratio * 1000.0).round() * 0.1);
         if node.width != next_w {
             node.width = next_w;
         }
@@ -159,7 +188,7 @@ pub(in super::super) fn update_hud_telemetry_bars_system(
 
     // Shield bar
     if let Ok(mut node) = bar_q.p1().single_mut() {
-        let next_w = Val::Percent((anim.shield_ratio * 1000.0).round() * 0.1);
+        let next_w = Val::Percent((res.anim.shield_ratio * 1000.0).round() * 0.1);
         if node.width != next_w {
             node.width = next_w;
         }
@@ -175,7 +204,7 @@ pub(in super::super) fn update_hud_telemetry_bars_system(
 
     // Reactor Grid MW bar (amber >80%, red at 100%)
     if let Ok((mut node, mut bg)) = bar_q.p2().single_mut() {
-        let next_w = Val::Percent((anim.reactor_ratio * 1000.0).round() * 0.1);
+        let next_w = Val::Percent((res.anim.reactor_ratio * 1000.0).round() * 0.1);
         if node.width != next_w {
             node.width = next_w;
         }
@@ -253,11 +282,11 @@ pub(in super::super) fn update_hud_telemetry_bars_system(
 
     // Telemetry footer line (quantized key avoids per-frame `format!` allocations on idle frames)
     let in_base = res.config.is_in_safe_zone(from_bevy_vec2(pos.0));
-    let used_cmd = flagship_wing_used_cmd(fleet_q.iter());
+    let used_cmd = flagship_wing_used_cmd(world.fleet_q.iter());
     let max_cmd = res.loadout.command_capacity();
     let eco = &res.empire_cache.economy;
     let total_ore_per_min = eco.ore_produced_per_min.round().max(0.0) as u32;
-    let has_active_outpost = hubs_q.iter().any(|hhp| !is_destroyed(hhp.current));
+    let has_active_outpost = world.hubs_q.iter().any(|hhp| !is_destroyed(hhp.current));
     let threat_bucket =
         if sector_is_conquerable(active_sec) && res.conquest_state.is_liberated(active_sec) {
             -2
@@ -336,7 +365,7 @@ pub(in super::super) fn update_hud_telemetry_bars_system(
         };
         set_text_if_changed(&mut label, expected);
     }
-    if let Ok((mut style, mut shadow)) = shop_btn_q.single_mut() {
+    if let Ok((mut style, mut shadow)) = world.shop_btn_q.single_mut() {
         if in_base {
             let pulse = 0.55 + 0.45 * (elapsed * 4.5).sin();
             style.normal_bg = Color::srgba(0.08, 0.28 + 0.08 * pulse, 0.18 + 0.06 * pulse, 0.96);
@@ -396,263 +425,6 @@ pub(in super::super) fn update_jump_gate_prompt_system(
         *last_gate = None;
         if pill_node.display != Display::None {
             pill_node.display = Display::None;
-        }
-    }
-}
-
-#[derive(Default)]
-pub(in super::super) struct ActionBarTextCache {
-    dash_tenths: Option<u32>,
-    rocket_key: Option<(u32, u32, bool, bool)>,
-    emp_tenths: Option<u32>,
-    ammo_counts: [Option<u32>; 5],
-    auto_rocket_style_state: Option<(bool, bool)>,
-}
-
-#[derive(SystemParam)]
-pub(in super::super) struct ActionBarRes<'w> {
-    sim_time: Res<'w, Time<Fixed>>,
-    config: Res<'w, WorldConfig>,
-    input: Res<'w, PlayerInput>,
-    loadout: Res<'w, PlayerLoadout>,
-    ammo: Res<'w, AmmoStock>,
-    anim: ResMut<'w, HudAnimationState>,
-}
-
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub(in super::super) fn update_hud_action_bar_system(
-    mut commands: Commands,
-    mut res: ActionBarRes,
-    mut cache: Local<ActionBarTextCache>,
-    player_q: Query<(&DashState, &AbilityCooldowns), With<Player>>,
-    mut cd_text_q: ParamSet<(
-        Query<&mut Text, With<DashCooldownText>>,
-        Query<&mut Text, With<RocketCooldownText>>,
-        Query<&mut Text, With<EmpCooldownText>>,
-        Query<(&AmmoSlotLabel, &mut Text)>,
-    )>,
-    mut cd_bar_q: ParamSet<(
-        Query<&mut Node, With<DashCooldownBar>>,
-        Query<&mut Node, With<RocketCooldownBar>>,
-        Query<&mut Node, With<EmpCooldownBar>>,
-    )>,
-    dash_tile_q: Query<Entity, With<DashCooldownTile>>,
-    mut rocket_tile_q: Query<(Entity, &mut UiButtonStyle), With<RocketCooldownTile>>,
-    emp_tile_q: Query<Entity, With<EmpCooldownTile>>,
-    mut ammo_btn_q: Query<
-        (
-            Entity,
-            &AmmoSlotButton,
-            &mut UiButtonStyle,
-            &mut UiTransform,
-            &mut BoxShadow,
-        ),
-        Without<RocketCooldownTile>,
-    >,
-) {
-    if let Ok((dash, abilities)) = player_q.single() {
-        // Dash cooldown sweep + ready flash
-        let effective_dash_cd = res.config.dash_cooldown_secs * res.loadout.dash_cooldown_mult();
-        let dash_cd = (effective_dash_cd
-            - (res.sim_time.elapsed_secs_f64() - dash.last_dash_time) as f32)
-            .max(0.0);
-        let dash_cooling = dash_cd > 0.05;
-        if res.anim.dash_was_cooling
-            && !dash_cooling
-            && let Ok(tile) = dash_tile_q.single()
-        {
-            commands
-                .entity(tile)
-                .try_insert(UiClickFlash::new(FLASH_CYAN));
-        }
-        res.anim.dash_was_cooling = dash_cooling;
-        if let Ok(mut bar) = cd_bar_q.p0().single_mut() {
-            let ratio = if effective_dash_cd > 0.0 {
-                (dash_cd / effective_dash_cd).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let next_w = Val::Percent((ratio * 100.0).round());
-            if bar.width != next_w {
-                bar.width = next_w;
-            }
-        }
-        let dash_tenths = if dash_cooling {
-            (dash_cd * 10.0).round() as u32
-        } else {
-            0
-        };
-        if cache.dash_tenths != Some(dash_tenths)
-            && let Ok(mut text) = cd_text_q.p0().single_mut()
-        {
-            cache.dash_tenths = Some(dash_tenths);
-            if dash_tenths == 0 {
-                set_text_if_changed(&mut text, "DASH [Shift]\nREADY");
-            } else {
-                let next = format!("DASH [Shift]\n{:.1}s", (dash_tenths as f32) * 0.1);
-                set_text_if_changed(&mut text, &next);
-            }
-        }
-
-        // Rocket cooldown sweep + ready flash + integrated Auto-Rocket CPU toggle
-        let auto_unlocked = res.loadout.auto_rocket_cpu_unlocked;
-        let auto_enabled = res.loadout.auto_rocket_cpu_enabled;
-        let rocket_cooling = abilities.rocket_remaining > 0.05;
-        if let Ok((tile, mut style)) = rocket_tile_q.single_mut() {
-            if res.anim.rocket_was_cooling && !rocket_cooling {
-                commands
-                    .entity(tile)
-                    .try_insert(UiClickFlash::new(FLASH_AMBER));
-            }
-            let style_key = (auto_unlocked, auto_enabled);
-            if cache.auto_rocket_style_state != Some(style_key) {
-                cache.auto_rocket_style_state = Some(style_key);
-                *style = if !auto_unlocked {
-                    UiButtonStyle {
-                        normal_bg: CARD_BG,
-                        hover_bg: CARD_BG,
-                        pressed_bg: CARD_BG,
-                        normal_border: DIM_BORDER,
-                        hover_border: DIM_BORDER,
-                        disabled: true,
-                    }
-                } else if auto_enabled {
-                    UiButtonStyle::emerald()
-                } else {
-                    UiButtonStyle::subtle()
-                };
-            }
-        }
-        res.anim.rocket_was_cooling = rocket_cooling;
-        if let Ok(mut bar) = cd_bar_q.p1().single_mut() {
-            let effective_rocket_cd =
-                res.config.rocket_cooldown_secs * res.loadout.rocket_cooldown_mult();
-            let ratio = if effective_rocket_cd > 0.0 {
-                (abilities.rocket_remaining / effective_rocket_cd).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let next_w = Val::Percent((ratio * 100.0).round());
-            if bar.width != next_w {
-                bar.width = next_w;
-            }
-        }
-        let rocket_tenths = if rocket_cooling {
-            (abilities.rocket_remaining * 10.0).round() as u32
-        } else {
-            0
-        };
-        let rocket_key = (res.ammo.rockets, rocket_tenths, auto_unlocked, auto_enabled);
-        if cache.rocket_key != Some(rocket_key)
-            && let Ok(mut text) = cd_text_q.p1().single_mut()
-        {
-            cache.rocket_key = Some(rocket_key);
-            let header = if !auto_unlocked {
-                "ROCKET [Space]"
-            } else if auto_enabled {
-                "ROCKET [R:ON]"
-            } else {
-                "ROCKET [R:OFF]"
-            };
-            let next = if rocket_tenths == 0 {
-                format!("{header}\n{} READY", res.ammo.rockets)
-            } else {
-                format!(
-                    "{header}\n{} ({:.1}s)",
-                    res.ammo.rockets,
-                    (rocket_tenths as f32) * 0.1
-                )
-            };
-            set_text_if_changed(&mut text, &next);
-        }
-
-        // EMP cooldown sweep + ready flash
-        let emp_cooling = abilities.emp_remaining > 0.05;
-        if res.anim.emp_was_cooling
-            && !emp_cooling
-            && let Ok(tile) = emp_tile_q.single()
-        {
-            commands
-                .entity(tile)
-                .try_insert(UiClickFlash::new(FLASH_CYAN));
-        }
-        res.anim.emp_was_cooling = emp_cooling;
-        if let Ok(mut bar) = cd_bar_q.p2().single_mut() {
-            let ratio = if res.config.emp_cooldown_secs > 0.0 {
-                (abilities.emp_remaining / res.config.emp_cooldown_secs).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let next_w = Val::Percent((ratio * 100.0).round());
-            if bar.width != next_w {
-                bar.width = next_w;
-            }
-        }
-        let emp_tenths = if emp_cooling {
-            (abilities.emp_remaining * 10.0).round() as u32
-        } else {
-            0
-        };
-        if cache.emp_tenths != Some(emp_tenths)
-            && let Ok(mut text) = cd_text_q.p2().single_mut()
-        {
-            cache.emp_tenths = Some(emp_tenths);
-            if emp_tenths == 0 {
-                set_text_if_changed(&mut text, "EMP [E]\nREADY");
-            } else {
-                let next = format!("EMP [E]\n{:.1}s", (emp_tenths as f32) * 0.1);
-                set_text_if_changed(&mut text, &next);
-            }
-        }
-    }
-
-    // Ammo 1–5 glowing selected border, slight upward lift, and switch flash
-    let ammo_switched = res.input.selected_ammo != res.anim.last_selected_ammo;
-    res.anim.last_selected_ammo = res.input.selected_ammo;
-
-    for (entity, slot, mut style, mut transform, mut shadow) in &mut ammo_btn_q {
-        let selected = slot.0 == res.input.selected_ammo;
-        let accent = hex_to_ui_color(laser_ammo_stats(slot.0).color);
-        let next_style = UiButtonStyle::ammo_slot(accent, selected);
-        if *style != next_style {
-            *style = next_style;
-        }
-        let next_trans = if selected {
-            Val2::px(0.0, -3.0)
-        } else {
-            Val2::ZERO
-        };
-        if transform.translation != next_trans {
-            transform.translation = next_trans;
-        }
-        let next_shadow = if selected {
-            active_glow_shadow(accent)
-        } else {
-            BoxShadow::default()
-        };
-        if *shadow != next_shadow {
-            *shadow = next_shadow;
-        }
-        if ammo_switched && selected {
-            commands
-                .entity(entity)
-                .try_insert(UiClickFlash::new(accent));
-        }
-    }
-
-    for (slot, mut text) in &mut cd_text_q.p3() {
-        let (idx, label) = match slot.0 {
-            LaserAmmoType::Plasma => (0, "1 PLASMA"),
-            LaserAmmoType::Cryo => (1, "2 CRYO"),
-            LaserAmmoType::Acid => (2, "3 ACID"),
-            LaserAmmoType::Arc => (3, "4 ARC"),
-            LaserAmmoType::Sab => (4, "5 SAB"),
-        };
-        let qty = res.ammo.quantity(slot.0);
-        if cache.ammo_counts[idx] != Some(qty) {
-            cache.ammo_counts[idx] = Some(qty);
-            let next = format!("{label}\n{qty}");
-            set_text_if_changed(&mut text, &next);
         }
     }
 }

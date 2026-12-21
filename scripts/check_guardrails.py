@@ -76,7 +76,7 @@ SIM_BANNED_DEPS_OR_FEATURES = frozenset(
 GPU_ALLOC_ALLOWLIST: dict[str, set[str] | None] = {
     "crates/app/src/visuals/assets.rs": None,
     "crates/app/src/backdrop.rs": {"new"},
-    "crates/app/src/boss_visuals.rs": {"init_boss_vector_assets"},
+    "crates/app/src/boss_visuals/mod.rs": {"init_boss_vector_assets"},
     "crates/app/src/stronghold_visuals.rs": {"init_stronghold_vector_assets"},
     "crates/app/src/vfx/mod.rs": {"init_vfx_assets"},
 }
@@ -554,7 +554,7 @@ def find_flagged_allows(prod_code: str) -> tuple[list[tuple[int, str]], list[tup
 
 FN_DEF_RE = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\b")
 ASSET_PARAM_RE = re.compile(
-    r"\b(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?:ResMut\s*<\s*(?:'[A-Za-z_][A-Za-z0-9_]*\s*,\s*)?|&\s*(?:'[A-Za-z_][A-Za-z0-9_]*\s+)?mut\s+(?:ResMut\s*<\s*(?:'[A-Za-z_][A-Za-z0-9_]*\s*,\s*)?)?)Assets\s*<\s*(?:Mesh|ColorMaterial)\s*>"
+    r"\b(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?:ResMut\s*<\s*(?:'[A-Za-z_][A-Za-z0-9_]*\s*,\s*)?|&\s*(?:'[A-Za-z_][A-Za-z0-9_]*\s+)?mut\s+(?:ResMut\s*<\s*(?:'[A-Za-z_][A-Za-z0-9_]*\s*,\s*)?)?)Assets\s*<\s*(?:Mesh|[A-Za-z_][A-Za-z0-9_:]*Material)\s*>"
 )
 ADD_SYSTEMS_START_RE = re.compile(
     r"\.\s*add_systems\s*\(\s*(Startup|PreStartup|PostStartup|Update|FixedUpdate|PreUpdate|PostUpdate)\s*,"
@@ -718,7 +718,7 @@ AUDIO_PARTIAL_DRAIN_RE = re.compile(
 
 
 def check_audio_full_drain(rel_path: str, prod_code: str) -> list[Violation]:
-    if not rel_path.startswith("crates/app/src/audio/"):
+    if not rel_path.startswith("crates/app/src/"):
         return []
     violations: list[Violation] = []
     for m in AUDIO_PARTIAL_DRAIN_RE.finditer(prod_code):
@@ -1234,6 +1234,16 @@ fn update_sys(mut custom_mats: ResMut<Assets<ColorMaterial>>) {
         v2 = check_runtime_gpu_alloc("crates/app/src/visuals/animate.rs", sanitize_rust(bad_custom_name))
         assert len(v2) == 1
 
+        bad_custom_material2d = """
+fn update_sys(mut shield_mats: ResMut<Assets<HexShieldMaterial>>) {
+    let _ = shield_mats.add(HexShieldMaterial::default());
+}
+"""
+        v_mat2d = check_runtime_gpu_alloc(
+            "crates/app/src/shaders/hex_shield.rs", sanitize_rust(bad_custom_material2d)
+        )
+        assert len(v_mat2d) == 1
+
         bad_mixed_update = """
 fn init_vfx_assets(mut meshes: ResMut<Assets<Mesh>>) {
     let _ = meshes.add(Circle::new(1.0));
@@ -1293,6 +1303,8 @@ fn play(mut msgs: MessageReader<Foo>) {
 """
         v = check_audio_full_drain("crates/app/src/audio/systems.rs", sanitize_rust(bad))
         assert len(v) == 2
+        v_ui = check_audio_full_drain("crates/app/src/ui/mod.rs", sanitize_rust(bad))
+        assert len(v_ui) == 2
 
         good = """
 /// Prevents `.read().next().is_some()` leaks.

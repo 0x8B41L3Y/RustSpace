@@ -62,37 +62,61 @@ pub(in super::super) struct HubInspectorCache {
     repair_key: Option<(u32, u32)>,
 }
 
+type FactoryInspectorNodes<'w, 's> = ParamSet<
+    'w,
+    's,
+    (
+        Query<'static, 'static, &'static mut Node, With<FactoryInspectorCard>>,
+        Query<'static, 'static, &'static mut Node, With<FactoryForgeRecipeRow>>,
+        Query<'static, 'static, &'static mut Node, With<FactoryShipyardRecipeRow>>,
+        Query<'static, 'static, &'static mut Node, With<FactoryShipyardControlsRow>>,
+        Query<'static, 'static, &'static mut Node, With<FactoryInspectorStatusPill>>,
+        Query<'static, 'static, &'static mut Node, With<RaidAlertBanner>>,
+        Query<'static, 'static, &'static mut Node, With<FactoryInspectorRepairButton>>,
+    ),
+>;
+
+type FactoryInspectorTexts<'w, 's> = ParamSet<
+    'w,
+    's,
+    (
+        Query<'static, 'static, &'static mut Text, With<FactoryInspectorTitleText>>,
+        Query<'static, 'static, &'static mut Text, With<FactoryInspectorStatsText>>,
+        Query<'static, 'static, &'static mut Text, With<FactoryInspectorStatusPillText>>,
+        Query<'static, 'static, &'static mut Text, With<FactoryPauseButtonText>>,
+        Query<'static, 'static, &'static mut Text, With<FactoryOutputModeButtonText>>,
+        Query<'static, 'static, &'static mut Text, With<FactoryInspectorRepairText>>,
+    ),
+>;
+
+type FactoryInspectorBtns<'w, 's> = ParamSet<
+    'w,
+    's,
+    (
+        Query<'static, 'static, (&'static FactoryForgeRecipeBtn, &'static mut UiButtonStyle)>,
+        Query<
+            'static,
+            'static,
+            (
+                &'static FactoryShipyardRecipeBtn,
+                &'static mut UiButtonStyle,
+            ),
+        >,
+        Query<'static, 'static, &'static mut UiButtonStyle, With<FactoryPauseButton>>,
+        Query<'static, 'static, &'static mut UiButtonStyle, With<FactoryOutputModeButton>>,
+        Query<'static, 'static, &'static mut UiButtonStyle, With<FactoryInspectorRepairButton>>,
+    ),
+>;
+
 /// Keeps the Tactical Factory Inspector card and pulsing Base Raid Warning Banner synced.
-#[allow(clippy::type_complexity)]
 pub(in super::super) fn update_factory_inspector_and_raid_banner_system(
     mut res: FactoryInspectorRes,
     mut raid_msgs: MessageReader<OutpostRaidStartedMessage>,
     factories_q: Query<(&OutpostFactory, &Health, &Shield)>,
     mut cache: Local<FactoryInspectorCache>,
-    mut nodes_q: ParamSet<(
-        Query<&mut Node, With<FactoryInspectorCard>>,
-        Query<&mut Node, With<FactoryForgeRecipeRow>>,
-        Query<&mut Node, With<FactoryShipyardRecipeRow>>,
-        Query<&mut Node, With<FactoryShipyardControlsRow>>,
-        Query<&mut Node, With<FactoryInspectorStatusPill>>,
-        Query<&mut Node, With<RaidAlertBanner>>,
-        Query<&mut Node, With<FactoryInspectorRepairButton>>,
-    )>,
-    mut text_q: ParamSet<(
-        Query<&mut Text, With<FactoryInspectorTitleText>>,
-        Query<&mut Text, With<FactoryInspectorStatsText>>,
-        Query<&mut Text, With<FactoryInspectorStatusPillText>>,
-        Query<&mut Text, With<FactoryPauseButtonText>>,
-        Query<&mut Text, With<FactoryOutputModeButtonText>>,
-        Query<&mut Text, With<FactoryInspectorRepairText>>,
-    )>,
-    mut btns_q: ParamSet<(
-        Query<(&FactoryForgeRecipeBtn, &mut UiButtonStyle)>,
-        Query<(&FactoryShipyardRecipeBtn, &mut UiButtonStyle)>,
-        Query<&mut UiButtonStyle, With<FactoryPauseButton>>,
-        Query<&mut UiButtonStyle, With<FactoryOutputModeButton>>,
-        Query<&mut UiButtonStyle, With<FactoryInspectorRepairButton>>,
-    )>,
+    mut nodes_q: FactoryInspectorNodes,
+    mut text_q: FactoryInspectorTexts,
+    mut btns_q: FactoryInspectorBtns,
 ) {
     if raid_msgs.read().count() > 0 {
         res.anim.raid_banner_timer = 6.0;
@@ -338,49 +362,87 @@ pub(in super::super) fn update_factory_inspector_and_raid_banner_system(
     }
 }
 
-/// Keeps the Tactical Mining Hub Inspector card synced to the currently selected [`MiningHub`].
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub(in super::super) fn update_hub_inspector_system(
-    control_mode: Res<ControlMode>,
-    settings: Res<AppSettings>,
-    progression: Res<PlayerProgression>,
-    fleet_selection: Res<FleetSelection>,
-    mut cache: Local<HubInspectorCache>,
-    hubs_q: Query<(&MiningHub, &Health, &Shield)>,
-    bots_q: Query<(&MiningBot, &Health), Without<MiningHub>>,
-    fleet_q: Query<(&FleetUnit, &Health), (Without<MiningHub>, Without<MiningBot>)>,
-    mut card_q: Query<
-        &mut Node,
-        (
-            With<HubInspectorCard>,
-            Without<HubInspectorAssignButton>,
-            Without<HubInspectorRepairButton>,
-        ),
-    >,
-    mut text_q: ParamSet<(
-        Query<&mut Text, With<HubInspectorTitleText>>,
-        Query<&mut Text, With<HubInspectorStatsText>>,
-        Query<&mut Text, With<HubInspectorGarrisonText>>,
-        Query<&mut Text, With<HubInspectorUpgradeText>>,
-        Query<&mut Text, With<HubInspectorRepairText>>,
-    )>,
-    mut btn_q: ParamSet<(
-        Query<&mut UiButtonStyle, With<HubInspectorUpgradeButton>>,
-        Query<(&mut UiButtonStyle, &mut Node), With<HubInspectorAssignButton>>,
-        Query<&mut UiButtonStyle, With<HubInspectorRecallButton>>,
+#[derive(SystemParam)]
+pub(in super::super) struct HubInspectorRes<'w> {
+    control_mode: Res<'w, ControlMode>,
+    settings: Res<'w, AppSettings>,
+    progression: Res<'w, PlayerProgression>,
+    fleet_selection: Res<'w, FleetSelection>,
+}
+
+type HubInspectorFleetQuery<'w, 's> =
+    Query<'w, 's, (&'static FleetUnit, &'static Health), (Without<MiningHub>, Without<MiningBot>)>;
+
+#[derive(SystemParam)]
+pub(in super::super) struct HubInspectorWorld<'w, 's> {
+    hubs_q: Query<'w, 's, (&'static MiningHub, &'static Health, &'static Shield)>,
+    bots_q: Query<'w, 's, (&'static MiningBot, &'static Health), Without<MiningHub>>,
+    fleet_q: HubInspectorFleetQuery<'w, 's>,
+}
+
+type HubInspectorCardQuery<'w, 's> = Query<
+    'w,
+    's,
+    &'static mut Node,
+    (
+        With<HubInspectorCard>,
+        Without<HubInspectorAssignButton>,
+        Without<HubInspectorRepairButton>,
+    ),
+>;
+
+type HubInspectorTexts<'w, 's> = ParamSet<
+    'w,
+    's,
+    (
+        Query<'static, 'static, &'static mut Text, With<HubInspectorTitleText>>,
+        Query<'static, 'static, &'static mut Text, With<HubInspectorStatsText>>,
+        Query<'static, 'static, &'static mut Text, With<HubInspectorGarrisonText>>,
+        Query<'static, 'static, &'static mut Text, With<HubInspectorUpgradeText>>,
+        Query<'static, 'static, &'static mut Text, With<HubInspectorRepairText>>,
+    ),
+>;
+
+type HubInspectorRepairBtnQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut UiButtonStyle, &'static mut Node),
+    (
+        With<HubInspectorRepairButton>,
+        Without<HubInspectorCard>,
+        Without<HubInspectorAssignButton>,
+    ),
+>;
+
+type HubInspectorBtns<'w, 's> = ParamSet<
+    'w,
+    's,
+    (
+        Query<'static, 'static, &'static mut UiButtonStyle, With<HubInspectorUpgradeButton>>,
         Query<
-            (&mut UiButtonStyle, &mut Node),
-            (
-                With<HubInspectorRepairButton>,
-                Without<HubInspectorCard>,
-                Without<HubInspectorAssignButton>,
-            ),
+            'static,
+            'static,
+            (&'static mut UiButtonStyle, &'static mut Node),
+            With<HubInspectorAssignButton>,
         >,
-    )>,
+        Query<'static, 'static, &'static mut UiButtonStyle, With<HubInspectorRecallButton>>,
+        HubInspectorRepairBtnQuery<'static, 'static>,
+    ),
+>;
+
+/// Keeps the Tactical Mining Hub Inspector card synced to the currently selected [`MiningHub`].
+pub(in super::super) fn update_hub_inspector_system(
+    res: HubInspectorRes,
+    mut cache: Local<HubInspectorCache>,
+    world: HubInspectorWorld,
+    mut card_q: HubInspectorCardQuery,
+    mut text_q: HubInspectorTexts,
+    mut btn_q: HubInspectorBtns,
 ) {
-    let selected_hub = if *control_mode == ControlMode::TacticalCommand {
-        fleet_selection.selected_hub_id.and_then(|id| {
-            hubs_q
+    let selected_hub = if *res.control_mode == ControlMode::TacticalCommand {
+        res.fleet_selection.selected_hub_id.and_then(|id| {
+            world
+                .hubs_q
                 .iter()
                 .find(|(h, hp, _)| h.structure_id == id && !is_destroyed(hp.current))
         })
@@ -402,19 +464,20 @@ pub(in super::super) fn update_hub_inspector_system(
     if card_node.display != Display::Flex {
         card_node.display = Display::Flex;
     }
-    let target_bottom = Val::Px(settings.hud.minimap_size.inspector_bottom_offset());
+    let target_bottom = Val::Px(res.settings.hud.minimap_size.inspector_bottom_offset());
     if card_node.bottom != target_bottom {
         card_node.bottom = target_bottom;
     }
 
     let bot_cap = hub_bot_cap(hub.tier);
-    let active_bots = bots_q
+    let active_bots = world
+        .bots_q
         .iter()
         .filter(|(b, bhp)| b.hub_structure_id == hub.structure_id && !is_destroyed(bhp.current))
         .count();
 
     let (mut gar_v, mut gar_a, mut gar_f) = (0u32, 0u32, 0u32);
-    for (unit, uhp) in &fleet_q {
+    for (unit, uhp) in &world.fleet_q {
         if is_destroyed(uhp.current) {
             continue;
         }
@@ -469,9 +532,9 @@ pub(in super::super) fn update_hub_inspector_system(
     let can_upgrade = if hub.tier >= MAX_MINING_HUB_TIER {
         false
     } else if let Some(cost) = mining_hub_upgrade_cost(hub.tier + 1) {
-        progression.credits >= cost.credits
-            && progression.scrap >= cost.scrap
-            && progression.ore >= cost.ore
+        res.progression.credits >= cost.credits
+            && res.progression.scrap >= cost.scrap
+            && res.progression.ore >= cost.ore
     } else {
         false
     };
@@ -506,7 +569,7 @@ pub(in super::super) fn update_hub_inspector_system(
         }
     }
     if let Ok((mut style, mut node)) = btn_q.p1().single_mut() {
-        let has_selected = !fleet_selection.selected_unit_ids.is_empty();
+        let has_selected = !res.fleet_selection.selected_unit_ids.is_empty();
         let next_disp = if has_selected {
             Display::Flex
         } else {
@@ -555,7 +618,7 @@ pub(in super::super) fn update_hub_inspector_system(
         if rnode.display != next_disp {
             rnode.display = next_disp;
         }
-        let affordable = progression.credits >= r_credits && progression.scrap >= r_scrap;
+        let affordable = res.progression.credits >= r_credits && res.progression.scrap >= r_scrap;
         let next_style = if affordable {
             UiButtonStyle::emerald()
         } else {

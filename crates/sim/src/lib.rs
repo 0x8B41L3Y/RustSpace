@@ -404,14 +404,13 @@ pub const fn from_bevy_vec2(v: Vec2) -> Vec2d {
 mod tests {
     use super::*;
     use bevy::ecs::schedule::{LogLevel, ScheduleBuildSettings, SingleThreadedExecutor};
-    use bevy::input::InputPlugin;
     use bevy::state::app::StatesPlugin;
     use bevy::time::TimeUpdateStrategy;
     use std::time::Duration;
 
     fn headless_test_app(shuffle_seed: u64) -> App {
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, InputPlugin, StatesPlugin))
+        app.add_plugins((MinimalPlugins, StatesPlugin))
             .add_plugins(SimPlugin)
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
                 1.0 / SIM_FIXED_HZ,
@@ -434,10 +433,6 @@ mod tests {
         let mut app = headless_test_app(0x5EED_0020);
         assert_eq!(to_bevy_vec2(Vec2d::ZERO), Vec2::ZERO);
 
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::KeyW);
-
         // Prime Startup, then advance 10 fixed 60 Hz ticks
         for _ in 0..11 {
             app.update();
@@ -445,10 +440,5 @@ mod tests {
 
         let counter = app.world().resource::<SimTickCounter>();
         assert!(counter.ticks >= 9);
-        assert!(
-            app.world()
-                .resource::<ButtonInput<KeyCode>>()
-                .pressed(KeyCode::KeyW)
-        );
     }
 }

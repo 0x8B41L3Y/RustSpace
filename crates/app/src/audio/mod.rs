@@ -179,7 +179,7 @@ pub enum UiSoundEvent {
     PreviewCategory(AudioCategory),
 }
 
-/// In-memory `AudioSource` handles for all 19 procedurally synthesized sci-fi sounds.
+/// In-memory `AudioSource` handles for all 25 procedurally synthesized sci-fi sounds.
 #[derive(Resource)]
 pub struct SynthAudioAssets {
     pub laser_pulse: Handle<AudioSource>,

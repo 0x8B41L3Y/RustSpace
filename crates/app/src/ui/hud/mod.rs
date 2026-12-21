@@ -5,8 +5,10 @@
 //! - `bars`: control mode pill, fleet stance strip, Defense Gate & Outpost build bars
 //! - `inspectors`: tactical Mining Hub & Outpost Factory inspector cards + raid alert banner
 
+mod action_bar;
 mod bars;
 mod boss_bar;
+mod build_bars;
 mod inspectors;
 mod quests_hud;
 mod spawn;
@@ -20,19 +22,18 @@ use domain::industry::{ForgeRecipe, ShipyardRecipe, StructureKind};
 use domain::models::LaserAmmoType;
 use sim::FleetStance;
 
+pub(super) use action_bar::update_hud_action_bar_system;
 pub(super) use bars::{
-    sync_hud_visibility_system, update_control_mode_pill_system, update_defense_hud_system,
-    update_fleet_stance_bar_system, update_outpost_hud_system,
+    sync_hud_visibility_system, update_control_mode_pill_system, update_fleet_stance_bar_system,
 };
 pub(super) use boss_bar::update_boss_hud_bar_system;
+pub(super) use build_bars::{update_defense_hud_system, update_outpost_hud_system};
 pub(super) use inspectors::{
     update_factory_inspector_and_raid_banner_system, update_hub_inspector_system,
 };
 pub(super) use quests_hud::update_quest_hud_system;
 pub(super) use spawn::spawn_main_hud;
-pub(super) use telemetry::{
-    update_hud_action_bar_system, update_hud_telemetry_bars_system, update_jump_gate_prompt_system,
-};
+pub(super) use telemetry::{update_hud_telemetry_bars_system, update_jump_gate_prompt_system};
 
 #[derive(Resource)]
 pub(crate) struct HudAnimationState {

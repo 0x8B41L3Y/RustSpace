@@ -6,10 +6,10 @@ license.workspace = true
 
 [features]
 default = []
-dev = ["bevy/dynamic_linking"]
+dev = ["bevy/dynamic_linking", "bevy/bevy_remote"]
 
 [dependencies]
 domain.workspace = true
 sim.workspace = true
 serde_json.workspace = true
-bevy = { version = "0.20.1", features = ["bevy_remote", "wav"] }
+bevy = { version = "0.20.1", features = ["wav"] }

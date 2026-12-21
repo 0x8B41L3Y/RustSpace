@@ -122,7 +122,7 @@ fn spawn_fps_overlay_pill(mut commands: Commands, settings: Res<AppSettings>) {
             },
             BackgroundColor(Color::srgba(0.04, 0.06, 0.11, 0.88)),
             BorderColor::all(Color::srgba(0.15, 0.85, 1.0, 0.65)),
-            GlobalZIndex(30),
+            GlobalZIndex(15),
         ))
         .with_children(|pill| {
             pill.spawn((

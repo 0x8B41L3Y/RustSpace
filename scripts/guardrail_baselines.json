@@ -1,10 +1,7 @@
 {
   "_comment": "Shrinking ratchet baselines pinned to live repo state. Never increase counts or add net-new violations; lower/remove entries when refactoring (when splitting foo.rs into foo/*.rs, remove foo.rs from file_size_budget and redistribute its existing no_new_allows with sum <= original).",
   "file_size_cap_prod_lines": 700,
-  "file_size_budget": {
-    "crates/domain/src/config.rs": 708,
-    "crates/domain/src/industry.rs": 1247
-  },
+  "file_size_budget": {},
   "no_new_allows": {
     "crates/app/src/audio/systems.rs": 2,
     "crates/app/src/backdrop.rs": 1,
@@ -15,13 +12,9 @@
     "crates/app/src/input/pilot.rs": 2,
     "crates/app/src/input/rts.rs": 2,
     "crates/app/src/settings.rs": 1,
-    "crates/app/src/stronghold_visuals.rs": 3,
     "crates/app/src/ui/empire_modal/mod.rs": 1,
-    "crates/app/src/ui/hud/bars.rs": 8,
     "crates/app/src/ui/hud/boss_bar.rs": 2,
-    "crates/app/src/ui/hud/inspectors.rs": 3,
     "crates/app/src/ui/hud/spawn_panels.rs": 2,
-    "crates/app/src/ui/hud/telemetry.rs": 4,
     "crates/app/src/ui/minimap/blips.rs": 2,
     "crates/app/src/ui/minimap/spawn.rs": 1,
     "crates/app/src/ui/mod.rs": 2,
@@ -34,9 +27,8 @@
     "crates/app/src/visuals/animate.rs": 1,
     "crates/app/src/visuals/attach_ships.rs": 1,
     "crates/app/src/visuals/attach_world.rs": 1,
-    "crates/app/src/visuals/nameplates.rs": 3,
     "crates/domain/src/empire.rs": 1,
-    "crates/domain/src/industry.rs": 1,
+    "crates/domain/src/industry/factories.rs": 1,
     "crates/domain/src/spawn.rs": 1,
     "crates/sim/src/systems/ai/attacks.rs": 1,
     "crates/sim/src/systems/ai/movement.rs": 2,

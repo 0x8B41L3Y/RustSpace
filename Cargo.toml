@@ -22,3 +22,9 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+
+# Optimized release builds: thin LTO, single codegen unit, and stripped symbols.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

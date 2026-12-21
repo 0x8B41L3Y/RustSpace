@@ -11,9 +11,6 @@ bevy = { version = "0.20.1", default-features = false, features = [
     "async_executor",
     "multi_threaded",
     "bevy_state",
-    "keyboard",
-    "mouse",
-    "gamepad",
 ] }
 
 [dev-dependencies]

@@ -3,6 +3,7 @@
 
 use std::f32::consts::TAU;
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use domain::combat::is_destroyed;
 use domain::sector::SectorId;
@@ -245,7 +246,7 @@ pub fn init_stronghold_vector_assets(
     commands.insert_resource(assets);
 }
 
-#[derive(bevy::ecs::system::SystemParam)]
+#[derive(SystemParam)]
 pub struct StrongholdAttachResources<'w> {
     assets: Res<'w, StrongholdVectorAssets>,
     vector_assets: Res<'w, VectorAssets>,
@@ -255,7 +256,6 @@ pub struct StrongholdAttachResources<'w> {
 }
 
 /// Attaches procedural meshes & materials to newly spawned Stronghold entities.
-#[allow(clippy::type_complexity)]
 pub fn attach_stronghold_visuals(
     mut commands: Commands,
     res: StrongholdAttachResources,
@@ -335,76 +335,109 @@ pub fn attach_stronghold_visuals(
     }
 }
 
+#[derive(SystemParam)]
+pub struct StrongholdAnimateRes<'w> {
+    time: Res<'w, Time>,
+    paused: Res<'w, SimPaused>,
+    assets: Res<'w, StrongholdVectorAssets>,
+    hull_tint: Res<'w, HullTintAssets>,
+}
+
+type StrongholdCoreAnimQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static StrongholdCore,
+        &'static Position2D,
+        &'static Health,
+        &'static mut Transform,
+        &'static mut HitFlash,
+        &'static mut MeshMaterial2d<HullTintMaterial>,
+    ),
+    (
+        Without<Camera2d>,
+        Without<StrongholdCoreInner>,
+        Without<StrongholdShieldPylon>,
+        Without<AlienDefenseTurret>,
+    ),
+>;
+
+type StrongholdInnerAnimQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ChildOf,
+        &'static mut Transform,
+        &'static mut MeshMaterial2d<ColorMaterial>,
+    ),
+    (
+        With<StrongholdCoreInner>,
+        Without<StrongholdCore>,
+        Without<StrongholdShieldPylon>,
+        Without<AlienDefenseTurret>,
+        Without<Camera2d>,
+    ),
+>;
+
+type StrongholdPylonAnimQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static StrongholdShieldPylon,
+        &'static Position2D,
+        &'static Health,
+        &'static mut HitFlash,
+        &'static mut MeshMaterial2d<HullTintMaterial>,
+    ),
+    (
+        Without<StrongholdCore>,
+        Without<StrongholdCoreInner>,
+        Without<AlienDefenseTurret>,
+    ),
+>;
+
+type StrongholdTurretAnimQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static AlienDefenseTurret,
+        &'static Position2D,
+        &'static Health,
+        &'static mut HitFlash,
+        &'static mut MeshMaterial2d<HullTintMaterial>,
+    ),
+    (
+        Without<StrongholdCore>,
+        Without<StrongholdCoreInner>,
+        Without<StrongholdShieldPylon>,
+    ),
+>;
+
+#[derive(SystemParam)]
+pub struct StrongholdAnimQueries<'w, 's> {
+    camera_q: Query<'w, 's, (&'static Transform, &'static Projection), With<Camera2d>>,
+    cores_q: StrongholdCoreAnimQuery<'w, 's>,
+    inner_q: StrongholdInnerAnimQuery<'w, 's>,
+    pylons_q: StrongholdPylonAnimQuery<'w, 's>,
+    turrets_q: StrongholdTurretAnimQuery<'w, 's>,
+}
+
 /// Animates Stronghold meshes, ticks `HitFlash` material swaps, and draws viewport-culled
 /// energy tethers, barrier rings, exclusion perimeter indicators, and hostile Beam Pylon flashes.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn animate_stronghold_and_draw_gizmos(
-    time: Res<Time>,
-    paused: Res<SimPaused>,
+    res: StrongholdAnimateRes,
     mut sim_time: Local<f32>,
-    assets: Res<StrongholdVectorAssets>,
-    hull_tint: Res<HullTintAssets>,
     mut gizmos: Gizmos,
-    camera_q: Query<(&Transform, &Projection), With<Camera2d>>,
-    mut cores_q: Query<
-        (
-            &StrongholdCore,
-            &Position2D,
-            &Health,
-            &mut Transform,
-            &mut HitFlash,
-            &mut MeshMaterial2d<HullTintMaterial>,
-        ),
-        (
-            Without<Camera2d>,
-            Without<StrongholdCoreInner>,
-            Without<StrongholdShieldPylon>,
-            Without<AlienDefenseTurret>,
-        ),
-    >,
-    mut inner_q: Query<
-        (&ChildOf, &mut Transform, &mut MeshMaterial2d<ColorMaterial>),
-        (
-            With<StrongholdCoreInner>,
-            Without<StrongholdCore>,
-            Without<StrongholdShieldPylon>,
-            Without<AlienDefenseTurret>,
-            Without<Camera2d>,
-        ),
-    >,
-    mut pylons_q: Query<
-        (
-            &StrongholdShieldPylon,
-            &Position2D,
-            &Health,
-            &mut HitFlash,
-            &mut MeshMaterial2d<HullTintMaterial>,
-        ),
-        (
-            Without<StrongholdCore>,
-            Without<StrongholdCoreInner>,
-            Without<AlienDefenseTurret>,
-        ),
-    >,
-    mut turrets_q: Query<
-        (
-            &AlienDefenseTurret,
-            &Position2D,
-            &Health,
-            &mut HitFlash,
-            &mut MeshMaterial2d<HullTintMaterial>,
-        ),
-        (
-            Without<StrongholdCore>,
-            Without<StrongholdCoreInner>,
-            Without<StrongholdShieldPylon>,
-        ),
-    >,
+    mut q: StrongholdAnimQueries,
 ) {
-    let dt = if paused.0 { 0.0 } else { time.delta_secs() };
+    let dt = if res.paused.0 {
+        0.0
+    } else {
+        res.time.delta_secs()
+    };
     *sim_time += dt;
     let t = *sim_time;
-    let visible = camera_q.single().ok().and_then(|(tf, proj)| {
+    let visible = q.camera_q.single().ok().and_then(|(tf, proj)| {
         if let Projection::Orthographic(ortho) = proj {
             let half = (ortho.area.size() * 0.5) + Vec2::splat(CULL_MARGIN_PX);
             let center = tf.translation.truncate();
@@ -414,14 +447,14 @@ pub fn animate_stronghold_and_draw_gizmos(
         }
     });
 
-    for (core, pos, hp, mut tf, mut flash, mut mat) in &mut cores_q {
+    for (core, pos, hp, mut tf, mut flash, mut mat) in &mut q.cores_q {
         if flash.0 > 0.0 {
             flash.0 = (flash.0 - dt).max(0.0);
         }
         let target_mat = if flash.0 > 0.0 {
-            &hull_tint.hit_flash_mat
+            &res.hull_tint.hit_flash_mat
         } else {
-            &hull_tint.normal_mat
+            &res.hull_tint.normal_mat
         };
         if mat.0 != *target_mat {
             mat.0 = target_mat.clone();
@@ -475,13 +508,13 @@ pub fn animate_stronghold_and_draw_gizmos(
         }
     }
 
-    for (child_of, mut inner_tf, mut mat) in &mut inner_q {
-        if let Ok((core, ..)) = cores_q.get(child_of.parent()) {
+    for (child_of, mut inner_tf, mut mat) in &mut q.inner_q {
+        if let Ok((core, ..)) = q.cores_q.get(child_of.parent()) {
             inner_tf.rotation = Quat::from_rotation_z(-t * 0.9);
             let target_mat = if core.barrier_active {
-                &assets.inner_locked_mat
+                &res.assets.inner_locked_mat
             } else {
-                &assets.inner_vulnerable_mat
+                &res.assets.inner_vulnerable_mat
             };
             if mat.0 != *target_mat {
                 mat.0 = target_mat.clone();
@@ -489,14 +522,14 @@ pub fn animate_stronghold_and_draw_gizmos(
         }
     }
 
-    for (pylon, pos, hp, mut flash, mut mat) in &mut pylons_q {
+    for (pylon, pos, hp, mut flash, mut mat) in &mut q.pylons_q {
         if flash.0 > 0.0 {
             flash.0 = (flash.0 - dt).max(0.0);
         }
         let target_mat = if flash.0 > 0.0 {
-            &hull_tint.hit_flash_mat
+            &res.hull_tint.hit_flash_mat
         } else {
-            &hull_tint.normal_mat
+            &res.hull_tint.normal_mat
         };
         if mat.0 != *target_mat {
             mat.0 = target_mat.clone();
@@ -515,14 +548,14 @@ pub fn animate_stronghold_and_draw_gizmos(
         );
     }
 
-    for (turret, pos, hp, mut flash, mut mat) in &mut turrets_q {
+    for (turret, pos, hp, mut flash, mut mat) in &mut q.turrets_q {
         if flash.0 > 0.0 {
             flash.0 = (flash.0 - dt).max(0.0);
         }
         let target_mat = if flash.0 > 0.0 {
-            &hull_tint.hit_flash_mat
+            &res.hull_tint.hit_flash_mat
         } else {
-            &hull_tint.normal_mat
+            &res.hull_tint.normal_mat
         };
         if mat.0 != *target_mat {
             mat.0 = target_mat.clone();
